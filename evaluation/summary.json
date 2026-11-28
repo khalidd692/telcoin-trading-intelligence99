@@ -1,9 +1,9 @@
 {
-  "generated_at": 1795862367,
-  "observations": 572,
+  "generated_at": 1795871169,
+  "observations": 573,
   "valid_observations": 538,
-  "latest_decision": "ATTENDRE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,45 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1795737181,
-      "previous_decision": "ATTENDRE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1795736700",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.002145,
-        "price_at": 1795736700,
-        "candle_closed_at": 1795736700,
-        "snapshot_at": 1795737133.492029,
-        "data_valid": true,
-        "watch": {
-          "level": 0.002165,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.002021,
-          "unit": "4h"
-        },
-        "scenario_id": "breakout",
-        "technical_condition": "Cl\u00f4ture 4h au-dessus de la r\u00e9sistance des 20 bougies pr\u00e9c\u00e9dant la cassure, puis retest tenu ; volume relatif \u2265 1.",
-        "factors": [],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
-    {
       "observed_at": 1795746563,
       "previous_decision": "CONFIRMATION TECHNIQUE",
       "decision": "INVALIDATION",
@@ -332,6 +293,14 @@
         "\u2212 support",
         "\u2212 zone"
       ],
+      "event": null
+    },
+    {
+      "observed_at": 1795871169,
+      "previous_decision": "ATTENDRE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [],
       "event": null
     }
   ],
