@@ -1,9 +1,9 @@
 {
-  "generated_at": 1795918167,
-  "observations": 579,
-  "valid_observations": 542,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1795924839,
+  "observations": 580,
+  "valid_observations": 543,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 415,
-              "mean_pct": 2.22186
+              "count": 417,
+              "mean_pct": 2.26249
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 216,
-              "mean_pct": 2.91437
+              "count": 217,
+              "mean_pct": 3.19968
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1795816837,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1795831233,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -310,6 +302,16 @@
         "\u2212 reclaim"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1795924839,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ convergence"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -329,10 +331,10 @@
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 13,
+        "episodes": 14,
         "detected": 1,
         "missed": 3,
-        "unknown": 9,
+        "unknown": 10,
         "detection_fraction_known": 0.25,
         "late_alerts": 8,
         "median_lead_minutes": 12.216666666666667,
