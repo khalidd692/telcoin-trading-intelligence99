@@ -253,9 +253,73 @@ def build_refreshed_passports(
     return evolution_lab.build_agent_passports(role_evidence=role_evidence, version=version)
 
 
+def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
+    """Build and persist 12-agent passports strictly from Linux on-disk trajectories & verified evidence."""
+    from scripts.agents import team_config
+    from scripts.agents.automation import ide_coordination, provider_router
+
+    root = Path(state_root) if state_root is not None else ide_coordination.default_coordination_state_root()
+    learning_dir = root / "learning"
+    learning_dir.mkdir(parents=True, exist_ok=True)
+
+    # Collect trajectories from state_root/learning/trajectories.jsonl and any project artifacts under state_root/projects
+    traj_rows: list[dict[str, Any]] = []
+    for tfile in [learning_dir / "trajectories.jsonl", *sorted((root / "projects").glob("*/artifacts/trajectories.jsonl") if (root / "projects").is_dir() else [])]:
+        if tfile.is_file():
+            for line in tfile.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        traj_rows.append(row)
+                except ValueError:
+                    continue
+
+    cl_state = _load(learning_dir / "continuous_learning_state.json")
+    g6_proven = bool(cl_state.get("g6_chain_proven") or cl_state.get("transfer_verified"))
+    by_name = {spec.name: role for role, spec in team_config.role_catalog().items()}
+
+    role_evidence: dict[str, dict[str, Any]] = {}
+    for role in team_config.role_catalog():
+        r_rows = [r for r in traj_rows if by_name.get(str(r.get("role")), str(r.get("role"))) == role]
+        tot = len(r_rows)
+        pas = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS")
+        fp = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and not r.get("repairs"))
+        rep = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and bool(r.get("repairs")))
+        routed_mdl = provider_router.resolve_local_model_for_role(role)[0]
+        models = sorted({str(r.get("model")) for r in r_rows if r.get("model")} | {routed_mdl})
+        role_evidence[role] = {
+            "tasks_completed": tot,
+            "tasks_passed": pas,
+            "first_pass": fp,
+            "repairs_succeeded": rep,
+            "multifile_delivered": tot > 0 and pas == tot and len({r.get("project") for r in r_rows}) >= 1 and any(len(r.get("artifacts") or []) >= 1 for r in r_rows),
+            "coordinated_multiagent": tot > 0 and len({r.get("project") for r in r_rows}) >= 1 and len({r.get("role") for r in traj_rows}) >= 2,
+            "skill_transfer_proven": g6_proven and role in ("quality", "development"),
+            "generalization_proven": False,
+            "models": models,
+            "strengths": ([f"Linux verified trajectories: {pas}/{tot}"] if tot else []),
+            "weaknesses": (["Aucune trajectoire Linux enregistrée sur ce rôle"] if tot == 0 else []),
+            "evidence_refs": [str(learning_dir / "continuous_learning_state.json")] if cl_state else [],
+        }
+
+    passports = evolution_lab.build_agent_passports(
+        role_evidence=role_evidence,
+        version="2026.11.30-linux-v1",
+    )
+    local_deterministic_tools.write_json_atomic_locked(learning_dir / "agent_passports.json", passports)
+    return passports
+
+
 def main() -> int:
-    passports = build_refreshed_passports()
-    dest = local_deterministic_tools.write_json_atomic_locked(AI_RADAR_DIR / "artifacts" / "agent_passports.json", passports)
+    if not AI_RADAR_DIR.is_dir() and not BENCH_DIR.is_dir():
+        passports = refresh_linux_passports()
+        from scripts.agents.automation import ide_coordination
+        dest = ide_coordination.default_coordination_state_root() / "learning" / "agent_passports.json"
+    else:
+        passports = build_refreshed_passports()
+        dest = local_deterministic_tools.write_json_atomic_locked(AI_RADAR_DIR / "artifacts" / "agent_passports.json", passports)
     summary = {
         "saved_to": str(dest),
         "version": passports["version"],

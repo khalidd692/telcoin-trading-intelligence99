@@ -230,6 +230,68 @@ class TestContinuousLearningAndProactiveG8(unittest.TestCase):
             self.assertEqual(res_done["distinct_council_calls"], 3)
             self.assertEqual(len(role_calls), 3)
 
+    def test_dynamic_queue_open_curiosity_evolution_and_idle_owner_priority(self) -> None:
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = ContinuousLearningWorker(tmp, min_free_ram_mib=2500)
+            q_add = worker.enqueue_mission(
+                "Construire un module CLI d'export facture PME",
+                domain="general_projects",
+                objective="Outil Python stdlib hors trading avec tests unitaires.",
+            )
+            self.assertTrue(q_add["ok"])
+            self.assertFalse(q_add["deduplicated"])
+            q_list = worker.list_mission_queue()
+            self.assertEqual(len(q_list["items"]), 1)
+
+            # Empty static signals + open curiosity -> LLM dynamically proposes non-static initiative
+            def _curious_council(role: str, prompt: str) -> str:
+                if "Propose librement 2 initiatives" in prompt:
+                    return json.dumps({
+                        "initiatives": [{
+                            "title": "Audit automatique de conformité RGPD locale pour PME",
+                            "domain": "general_projects",
+                            "question": "Comment vérifier sans fuite ni cloud les logs locaux d'une PME ?",
+                            "hypothesis": "Un script Python stdlib détecte les champs PII non chiffrés.",
+                            "prediction": "Rapport structuré actionnable sans accès externe.",
+                            "risk": "Données d'entrée hétérogènes.",
+                        }]
+                    })
+                return f"Analyse vérifiée ({role}) : faits, risques et plan réversible hors production."
+
+            res_curious = worker.run_proactive_cycle(
+                authorized_snapshot={
+                    "projects": [], "certification": {}, "groq_quotas": {},
+                    "enable_open_curiosity": True,
+                },
+                trigger="open_curiosity_test",
+                daily_key="2026-11-29",
+                model_call=_curious_council,
+                probe_engines=False,
+            )
+            self.assertTrue(res_curious["ok"])
+            self.assertEqual(res_curious["status"], "DONE")
+
+            # Evolution runtime bridge (PTC + HALO + SkillOpt + Champion-Challenger)
+            evo = worker.run_evolution_cycle(model_call=None, probe_engines=False)
+            self.assertTrue(evo["ok"])
+            self.assertTrue(evo["ptc"]["all_ok"])
+            self.assertTrue(evo["halo"]["ok"])
+            self.assertIn("skillopt", evo)
+            self.assertIn("champion_challenger", evo)
+
+            # Owner interactive priority blocks idle cycle cleanly
+            ide_coordination.set_owner_interactive_priority(tmp, job_id="job-idle-yield", ttl_seconds=60)
+            try:
+                idle_yielded = worker.run_idle_cycle(
+                    authorized_snapshot={"projects": [], "certification": {}, "groq_quotas": {}},
+                    probe_engines=False,
+                )
+            finally:
+                ide_coordination.clear_owner_interactive_priority(tmp, job_id="job-idle-yield")
+            self.assertFalse(idle_yielded["ok"])
+            self.assertEqual(idle_yielded["status"], "YIELDED_TO_OWNER")
+
 
 if __name__ == "__main__":
     unittest.main()

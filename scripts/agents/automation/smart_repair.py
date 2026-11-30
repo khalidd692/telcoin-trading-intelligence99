@@ -81,17 +81,24 @@ def build_structured_reasoning_prompt(
     objective: str,
     constraints: Sequence[str] = (),
     examples: Sequence[str] = (),
+    task_mode: str = "code",
 ) -> str:
-    """Build a concise, high-signal system/task protocol tailored for 7-9B local models."""
+    """Build a concise, high-signal system/task protocol tailored for local models."""
     clean_constraints = [c.strip() for c in constraints if isinstance(c, str) and c.strip()][:6]
     clean_examples = [e.strip() for e in examples if isinstance(e, str) and e.strip()][:2]
+    if task_mode == "deliverable":
+        step3 = "3. Structure the deliverable cleanly in the requested format (no unsolicited source code)."
+        step4 = "4. Self-check factual accuracy, explicit assumptions, risks, limits, and zero secret leaks before finishing."
+    else:
+        step3 = "3. Plan minimal modular structure before writing."
+        step4 = "4. Self-check syntax, imports, return schema and security before finishing."
     lines = [
         f"Role: {role} (TEL99 autonomous agent).",
         "Protocol (internalize silently, output ONLY the requested deliverable):",
         "1. Understand the exact objective and contract interfaces.",
-        "2. Check all constraints and edge cases (None, empty, types, security).",
-        "3. Plan minimal modular structure before writing.",
-        "4. Self-check syntax, imports, return schema and security before finishing.",
+        "2. Check all constraints and edge cases (None, empty, types, security)." if task_mode != "deliverable" else "2. Separate verified facts from hypotheses and verify all explicit constraints.",
+        step3,
+        step4,
         f"Objective: {objective.strip()}",
     ]
     if clean_constraints:

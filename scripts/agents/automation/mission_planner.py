@@ -60,7 +60,10 @@ def plan_from_goal(goal_spec: dict, *, state_root: Path | str | None = None,
         inventory=inventory,
     )
     chosen = route_decision.get("chosen")
-    default_model = (chosen or {}).get("served_model") or "gemma4:e4b-tel99-8k"
+    routed_fallback, _ = provider_router.resolve_local_model_for_role(
+        "development", measured_quality=measured, fallback_model="gemma4:e4b-tel99-8k"
+    )
+    default_model = (chosen or {}).get("served_model") or routed_fallback
     default_port = 11434 if (chosen or {}).get("provider", "ollama") == "ollama" else 11434
 
     by_id: dict[str, dict] = {}
@@ -84,13 +87,21 @@ def plan_from_goal(goal_spec: dict, *, state_root: Path | str | None = None,
             raise ValueError(f"task {mid} must target a distinct Python file")
         seen_paths.add(path)
 
-        model = item.get("model") or default_model
+        item_role = item.get("specialist") or item.get("role") or "development"
+        if item.get("model"):
+            model = item["model"]
+        elif provider_router.has_linux_local_models() and (chosen is None or (chosen or {}).get("provider") == "ollama"):
+            model, _ = provider_router.resolve_local_model_for_role(
+                item_role, measured_quality=measured, fallback_model=default_model
+            )
+        else:
+            model = default_model
         port = item.get("port") or default_port
         mission = {
             "id": mid,
             "owner": "local",
             "project": goal_spec.get("project", "tel99"),
-            "specialist": "tel99-dev",
+            "specialist": item_role if str(item_role).startswith("tel99-") else "tel99-dev",
             "priority": item.get("priority", f"P{min(idx, 9)}"),
             "dependencies": list(item.get("dependencies", [])),
             "objective": objective,

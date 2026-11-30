@@ -35,7 +35,12 @@ from scripts.agents.automation import (
 )
 from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
 
-WORK_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE"
+_LEGACY_WORK_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE"
+WORK_DIR = (
+    (ide_coordination.default_coordination_state_root() / "learning")
+    if sys.platform.startswith("linux") or not _LEGACY_WORK_DIR.is_dir()
+    else _LEGACY_WORK_DIR
+)
 ART_DIR = WORK_DIR / "artifacts"
 MEM_DIR = WORK_DIR / "memory"
 SKILLS_DIR = ROOT / ".agents" / "skills"

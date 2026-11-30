@@ -33,6 +33,7 @@ TASK_PROFILE_LIMITS: dict[str, tuple[int, int]] = {
     "patch": (1024, 90),
     "module": (2048, 240),
     "large_module": (4096, 360),
+    "agent_text": (4096, 3600),
 }
 MAX_RESPONSE_BYTES_CAP = 512 * 1024
 
@@ -148,6 +149,7 @@ class OllamaNativeProvider:
         use_coordination_lease: bool = True,
         lease_wait_timeout: float = 120.0,
         priority: str = "background",
+        think: bool | None = None,
     ):
         approved = [
             spec for spec in catalog.MODEL_CATALOG
@@ -175,6 +177,7 @@ class OllamaNativeProvider:
         self.use_coordination_lease = bool(use_coordination_lease) and os.environ.get("TEL99_DISABLE_INFERENCE_LEASE", "") != "1"
         self.lease_wait_timeout = float(lease_wait_timeout)
         self.priority = str(priority or "background")
+        self.think = None if think is None else bool(think)
         self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, max_tokens * 32))
         self.last_metadata = {}
 
@@ -199,9 +202,20 @@ class OllamaNativeProvider:
             if response_format != "json" and not isinstance(response_format, dict):
                 raise ProviderError("invalid Ollama response_format; expected 'json' or JSON schema dict")
             payload["format"] = response_format
-        # Request final code immediately for supported thinking models only.
+        # Request final output immediately for supported thinking models only.
         # Older code-only models need no thinking override.
-        if self.model in ("gemma4:e4b-tel99-8k", "qwen3.5:9b-q4_K_M"):
+        if self.think is not None:
+            payload["think"] = self.think
+        elif self.model in (
+            "gemma4:e4b-tel99-8k",
+            "qwen3.5:9b-q4_K_M",
+            "gemma4:12b-it-qat",
+            "mimo-v2.6:9b-q4_K_M",
+            "nemotron-3.5-bolt:e4b",
+        ) or (
+            self.model == "deepseek-r1:14b"
+            and (response_format is not None or self.task_profile in ("patch", "module", "large_module"))
+        ):
             payload["think"] = False
         body = json.dumps(payload).encode("utf-8")
         request = Request(

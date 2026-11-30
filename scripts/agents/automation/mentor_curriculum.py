@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.agents.automation import (
     benchmark_suite_100,
+    ide_coordination,
     local_deterministic_tools,
     ollama_native,
     provider_router,
@@ -32,7 +33,12 @@ from scripts.agents.automation import (
 from scripts.agents.intelligence.memory import Entry, MemoryStore
 
 SKILLS_DIR = ROOT / ".agents" / "skills"
-WORK_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE"
+_LEGACY_WORK_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE"
+WORK_DIR = (
+    (ide_coordination.default_coordination_state_root() / "learning")
+    if sys.platform.startswith("linux") or not _LEGACY_WORK_DIR.is_dir()
+    else _LEGACY_WORK_DIR
+)
 MEM_DIR = WORK_DIR / "memory"
 ART_DIR = WORK_DIR / "artifacts"
 
@@ -295,8 +301,49 @@ SHARED_GENERALIST_CORE_RULES: str = (
     "4. Raisonnement causal & exactitude : vérifier signature, clés exactes, arrondis, types stricts avant sortie."
 )
 
+SHARED_DELIVERABLE_CORE_RULES: str = (
+    "SOCLE LIVRABLE & ANALYSE TEL99 (contexte 8k, hors génération de code non demandée) :\n"
+    "1. Format adapté : rédiger un livrable structuré et actionnable dans la langue demandée (NE PAS produire de code Python sauf demande explicite).\n"
+    "2. Honnêteté factuelle : distinguer strictement faits observés, hypothèses et limites ; n'inventer ni chiffres, ni clients, ni URLs, ni résultats.\n"
+    "3. Sécurité & gouvernance : zéro fuite de secret/chemin personnel, zéro ordre réel ou simulé, zéro dépense non autorisée.\n"
+    "4. Utilité concrète : préciser périmètre, critères de validation, risques et prochaine action."
+)
 
-def load_role_skill_card(role: str, *, skills_dir: Path = SKILLS_DIR, max_chars: int = 700) -> str:
+_CODE_INTENT_TOKENS = (
+    "python", "javascript", "typescript", "html", "css", "sqlite", "sql",
+    ".py", ".js", ".ts", ".ps1", "def ", "class ", "function", "fonction",
+    "script", "code", "bug", "patch", "refactor", "unittest", "pytest",
+    "ast", "endpoint", "regex", "json schema", "module python",
+)
+_DELIVERABLE_INTENT_TOKENS = (
+    "offre commerciale", "proposition commerciale", "commercial", "commerciale",
+    "devis", "tarif", "pricing", "business", "stratégie", "strategy",
+    "rapport", "synthèse", "étude", "audit", "plan d'action", "roadmap",
+    "brief", "documentation", "rédige", "rédiger", "pme", "client",
+    "marché", "opportunité", "livrable",
+)
+
+
+def is_code_objective(objective: str, target_domain: str = "") -> bool:
+    """Return True when the mission requests source code rather than a prose/business deliverable."""
+    low = f" {(objective or '').lower()} "
+    dom = (target_domain or "").strip().lower()
+    has_code = any(tok in low for tok in _CODE_INTENT_TOKENS)
+    has_deliverable = any(tok in low for tok in _DELIVERABLE_INTENT_TOKENS)
+    if has_code and not (has_deliverable and "python" not in low and "code" not in low and "script" not in low):
+        return True
+    if has_deliverable and not has_code:
+        return False
+    return dom in ("development", "mobile") or not has_deliverable
+
+
+def load_role_skill_card(
+    role: str,
+    *,
+    skills_dir: Path = SKILLS_DIR,
+    max_chars: int = 700,
+    strip_code_examples: bool = False,
+) -> str:
     """Load the compact specialized Skill card for a specific agent role (fallback to tel99-local-precision)."""
     skill_name = f"tel99-role-{role.replace('_', '-')}"
     p = skills_dir / skill_name / "SKILL.md"
@@ -310,6 +357,8 @@ def load_role_skill_card(role: str, *, skills_dir: Path = SKILLS_DIR, max_chars:
         parts = text.split("---", 2)
         if len(parts) == 3:
             text = parts[2].strip()
+    if strip_code_examples and "## Exemple vérifié" in text:
+        text = text.split("## Exemple vérifié", 1)[0].strip()
     return text[:max_chars]
 
 
@@ -321,15 +370,30 @@ def build_two_layer_generalist_context(
     memory_dir: Path | None = None,
     objective: str = "",
     max_total_chars: int = 1150,
+    task_mode: str = "auto",
 ) -> dict[str, Any]:
     """Bounded 2-layer context so ANY agent can solve ANY domain without overloading 8k context.
 
-    Layer 1: Universal Shared Generalist Core (~320 chars).
+    Layer 1: Universal Shared Generalist Core (~320 chars) or Deliverable Core for non-code missions.
     Layer 2: Target domain's specialized Skill (~550 chars) + top verified cross-agent lesson (~220 chars).
     """
     from scripts.agents.automation import context_engine
 
-    domain_card = load_role_skill_card(target_domain, skills_dir=skills_dir, max_chars=560)
+    if task_mode == "auto":
+        resolved_mode = "code" if is_code_objective(objective, target_domain) else "deliverable"
+    else:
+        resolved_mode = "deliverable" if task_mode == "deliverable" else "code"
+
+    domain_card = (
+        ""
+        if resolved_mode == "deliverable" and target_domain in ("business", "strategy", "documentation", "research")
+        else load_role_skill_card(
+            target_domain,
+            skills_dir=skills_dir,
+            max_chars=560,
+            strip_code_examples=(resolved_mode == "deliverable"),
+        )
+    )
     shared_lessons: list[str] = []
     if memory_dir is not None and Path(memory_dir).is_dir():
         idx = context_engine.HybridMemoryIndex(memory_dir)
@@ -345,7 +409,8 @@ def build_two_layer_generalist_context(
                 break
 
     cross_domain = agent_role != target_domain
-    parts = [SHARED_GENERALIST_CORE_RULES]
+    core = SHARED_DELIVERABLE_CORE_RULES if resolved_mode == "deliverable" else SHARED_GENERALIST_CORE_RULES
+    parts = [core]
     if domain_card:
         parts.append(f"SKILL DOMAINE CIBLE (tel99-role-{target_domain.replace('_', '-')}):\n{domain_card}")
     if shared_lessons:
@@ -354,6 +419,7 @@ def build_two_layer_generalist_context(
     return {
         "agent_role": agent_role,
         "target_domain": target_domain,
+        "task_mode": resolved_mode,
         "cross_domain_transfer": cross_domain,
         "context_chars": len(combined),
         "lessons_count": len(shared_lessons[:2]),

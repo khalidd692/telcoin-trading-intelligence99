@@ -488,6 +488,195 @@ def _parse_reset_seconds(header_val: str | None, default: float = 60.0) -> float
     return max(5.0, total) if total > 0 else default
 
 
+# TEL99 Linux: role-aware local agent routing
+# Preferences are provisional assignments, not calibrated success rates.
+_LINUX_AGENT_MODELS = (
+    "local/ollama-mimo-v2.6-9b",
+    "local/ollama-gemma4-12b-qat",
+    "local/ollama-deepseek-r1-14b",
+    "local/ollama-ministral3-8b",
+    "local/ollama-nemotron3.5-bolt",
+)
+_LINUX_ROLE_PREFERENCE = {
+    "development": _LINUX_AGENT_MODELS[1],   # gemma4:12b-it-qat (code) when eligible; mimo-v2.6 fallback on hard
+    "mobile": _LINUX_AGENT_MODELS[1],        # gemma4:12b-it-qat
+    "quality": _LINUX_AGENT_MODELS[4],       # nemotron-3.5-bolt:e4b (53/60, 15/15 code, 5/5 quality, fast)
+    "security": _LINUX_AGENT_MODELS[2],      # deepseek-r1:14b (10/10 security in championship)
+    "evaluation": _LINUX_AGENT_MODELS[2],    # deepseek-r1:14b
+    "quant": _LINUX_AGENT_MODELS[0],         # mimo-v2.6:9b (56/60 overall, 10/10 finance)
+    "documentation": _LINUX_AGENT_MODELS[3], # ministral-3:8b (50/60, fastest 162.1s)
+    "business": _LINUX_AGENT_MODELS[3],      # ministral-3:8b
+    "research": _LINUX_AGENT_MODELS[3],      # ministral-3:8b
+    "coordination": _LINUX_AGENT_MODELS[4],  # nemotron-3.5-bolt:e4b (53/60, 10/10 tool)
+    "monitoring": _LINUX_AGENT_MODELS[4],    # nemotron-3.5-bolt:e4b
+    "cloud": _LINUX_AGENT_MODELS[4],         # nemotron-3.5-bolt:e4b
+    "release": _LINUX_AGENT_MODELS[4],       # nemotron-3.5-bolt:e4b
+    "market_data": _LINUX_AGENT_MODELS[0],   # mimo-v2.6:9b
+    "strategy": _LINUX_AGENT_MODELS[0],      # mimo-v2.6:9b
+}
+
+
+def load_linux_championship_quality() -> dict[str, float]:
+    """Load verified Linux championship quality rates without inventing scores."""
+    rates: dict[str, float] = {}
+    champ_path = ROOT / "memory" / "linux_championship_measured_quality.json"
+    if champ_path.is_file():
+        try:
+            payload = json.loads(champ_path.read_text(encoding="utf-8"))
+            for mid, row in (payload.get("models") or {}).items():
+                if isinstance(row, dict) and row.get("complete") is True:
+                    val = row.get("success_rate")
+                    if type(val) in (float, int) and 0.0 <= val <= 1.0:
+                        rates[str(mid)] = float(val)
+        except (OSError, ValueError):
+            pass
+    # Overlay any live measured_quality.json from the canonical state root
+    state_mq = ide_coordination.default_coordination_state_root() / "learning" / "measured_quality.json"
+    if state_mq.is_file():
+        try:
+            from scripts.agents.intelligence import router as _router
+            rates.update(_router.load_measured_quality(str(state_mq)))
+        except (OSError, ValueError):
+            pass
+    return rates
+
+
+_LINUX_ROLE_ALIASES = {
+    "tel99-dev": "development",
+    "tel99-analyst": "quant",
+    "tel99-verifier": "quality",
+}
+
+
+def _normalize_linux_role(role: str | None) -> str:
+    r = str(role or "general").strip().lower()
+    if r in _LINUX_ROLE_ALIASES:
+        return _LINUX_ROLE_ALIASES[r]
+    if r.startswith("tel99-"):
+        return r[6:].replace("-", "_")
+    return r
+
+
+def route_local_agent(task, *, role="general", quota_remaining, exclude=(), measured_quality=None):
+    """Use the existing deterministic router on verified, approved local inventory.
+
+    This is selection only, not a tool runner or execution permission. Quota,
+    context, difficulty, quality and tool requirements remain enforced by route().
+    """
+    from dataclasses import replace
+    from scripts.agents.intelligence import router
+
+    norm_role = _normalize_linux_role(role)
+    inventory = _probe_ollama()
+    allowed = frozenset(_LINUX_AGENT_MODELS) - frozenset(exclude)
+    verified = []
+    if inventory.get("available"):
+        for row in inventory.get("models", []):
+            spec = catalog.by_id(row.get("id"))
+            if (spec is not None and spec.id in allowed and spec.provider == "ollama"
+                    and row.get("served_model") in spec.served_ids):
+                verified.append(replace(spec, verified=True))
+    eff_quality = dict(load_linux_championship_quality())
+    if isinstance(measured_quality, dict):
+        eff_quality.update(measured_quality)
+    # The same router evaluates every candidate; a preferred role model may
+    # only be selected if it passes exactly the same eligibility rules.
+    decision = router.route(
+        replace(task, confidential=True), verified_local=tuple(verified),
+        approved_models=allowed, quota_remaining=quota_remaining,
+        measured_quality=eff_quality or None,
+    )
+    preferred = _LINUX_ROLE_PREFERENCE.get(norm_role, _LINUX_AGENT_MODELS[0])
+    candidates = ([decision.chosen] + decision.fallbacks) if decision.ok else []
+    # Respect explicit caller measured_quality override, while keeping qualified
+    # role specialization across the championship-verified survivors.
+    if measured_quality:
+        chosen = decision.chosen
+        basis = "caller measured_quality ranking"
+    else:
+        chosen = next((m for m in candidates if m.id == preferred), decision.chosen)
+        basis = (
+            "championship-calibrated eligibility + role specialization"
+            if eff_quality
+            else "provisional role assignment; not measured success"
+        )
+    if chosen is not None and chosen != decision.chosen:
+        decision.chosen = chosen
+        decision.fallbacks = [m for m in candidates if m.id != chosen.id]
+    result = decision.to_dict()
+    result["served_model"] = chosen.served_ids[0] if chosen else None
+    result["role_preference"] = preferred
+    result["normalized_role"] = norm_role
+    result["preference_basis"] = basis
+    result["measured_quality_used"] = {k: eff_quality[k] for k in sorted(eff_quality) if k in allowed}
+    return result
+
+
+def has_linux_local_models(inventory: dict | None = None) -> bool:
+    """Return True if Linux catalog local models are installed and legacy gemma4:e4b-tel99-8k is absent."""
+    inv = inventory if inventory is not None else _probe_ollama()
+    if not inv.get("available"):
+        return False
+    ids = {row.get("id") for row in (inv.get("models") or []) if isinstance(row, dict)}
+    served = {row.get("served_model") for row in (inv.get("models") or []) if isinstance(row, dict)}
+    return bool(ids & set(_LINUX_AGENT_MODELS)) and "gemma4:e4b-tel99-8k" not in served
+
+
+def resolve_local_model_for_role(
+    role: str = "development",
+    *,
+    kind: str | None = None,
+    estimated_tokens: int = 4096,
+    exclude: tuple[str, ...] | list[str] = (),
+    measured_quality: dict | None = None,
+    fallback_model: str = "gemma4:e4b-tel99-8k",
+) -> tuple[str, dict | None]:
+    """Select an eligible local Ollama served model for ``role`` via the central router.
+
+    Returns ``(served_model, route_dict)``. Preserves ``fallback_model`` when
+    the legacy Windows model is present or when Ollama inventory is offline.
+    """
+    from scripts.agents.intelligence.router import TaskProfile
+
+    norm_role = _normalize_linux_role(role)
+    if kind is None:
+        kind = (
+            "code" if norm_role in ("development", "mobile")
+            else "review" if norm_role in ("security", "quality", "evaluation")
+            else "analysis" if norm_role in ("quant", "market_data", "research", "business", "strategy")
+            else "general"
+        )
+    # Exclude by either catalog ID or served tag.
+    excl_ids: set[str] = set()
+    for item in exclude:
+        if not item:
+            continue
+        spec = catalog.by_id(item)
+        if spec is not None:
+            excl_ids.add(spec.id)
+        else:
+            for cand in catalog.MODEL_CATALOG:
+                if item in cand.served_ids:
+                    excl_ids.add(cand.id)
+    task = TaskProfile(
+        kind=kind,
+        confidential=True,
+        needs_tools=False,
+        estimated_tokens=max(512, min(8192, int(estimated_tokens))),
+    )
+    route_info = route_local_agent(
+        task,
+        role=norm_role,
+        quota_remaining=1,
+        exclude=tuple(sorted(excl_ids)),
+        measured_quality=measured_quality,
+    )
+    served = route_info.get("served_model")
+    if served:
+        return served, route_info
+    return fallback_model, route_info
+
+
 def _probe_ollama() -> dict:
     avail_mib = local_model_routing.available_memory_mib()
     conn = HTTPConnection("127.0.0.1", 11434, timeout=2.5)
@@ -1196,8 +1385,11 @@ class OpenAICompatFreeCloudAdapter:
     def _fallback_to_ollama(self, *, system: str, prompt: str, reason: str, response_format=None) -> str:
         if not self.fallback_ollama_model:
             raise ProviderError(f"{self.provider} unavailable ({reason}) and no local fallback configured")
+        target_model = self.fallback_ollama_model
+        if target_model == "gemma4:e4b-tel99-8k" and has_linux_local_models():
+            target_model, _ = resolve_local_model_for_role("development", fallback_model=target_model)
         ol = OllamaNativeProvider(
-            model=self.fallback_ollama_model,
+            model=target_model,
             timeout=180,
             max_tokens=min(2048, self.max_tokens),
             keep_alive="120s",
@@ -1206,7 +1398,7 @@ class OpenAICompatFreeCloudAdapter:
         ans = ol.complete(system=system, prompt=prompt, response_format=response_format)
         self.last_metadata = {
             "provider_used": "ollama",
-            "model_used": self.fallback_ollama_model,
+            "model_used": target_model,
             "fallback_used": True,
             "fallback_reason": reason,
             "cost_usd": 0.0,

@@ -65,6 +65,52 @@ class ModelSpec:
 #    ``/api/settings`` on 2026-11-15. Cost is unknown, so it is excluded from a
 #    real run (the project may not spend).
 MODEL_CATALOG: tuple[ModelSpec, ...] = (
+    # TEL99 Linux local catalogue 2026-11-30
+    ModelSpec(
+        id='local/ollama-mimo-v2.6-9b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,
+        supports_tools=False, context_tokens=8192, latency_tier='slow',
+        quality_prior=0.50, verified=False,
+        evidence="Linux 2026-11-30: installed alias observed via loopback; RAM and latency planning estimates; quality prior uncalibrated; native text transport only; runtime probe required.",
+        tags=('free', 'local', 'ollama-native', 'general', 'coordination', 'strategy'),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        memory_mib=7500, served_ids=('mimo-v2.6:9b-q4_K_M',),
+    ),
+    ModelSpec(
+        id='local/ollama-gemma4-12b-qat', provider="ollama", location=LOCAL, cost_tier=COST_FREE,
+        supports_tools=False, context_tokens=8192, latency_tier='slow',
+        quality_prior=0.50, verified=False,
+        evidence="Linux 2026-11-30: installed alias observed via loopback; RAM and latency planning estimates; quality prior uncalibrated; native text transport only; runtime probe required.",
+        tags=('free', 'local', 'ollama-native', 'code', 'strategy', 'review'),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        memory_mib=8200, served_ids=('gemma4:12b-it-qat',),
+    ),
+    ModelSpec(
+        id='local/ollama-deepseek-r1-14b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,
+        supports_tools=False, context_tokens=8192, latency_tier='slow',
+        quality_prior=0.50, verified=False,
+        evidence="Linux 2026-11-30: installed alias observed via loopback; RAM and latency planning estimates; quality prior uncalibrated; native text transport only; runtime probe required.",
+        tags=('free', 'local', 'ollama-native', 'reasoning', 'review'),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        memory_mib=10000, served_ids=('deepseek-r1:14b',),
+    ),
+    ModelSpec(
+        id='local/ollama-ministral3-8b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,
+        supports_tools=False, context_tokens=8192, latency_tier='medium',
+        quality_prior=0.50, verified=False,
+        evidence="Linux 2026-11-30: installed alias observed via loopback; RAM and latency planning estimates; quality prior uncalibrated; native text transport only; runtime probe required.",
+        tags=('free', 'local', 'ollama-native', 'business', 'research', 'documentation'),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        memory_mib=7000, served_ids=('ministral-3:8b',),
+    ),
+    ModelSpec(
+        id='local/ollama-nemotron3.5-bolt', provider="ollama", location=LOCAL, cost_tier=COST_FREE,
+        supports_tools=False, context_tokens=8192, latency_tier='medium',
+        quality_prior=0.50, verified=False,
+        evidence="Linux 2026-11-30: installed alias observed via loopback; RAM and latency planning estimates; quality prior uncalibrated; native text transport only; runtime probe required.",
+        tags=('free', 'local', 'ollama-native', 'coordination', 'automation'),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        memory_mib=9000, served_ids=('nemotron-3.5-bolt:e4b',),
+    ),
     ModelSpec(
         id="openhands/deepseek-v4.1-flash",
         provider="openhands",

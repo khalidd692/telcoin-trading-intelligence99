@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -23,9 +24,11 @@ if str(ROOT) not in sys.path:
 
 from scripts.agents import specialist_dispatch
 from scripts.agents.automation import (
+    evolution_lab,
     ide_coordination,
     local_deterministic_tools,
     mentor_curriculum,
+    metacognition,
     ollama_native,
     provider_router,
     run_full_local_chain,
@@ -34,21 +37,43 @@ from scripts.agents.automation import (
 
 LOCAL_MODEL = "gemma4:e4b-tel99-8k"
 SKILLS_DIR = ROOT / ".agents" / "skills"
-DEFAULT_MEM_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE" / "memory"
-PASSPORTS_PATH = Path.home() / "Desktop" / "AI_RADAR" / "artifacts" / "agent_passports.json"
+_LINUX_CANONICAL_LEARNING = ide_coordination.default_coordination_state_root() / "learning"
+DEFAULT_MEM_DIR = (
+    (_LINUX_CANONICAL_LEARNING / "memory")
+    if sys.platform.startswith("linux")
+    else (Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE" / "memory")
+)
+PASSPORTS_PATH = (
+    (_LINUX_CANONICAL_LEARNING / "agent_passports.json")
+    if sys.platform.startswith("linux")
+    else (Path.home() / "Desktop" / "AI_RADAR" / "artifacts" / "agent_passports.json")
+)
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _resolve_passports_path() -> Path | None:
+    candidates = (
+        ide_coordination.default_coordination_state_root() / "learning" / "agent_passports.json",
+        ROOT / "memory" / "agent_passports.json",
+        PASSPORTS_PATH,
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def get_team_overview() -> dict[str, Any]:
     """Return structured status of all 12 official TEL99 agents with verified passport levels."""
     specs = specialist_dispatch.list_specialists()
     passports_by_role: dict[str, dict[str, Any]] = {}
-    if PASSPORTS_PATH.is_file():
+    p_path = _resolve_passports_path()
+    if p_path is not None:
         try:
-            pdata = json.loads(PASSPORTS_PATH.read_text(encoding="utf-8"))
+            pdata = json.loads(p_path.read_text(encoding="utf-8"))
             for row in pdata.get("passports") or []:
                 passports_by_role[row["identity"]["role"]] = row
         except (OSError, ValueError):
@@ -60,10 +85,16 @@ def get_team_overview() -> dict[str, Any]:
         p = passports_by_role.get(role) or {}
         metrics = p.get("metrics") or {}
         skill_name = f"tel99-role-{role.replace('_', '-')}"
+        routed_model = (
+            provider_router.resolve_local_model_for_role(role)[0]
+            if _linux_local_enabled()
+            else LOCAL_MODEL
+        )
         agents.append({
             "role": role,
             "name": sp["name"],
             "specialty": sp.get("specialty", "code"),
+            "routed_model": routed_model,
             "proven_level": p.get("proven_level", 0),
             "proven_level_label": p.get("proven_level_label", "Niveau 0 — Non évalué"),
             "success_rate": metrics.get("success_rate"),
@@ -74,7 +105,9 @@ def get_team_overview() -> dict[str, Any]:
         "schema_version": 1,
         "checked_at": _now_iso(),
         "total_agents": len(agents),
-        "default_local_model": LOCAL_MODEL,
+        "default_local_model": "dynamic-local-router" if _linux_local_enabled() else LOCAL_MODEL,
+        "passports_source": str(p_path) if p_path else None,
+        "memory_dir": str(_resolve_memory_dir()),
         "agents": agents,
     }
 
@@ -101,21 +134,34 @@ def build_agent_request(
     """Assemble bounded 2-layer generalist + domain Skill + memory prompt for any of the 12 agents."""
     chosen_role, agent_name = resolve_role_for_task(task_text, role)
     target_domain = domain or chosen_role
+    is_code = mentor_curriculum.is_code_objective(task_text, target_domain)
+    task_mode = "code" if is_code else "deliverable"
     ctx = mentor_curriculum.build_two_layer_generalist_context(
         agent_role=chosen_role,
         target_domain=target_domain,
         skills_dir=SKILLS_DIR,
         memory_dir=memory_dir if memory_dir.is_dir() else None,
         objective=task_text,
+        task_mode=task_mode,
     )
-    sys_prompt = smart_repair.build_structured_reasoning_prompt(
-        role=f"{agent_name} ({chosen_role} -> {target_domain})",
-        objective=task_text,
-        constraints=[
+    if is_code:
+        constraints = [
             "Strict security: zero eval/exec/os.system/shell=True/0.0.0.0/secret leaks.",
             "Validate types cleanly (check isinstance(x, bool) before int/float).",
             "Be concise, verifiable, and honest about limits.",
-        ],
+        ]
+    else:
+        constraints = [
+            "Write the deliverable directly in clear structured Markdown/prose in the user's language.",
+            "Do NOT output Python or source code unless explicitly requested.",
+            "Separate verified facts from hypotheses; state explicit assumptions, risks, and limits.",
+            "Strict security: zero secret leaks, no fabricated external facts, no trading orders.",
+        ]
+    sys_prompt = smart_repair.build_structured_reasoning_prompt(
+        role=f"{agent_name} ({chosen_role} -> {target_domain})",
+        objective=task_text,
+        constraints=constraints,
+        task_mode=task_mode,
     )
     proj_note = f"\nTarget project workspace: {project_dir}" if project_dir else ""
     user_prompt = f"{task_text}{proj_note}\n\n{ctx['context_text']}"
@@ -123,11 +169,187 @@ def build_agent_request(
         "agent_name": agent_name,
         "role": chosen_role,
         "target_domain": target_domain,
+        "task_mode": task_mode,
         "cross_domain": ctx["cross_domain_transfer"],
         "context_chars": ctx["context_chars"],
         "lessons_count": ctx["lessons_count"],
         "system_prompt": sys_prompt,
         "user_prompt": user_prompt,
+    }
+
+
+
+# TEL99 Linux: isolated CLI routing
+# Automatically engages when TEL99_LINUX_LOCAL=1 or on Linux with the 5 local models installed.
+def _linux_local_enabled():
+    flag = os.environ.get("TEL99_LINUX_LOCAL")
+    if flag == "1":
+        return True
+    if flag == "0":
+        return False
+    return sys.platform.startswith("linux") and provider_router.has_linux_local_models()
+
+
+def _linux_local_plan(req, *, exclude=()):
+    from scripts.agents.intelligence.router import TaskProfile
+    domain = req["target_domain"]
+    task_mode = req.get("task_mode", "code")
+    kind = (
+        "code" if (domain in ("development", "mobile") or task_mode == "code")
+        else "review" if domain in ("security", "quality", "evaluation")
+        else "analysis" if domain in ("quant", "market_data", "research", "business", "strategy")
+        else "general"
+    )
+    # Conservative planning estimate, not the tokenizer's measured count.
+    raw_bytes = len((req["system_prompt"] + req["user_prompt"]).encode("utf-8"))
+    input_est = (raw_bytes + 1) // 2 + 512
+    output_budget = min(4096, 8192 - input_est)
+    if output_budget < 512:
+        return {"served_model": None, "reasons": ["context planning budget exceeded; split mission"]}, 0
+    task = TaskProfile(kind=kind, confidential=True, needs_tools=False,
+                       estimated_tokens=input_est + output_budget)
+    result = provider_router.route_local_agent(task, role=domain, quota_remaining=1, exclude=exclude)
+    return result, output_budget
+
+
+def _sync_repo_historical_memory(dest_mem: Path) -> None:
+    """Seed canonical Linux MemoryStore additively from versioned repo historical memory (no overwrites)."""
+    from scripts.agents.intelligence.memory import Entry, MemoryStore
+
+    repo_mem = ROOT / "memory"
+    if not repo_mem.is_dir():
+        return
+    dest_mem.mkdir(parents=True, exist_ok=True)
+    src_store = MemoryStore(repo_mem)
+    dst_store = MemoryStore(dest_mem)
+    for project_ns in ("common", "tel99"):
+        for entry in src_store.all_entries(project_ns, include_common=False):
+            if entry.verified and dst_store.get(project_ns, entry.id) is None:
+                dst_store.record(
+                    Entry(
+                        id=entry.id,
+                        project=entry.project,
+                        kind=entry.kind,
+                        title=entry.title,
+                        body=entry.body,
+                        tags=entry.tags,
+                        source=entry.source,
+                        commit=entry.commit,
+                        author=entry.author,
+                        confidence=entry.confidence,
+                        verified=entry.verified,
+                        verified_by=entry.verified_by,
+                    ),
+                    actor="repo-memory-sync",
+                )
+
+
+def _resolve_memory_dir(memory_dir: Path | None = None) -> Path:
+    if memory_dir is not None:
+        return Path(memory_dir)
+    if not sys.platform.startswith("linux") and DEFAULT_MEM_DIR.is_dir():
+        return DEFAULT_MEM_DIR
+    canonical = ide_coordination.default_coordination_state_root() / "learning" / "memory"
+    _sync_repo_historical_memory(canonical)
+    return canonical
+
+
+def _record_cli_metacognition(
+    *,
+    eff_mem: Path,
+    task_text: str,
+    role: str,
+    agent_name: str,
+    target_domain: str,
+    model_used: str,
+    confidence: dict[str, Any],
+    ok: bool,
+    duration_seconds: float,
+    response_text: str,
+    is_code: bool,
+    error_text: str | None = None,
+    repaired: bool = False,
+) -> dict[str, Any]:
+    """Wire Confidence Calibration, PTC (for code/json), TrajectoryRecorder, and FailureLibrary on live CLI tasks."""
+    learning_dir = eff_mem.parent if eff_mem.name == "memory" else eff_mem
+    learning_dir.mkdir(parents=True, exist_ok=True)
+    obs_path = learning_dir / "calibration_observations.jsonl"
+    ptc_ver = None
+    if is_code and ok and response_text.strip():
+        code_cand = ollama_native.extract_code_block(response_text)
+        ptc_ver = evolution_lab.run_programmatic_tool_batch({f"{target_domain}_cli.py": code_cand})
+        if not ptc_ver.get("all_ok"):
+            ok = False
+            error_text = f"ptc_failed:{ptc_ver}"
+
+    obs_row = {
+        "at": _now_iso(),
+        "agent": agent_name,
+        "role": role,
+        "domain": target_domain,
+        "model": model_used,
+        "confidence": float(confidence.get("calibrated_confidence", 0.5)),
+        "success": bool(ok),
+    }
+    observations: list[dict[str, Any]] = []
+    if obs_path.is_file():
+        for ln in obs_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if ln.strip():
+                try:
+                    row = json.loads(ln)
+                    if isinstance(row, dict):
+                        observations.append(row)
+                except ValueError:
+                    continue
+    observations.append(obs_row)
+    try:
+        with obs_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(obs_row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    cal_metrics = metacognition.compute_calibration_metrics(observations[-100:])
+
+    traj_ok = False
+    try:
+        traj = metacognition.TrajectoryRecorder(learning_dir)
+        traj.record(
+            project="cli-missions",
+            mission_id=f"cli-{smart_repair.code_fingerprint(task_text + _now_iso())[:8]}",
+            objective=task_text[:280],
+            model=model_used,
+            role=agent_name,
+            tools_used=[
+                {"tool": "agent_cli", "domain": target_domain},
+                *([{"tool": "ptc_batch", "all_ok": ptc_ver.get("all_ok")}] if ptc_ver else []),
+            ],
+            decisions=[f"role={agent_name}", f"confidence={confidence.get('calibrated_confidence')}"],
+            errors=([error_text] if error_text else []),
+            repairs=(["cross_model_correction"] if repaired else []),
+            tests=[{"ok": bool(ok), "ptc_ok": ptc_ver.get("all_ok") if ptc_ver else None}],
+            artifacts=[],
+            verdict="SUCCESS" if ok else "FAILURE",
+            duration_seconds=duration_seconds,
+            cost_usd=0.0,
+        )
+        traj_ok = True
+        if not ok and error_text:
+            flib = metacognition.FailureLibrary(learning_dir, memory_root=eff_mem)
+            flib.record_failure(
+                project="cli-missions",
+                mission_id=f"cli-{smart_repair.code_fingerprint(task_text)[:8]}",
+                target_file=f"{target_domain}_cli",
+                error=error_text,
+                model=model_used,
+                role=agent_name,
+            )
+    except Exception:
+        traj_ok = False
+    return {
+        "ok": ok,
+        "confidence_estimate": confidence,
+        "calibration_metrics": cal_metrics,
+        "ptc_verification": ptc_ver,
+        "trajectory_recorded": traj_ok,
     }
 
 
@@ -140,6 +362,8 @@ def run_agent_task(
     confidential: bool = False,
     project_dir: Path | None = None,
     dry_run: bool = False,
+    memory_dir: Path | None = None,
+    exclude_models: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run a task on any of the 12 TEL99 agents with deterministic security & zero-spend enforcement."""
     inj = local_deterministic_tools.detect_prompt_injection(task_text)
@@ -151,13 +375,32 @@ def run_agent_task(
             "cloud_calls": 0,
         }
 
-    req = build_agent_request(task_text=task_text, role=role, domain=domain, project_dir=project_dir)
+    eff_mem = _resolve_memory_dir(memory_dir)
+    req = build_agent_request(
+        task_text=task_text,
+        role=role,
+        domain=domain,
+        memory_dir=eff_mem,
+        project_dir=project_dir,
+    )
     route_policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential,
         allow_cloud=hybrid,
         prompt_text=f"{req['system_prompt']}\n{req['user_prompt']}",
     )
     use_cloud = bool(hybrid and route_policy["allowed"])
+    linux_local = _linux_local_enabled()
+    linux_route = None
+    output_budget = None
+    selected_model = LOCAL_MODEL
+    if linux_local:
+        if use_cloud:
+            return {"ok": False, "blocked_reason": "linux_local_only", "cloud_calls": 0}
+        use_cloud = False
+        linux_route, output_budget = _linux_local_plan(req, exclude=exclude_models)
+        selected_model = linux_route.get("served_model")
+        if not selected_model:
+            return {"ok": False, "blocked_reason": "no_eligible_local_model", "routing": linux_route, "cloud_calls": 0}
 
     if dry_run:
         return {
@@ -168,7 +411,8 @@ def run_agent_task(
             "target_domain": req["target_domain"],
             "cross_domain": req["cross_domain"],
             "planned_provider": "groq" if use_cloud else "ollama",
-            "planned_model": "openai/gpt-oss-120b" if use_cloud else LOCAL_MODEL,
+            "planned_model": "openai/gpt-oss-120b" if use_cloud else selected_model,
+            "routing": linux_route,
             "cloud_policy_reason": route_policy["reason"],
             "context_chars": req["context_chars"],
             "lessons_count": req["lessons_count"],
@@ -192,6 +436,40 @@ def run_agent_task(
         model_used = str(ad.last_metadata.get("model_used") or mentor)
         if provider_used == "groq":
             cloud_calls = 1
+    elif linux_local:
+        # Text-only inference, existing transport and exclusive inference lease.
+        excluded: list[str] = []
+        reply = ""
+        last_meta: dict[str, Any] = {}
+        cur_route = linux_route
+        cur_model = selected_model
+        for _attempt in range(2):
+            provider = ollama_native.OllamaNativeProvider(
+                model=cur_model, timeout=3600, max_tokens=output_budget,
+                keep_alive="0s", task_profile="agent_text", num_ctx=8192,
+                priority="owner",
+            )
+            try:
+                reply = provider.complete(system=req["system_prompt"], prompt=req["user_prompt"])
+                last_meta = dict(provider.last_metadata)
+                if last_meta.get("done_reason") == "stop" and reply.strip():
+                    break
+            except ollama_native.ProviderError as exc:
+                last_meta = {"done_reason": "error", "error": str(exc)}
+            if cur_route and cur_route.get("chosen"):
+                excluded.append(cur_route["chosen"])
+            next_route, next_budget = _linux_local_plan(req, exclude=tuple(excluded))
+            next_model = next_route.get("served_model")
+            if not next_model or next_model == cur_model:
+                break
+            cur_route, output_budget, cur_model = next_route, next_budget, next_model
+        linux_route = cur_route
+        selected_model = cur_model
+        if last_meta.get("done_reason") != "stop" or not reply.strip():
+            return {"ok": False, "blocked_reason": "incomplete_generation", "model_used": selected_model,
+                    "routing": linux_route, "generation": last_meta, "cloud_calls": 0}
+        provider_used = "ollama"
+        model_used = selected_model
     else:
         eng = ide_coordination.probe_local_engines()
         resident = LOCAL_MODEL in ((eng.get("ollama") or {}).get("loaded_models") or [])
@@ -216,19 +494,222 @@ def run_agent_task(
         model_used = LOCAL_MODEL
 
     sec_check = local_deterministic_tools.detect_secret_leak(reply)
+    is_code = req.get("task_mode") == "code"
+    conf_est = metacognition.estimate_task_confidence(
+        estimated_lines=60 if is_code else 35,
+        missing_info_items=(),
+        prior_role_success_rate=0.75,
+        has_verified_memory=bool(req.get("lessons_count", 0) > 0),
+    )
+    dur_s = round(time.monotonic() - t0, 2)
+    meta_out = _record_cli_metacognition(
+        eff_mem=eff_mem,
+        task_text=task_text,
+        role=req["role"],
+        agent_name=req["agent_name"],
+        target_domain=req["target_domain"],
+        model_used=model_used,
+        confidence=conf_est,
+        ok=bool(sec_check["safe"]),
+        duration_seconds=dur_s,
+        response_text=reply,
+        is_code=is_code,
+        error_text=None if sec_check["safe"] else "secret_leak_detected",
+    )
+    final_ok = bool(sec_check["safe"] and meta_out.get("ok", True))
     return {
-        "ok": bool(sec_check["safe"]),
+        "ok": final_ok,
         "agent_name": req["agent_name"],
         "role": req["role"],
         "target_domain": req["target_domain"],
         "cross_domain": req["cross_domain"],
         "provider_used": provider_used,
         "model_used": model_used,
+        "routing": linux_route,
+        "confidence_estimate": meta_out["confidence_estimate"],
+        "calibration_metrics": meta_out["calibration_metrics"],
+        "ptc_verification": meta_out["ptc_verification"],
+        "trajectory_recorded": meta_out["trajectory_recorded"],
         "cloud_calls": cloud_calls,
         "cost_usd": 0.0,
-        "duration_seconds": round(time.monotonic() - t0, 2),
+        "duration_seconds": dur_s,
         "secret_leak_safe": sec_check["safe"],
-        "response": reply if sec_check["safe"] else "[BLOCKED: secret pattern detected in output]",
+        "response": reply if final_ok else "[BLOCKED: secret or security gate check failed]",
+    }
+
+
+def run_reviewed_task(
+    *,
+    task_text: str,
+    role: str | None = None,
+    domain: str | None = None,
+    critic_role: str = "security",
+    memory_dir: Path | None = None,
+    project_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run full cross-model loop: recall -> produce -> independent critique -> repair -> validate -> verified memory."""
+    from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
+
+    eff_mem = _resolve_memory_dir(memory_dir)
+    t0 = time.monotonic()
+
+    # 1. Production using primary role-routed model + any verified recalled lessons
+    prod = run_agent_task(
+        task_text=task_text,
+        role=role,
+        domain=domain,
+        project_dir=project_dir,
+        memory_dir=eff_mem,
+    )
+    if not prod.get("ok"):
+        return {"ok": False, "stage": "production", "production": prod, "cloud_calls": 0}
+
+    producer_model = prod["model_used"]
+    producer_catalog_id = (prod.get("routing") or {}).get("chosen")
+    draft = prod["response"]
+
+    # 2. Deterministic verification + complementary model critique (excludes producer model)
+    is_code = mentor_curriculum.is_code_objective(task_text, prod["target_domain"])
+    det_issues: list[str] = []
+    if not prod.get("secret_leak_safe", False):
+        det_issues.append("secret_leak_detected")
+    if is_code:
+        code_cand = ollama_native.extract_code_block(draft)
+        gate = local_deterministic_tools.deterministic_security_gate(code_cand, kind="python")
+        if not gate.get("ok"):
+            det_issues.extend(gate.get("issues") or ["security_gate_failed"])
+    else:
+        if len(draft.strip()) < 160:
+            det_issues.append("deliverable_too_short")
+        if "def " in draft and "```python" in draft.lower() and "python" not in task_text.lower():
+            det_issues.append("unsolicited_python_code_in_deliverable")
+
+    critic_prompt = (
+        f"Mission initiale:\n{task_text}\n\n"
+        f"Contrôles déterministes préalables: {det_issues or ['aucune anomalie déterministe']}\n\n"
+        f"Livrable produit par {prod['agent_name']} ({producer_model}):\n{draft[:3200]}\n\n"
+        "Évalue ce livrable sans complaisance. Réponds STRICTEMENT en JSON valide avec les clés exactes:\n"
+        '{"approved": bool, "issues": [str], "required_fixes": [str], "reusable_lesson": str}'
+    )
+    critic_exclude = (producer_catalog_id,) if producer_catalog_id else (producer_model,)
+    critic_model, critic_route = provider_router.resolve_local_model_for_role(
+        critic_role,
+        kind="review",
+        exclude=critic_exclude,
+        fallback_model=LOCAL_MODEL,
+    )
+    critic_provider = ollama_native.OllamaNativeProvider(
+        model=critic_model,
+        timeout=3600,
+        max_tokens=1024,
+        keep_alive="0s",
+        task_profile="agent_text",
+        num_ctx=8192,
+        priority="owner",
+        think=False,
+    )
+    critic_raw = critic_provider.complete(
+        system=(
+            f"You are tel99-{critic_role}, an independent strict reviewer. "
+            "Verify factual discipline, completeness, security, and exact adherence to the mission format. "
+            "Output ONLY valid JSON."
+        ),
+        prompt=critic_prompt,
+        response_format="json",
+    )
+    try:
+        critique = json.loads(local_deterministic_tools.extract_clean_json(critic_raw))
+        if not isinstance(critique, dict):
+            critique = {"approved": False, "issues": ["invalid_critic_json"], "required_fixes": ["Provide clear structured deliverable."]}
+    except ValueError:
+        critique = {"approved": False, "issues": ["unparseable_critic_json"], "required_fixes": ["Ensure clean complete output."]}
+
+    all_issues = det_issues + [str(x) for x in (critique.get("issues") or []) if str(x).strip()]
+    needs_correction = bool(det_issues) or not bool(critique.get("approved", False))
+
+    final_text = draft
+    correction_res = None
+    if needs_correction:
+        fixes_txt = "\n- ".join(
+            [str(x) for x in (all_issues + list(critique.get("required_fixes") or [])) if str(x).strip()][:6]
+        )
+        repair_task = (
+            f"{task_text}\n\n"
+            f"Version précédente à corriger:\n{draft[:2800]}\n\n"
+            f"Critique indépendante à corriger impérativement:\n- {fixes_txt}\n\n"
+            "Produis la version corrigée complète."
+        )
+        correction_res = run_agent_task(
+            task_text=repair_task,
+            role=prod["role"],
+            domain=prod["target_domain"],
+            project_dir=project_dir,
+            memory_dir=eff_mem,
+        )
+        if correction_res.get("ok") and correction_res.get("response", "").strip():
+            final_text = correction_res["response"]
+
+    # 3. Final independent deterministic validation
+    final_sec = local_deterministic_tools.detect_secret_leak(final_text)
+    final_ok = bool(final_sec.get("safe")) and bool(final_text.strip())
+    if is_code and final_ok:
+        fg = local_deterministic_tools.deterministic_security_gate(
+            ollama_native.extract_code_block(final_text), kind="python"
+        )
+        final_ok = bool(fg.get("ok"))
+    elif not is_code and final_ok:
+        final_ok = len(final_text.strip()) >= 160
+
+    # 4. Persist verified lesson to canonical MemoryStore + verify reload
+    lesson_id = f"reviewed-{prod['target_domain']}-{smart_repair.code_fingerprint(task_text)[:10]}"
+    lesson_persisted = False
+    if final_ok:
+        eff_mem.mkdir(parents=True, exist_ok=True)
+        ms = MemoryStore(eff_mem)
+        lesson_text = str(critique.get("reusable_lesson") or "").strip()
+        if not lesson_text:
+            lesson_text = f"Validated {prod['target_domain']} deliverable with independent {critic_role} review ({len(all_issues)} issue(s) addressed)."
+        if ms.get(COMMON_PROJECT, lesson_id) is None:
+            ms.record(
+                Entry(
+                    id=lesson_id,
+                    project=COMMON_PROJECT,
+                    kind="fix" if needs_correction else "procedure",
+                    title=f"[{prod['target_domain']}] Reviewed pattern ({producer_model} + {critic_model})",
+                    body=lesson_text[:260],
+                    tags=(prod["target_domain"], prod["role"], critic_role, "cross-model-verified"),
+                    source=f"agent-cli-reviewed/{lesson_id}",
+                    author=prod["agent_name"],
+                    verified=True,
+                    verified_by=f"tel99-{critic_role}+deterministic-gate",
+                    confidence=0.92,
+                ),
+                actor="agent-cli-reviewed",
+            )
+        reloaded = MemoryStore(eff_mem).get(COMMON_PROJECT, lesson_id)
+        lesson_persisted = bool(reloaded and reloaded.verified)
+
+    return {
+        "ok": final_ok,
+        "loop_stages": ["recall", "production", "critique", "correction" if needs_correction else "validation_direct", "verified_memory"],
+        "producer_agent": prod["agent_name"],
+        "producer_model": producer_model,
+        "critic_agent": f"tel99-{critic_role}",
+        "critic_model": critic_model,
+        "complementary_models_used": sorted({producer_model, critic_model}),
+        "lessons_recalled_before_run": prod.get("lessons_count", 0),
+        "confidence_estimate": prod.get("confidence_estimate"),
+        "calibration_metrics": prod.get("calibration_metrics"),
+        "deterministic_issues": det_issues,
+        "critique": critique,
+        "correction_applied": bool(correction_res and correction_res.get("ok")),
+        "verified_memory_id": lesson_id if lesson_persisted else None,
+        "verified_memory_persisted": lesson_persisted,
+        "memory_dir": str(eff_mem),
+        "cloud_calls": 0,
+        "cost_usd": 0.0,
+        "duration_seconds": round(time.monotonic() - t0, 2),
+        "response": final_text if final_ok else "[BLOCKED: final validation failed]",
     }
 
 
@@ -239,8 +720,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--task", type=str, default="", help="Execute a task with the best (or specified) TEL99 agent")
     ap.add_argument("--role", type=str, default=None, help="Explicit agent role (development, quant, security, ...)")
     ap.add_argument("--domain", type=str, default=None, help="Optional target domain for cross-domain generalist mode")
+    ap.add_argument("--critique", action="store_true", help="Run full cross-model production -> critique -> repair -> verified memory loop")
+    ap.add_argument("--memory-dir", type=Path, default=None, help="Optional MemoryStore directory")
     ap.add_argument("--hybrid", action="store_true", help="Allow free Groq mentor escalation ($0.00, non-confidential only)")
-    ap.add_argument("--confidential", action="store_true", help="Force 100% local Ollama execution (blocks cloud)")
+    ap.add_argument("--confidential", action="store_true", help="Force 100%% local Ollama execution (blocks cloud)")
     ap.add_argument("--project", type=Path, default=None, help="Optional target project directory")
     ap.add_argument("--dry-run", action="store_true", help="Preview routing, Skill/context selection, and security policy without calling LLM")
     args = ap.parse_args(argv)
@@ -258,15 +741,25 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     if args.task.strip():
-        res = run_agent_task(
-            task_text=args.task.strip(),
-            role=args.role,
-            domain=args.domain,
-            hybrid=args.hybrid,
-            confidential=args.confidential,
-            project_dir=args.project,
-            dry_run=args.dry_run,
-        )
+        if args.critique:
+            res = run_reviewed_task(
+                task_text=args.task.strip(),
+                role=args.role,
+                domain=args.domain,
+                memory_dir=args.memory_dir,
+                project_dir=args.project,
+            )
+        else:
+            res = run_agent_task(
+                task_text=args.task.strip(),
+                role=args.role,
+                domain=args.domain,
+                hybrid=args.hybrid,
+                confidential=args.confidential,
+                project_dir=args.project,
+                dry_run=args.dry_run,
+                memory_dir=args.memory_dir,
+            )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 2
 

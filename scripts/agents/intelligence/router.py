@@ -21,6 +21,7 @@ qualifies it refuses with a reason rather than guessing.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -53,6 +54,36 @@ class TaskProfile:
     confidential: bool = False
     estimated_tokens: int = 0
     code_complexity: int | None = None
+    evidence_family: str = ""
+
+
+@dataclass(frozen=True)
+class ModelEvidence:
+    """Task-scoped quality and resource measurements from a trusted producer."""
+
+    family: str = ""
+    quality: float | None = None
+    tokens_s: float | None = None
+    required_memory_mib: float | None = None
+    failure_rate: float = 0.0
+    attempts: int | None = None
+    quota_remaining: int | None = None
+    generation_seconds: float | None = None
+
+    def __post_init__(self):
+        for value, limit in (
+            (self.quality, 1),
+            (self.failure_rate, 1),
+            (self.tokens_s, 1_000_000),
+            (self.required_memory_mib, 1_000_000),
+            (self.generation_seconds, 1_000_000),
+        ):
+            if value is not None and (type(value) not in (float, int) or not 0 <= value <= limit):
+                raise ValueError("invalid measured route evidence")
+        if self.attempts is not None and (type(self.attempts) is not int or self.attempts < 1):
+            raise ValueError("invalid verified attempt count")
+        if self.quota_remaining is not None and (type(self.quota_remaining) is not int or self.quota_remaining < 0):
+            raise ValueError("invalid model quota")
 
 
 @dataclass
@@ -79,6 +110,8 @@ class Decision:
             "confidential": self.task.confidential,
             "estimated_tokens": self.task.estimated_tokens,
         }
+        if self.task.evidence_family:
+            task["evidence_family"] = self.task.evidence_family
         if self.task.code_complexity is not None:
             task["code_complexity"] = self.task.code_complexity
         return {
@@ -143,13 +176,20 @@ def classify_difficulty(task: TaskProfile) -> tuple[str, list[str]]:
 
 
 def _rank_key(spec: ModelSpec, task: TaskProfile,
-              measured: dict[str, float] | None) -> tuple:
+              measured: dict[str, float] | None,
+              evidence: ModelEvidence | None = None) -> tuple:
     """Sort key: higher is better. Deterministic, no randomness."""
     quality = (measured or {}).get(spec.id, spec.quality_prior)
     locality = 1.0 if (task.confidential and spec.is_local) else 0.0
     latency = {"fast": 1.0, "medium": 0.5, "slow": 0.0}.get(spec.latency_tier, 0.0)
     verified = 1.0 if spec.verified else 0.0
     score = 3.0 * quality + 1.0 * locality + 0.5 * latency + 0.5 * verified
+    if evidence is not None:
+        if task.evidence_family == "verified-code-case":
+            elapsed = evidence.generation_seconds
+            return (evidence.attempts or math.inf, elapsed if elapsed is not None else math.inf, spec.id)
+        score += 0.2 * min((evidence.tokens_s or 0) / 20, 1)
+        score -= min(evidence.failure_rate or 0, 1)
     return (-score, spec.id)
 
 
@@ -171,6 +211,9 @@ def route(
     approved_models: frozenset[str] | None = None,
     allow_local: bool = True,
     verified_local: tuple[ModelSpec, ...] | None = None,
+    measured_evidence: dict[str, ModelEvidence] | None = None,
+    available_memory_mib: float | None = None,
+    memory_reserve_mib: int = 0,
 ) -> Decision:
     """Choose a model for ``task`` and explain the decision.
 
@@ -189,6 +232,16 @@ def route(
     difficulty, signals = classify_difficulty(task)
     min_quality = MIN_QUALITY[difficulty]
     measured_quality = _valid_quality_rates(measured_quality)
+    evidence = {
+        model: row
+        for model, row in (measured_evidence or {}).items()
+        if isinstance(row, ModelEvidence) and row.family == task.evidence_family
+    }
+    measured_quality.update(
+        {model: row.quality for model, row in evidence.items() if row.quality is not None}
+    )
+    if type(memory_reserve_mib) is not int or memory_reserve_mib < 0:
+        raise ValueError("invalid memory reserve")
 
     rejected: list[dict] = []
     eligible: list[ModelSpec] = []
@@ -219,6 +272,19 @@ def route(
         if task.needs_tools and not spec.supports_tools:
             rejected.append({"id": spec.id, "reason": "does not support tools"})
             continue
+        observation = evidence.get(spec.id)
+        if task.evidence_family and observation is None:
+            rejected.append({"id": spec.id, "reason": "no evidence for the requested task family"})
+            continue
+        if (not dry_run and observation is not None and observation.quota_remaining is not None
+                and type(min_quota) is int and observation.quota_remaining < min_quota):
+            rejected.append({"id": spec.id, "reason": "model quota below required reserve"})
+            continue
+        if spec.is_local and observation is not None and observation.required_memory_mib is not None:
+            if (type(available_memory_mib) not in (float, int) or not math.isfinite(available_memory_mib)
+                    or available_memory_mib < observation.required_memory_mib + memory_reserve_mib):
+                rejected.append({"id": spec.id, "reason": "insufficient measured physical memory"})
+                continue
         quality = (measured_quality or {}).get(spec.id, spec.quality_prior)
         if quality < min_quality:
             rejected.append({
@@ -246,7 +312,7 @@ def route(
         elif quota_remaining < min_quota:
             reasons.append(f"quota too low: {quota_remaining} < {min_quota}")
 
-    eligible.sort(key=lambda s: _rank_key(s, task, measured_quality))
+    eligible.sort(key=lambda s: _rank_key(s, task, measured_quality, evidence.get(s.id)))
 
     chosen = eligible[0] if eligible and not reasons else None
     fallbacks = eligible[1:] if chosen else []

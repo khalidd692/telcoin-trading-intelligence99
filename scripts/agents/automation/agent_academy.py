@@ -431,7 +431,7 @@ def _verify_python_exercise(code: str, test_code: str) -> dict[str, Any]:
 
 def evaluate_model_on_held_out(
     *,
-    model: str,
+    model: str | None = None,
     mode: str = "upgraded",
     max_attempts: int = 2,
     exercises: list[dict[str, Any]] | None = None,
@@ -441,7 +441,7 @@ def evaluate_model_on_held_out(
     progress_file: Path | str | None = None,
 ) -> dict[str, Any]:
     """Run held-out exercises in 'baseline' (naive retry, 1024) or 'upgraded' (Context Engine + RAG + Skills + Smart Repair)."""
-    from scripts.agents.automation import context_engine, ide_coordination, local_deterministic_tools, mentor_curriculum, metacognition
+    from scripts.agents.automation import context_engine, ide_coordination, local_deterministic_tools, mentor_curriculum, metacognition, provider_router
 
     exs = exercises or HELD_OUT_EVAL_EXERCISES
     results = []
@@ -449,23 +449,30 @@ def evaluate_model_on_held_out(
     traj_rec = metacognition.TrajectoryRecorder(artifacts_dir) if artifacts_dir else None
     flib = metacognition.FailureLibrary(artifacts_dir, memory_root=memory_root) if artifacts_dir else None
     cal_observations: list[dict[str, Any]] = []
+    dynamic_routing = (model is None or model == "auto")
+    reported_model = "dynamic-local-router" if dynamic_routing else str(model)
 
     for ex in exs:
+        ex_model = (
+            provider_router.resolve_local_model_for_role(ex["role"])[0]
+            if dynamic_routing
+            else str(model)
+        )
         eng = ide_coordination.probe_local_engines()
-        resident = model in ((eng.get("ollama") or {}).get("loaded_models") or [])
+        resident = ex_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
         profile = "patch" if mode == "baseline" else ex.get("task_profile", "module")
         budget = ollama_native.compute_adaptive_budget(
-            model,
+            ex_model,
             task_profile=profile,
             estimated_lines=40 if mode == "baseline" else 55,
             available_memory_mib=eng.get("available_memory_mib"),
             model_is_resident=resident,
         )
         provider = ollama_native.OllamaNativeProvider(
-            model=model,
+            model=ex_model,
             timeout=budget["timeout"],
             max_tokens=budget["max_tokens"],
-            keep_alive="120s",
+            keep_alive="0s" if dynamic_routing else "120s",
             task_profile=budget["effective_profile"],
             num_ctx=budget["num_ctx"],
             num_thread=budget["num_thread"],
@@ -580,7 +587,7 @@ def evaluate_model_on_held_out(
                 project="tel99-academy",
                 mission_id=f"{mode}-{ex['id']}",
                 objective=ex["objective"][:400],
-                model=model,
+                model=ex_model,
                 role=ex["role"],
                 tools_used=[{"tool": "ollama_native", "mode": mode}],
                 decisions=[f"skills={','.join(skills_used)}", f"mem={len(mem_lessons)}"],
@@ -604,13 +611,14 @@ def evaluate_model_on_held_out(
                 attempts=attempts_log,
                 validated_solution=("Repaired via smart_repair" if repaired else ""),
                 preventive_measure="Validate types (reject bool for int), bounds, and exact signatures",
-                model=model,
+                model=ex_model,
                 role=ex["role"],
             )
 
         results.append({
             "id": ex["id"],
             "role": ex["role"],
+            "model_used": ex_model,
             "difficulty": ex.get("difficulty", "medium"),
             "ok": bool(last_ver["ok"]),
             "attempts": len(attempts_log),
@@ -624,7 +632,7 @@ def evaluate_model_on_held_out(
             pf = Path(progress_file)
             pf.parent.mkdir(parents=True, exist_ok=True)
             tmp = pf.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"mode": mode, "model": model, "completed": len(results), "total": len(exs), "results": results}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp.write_text(json.dumps({"mode": mode, "model": reported_model, "completed": len(results), "total": len(exs), "results": results}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             tmp.replace(pf)
 
     passed_count = sum(1 for r in results if r["ok"])
@@ -632,7 +640,7 @@ def evaluate_model_on_held_out(
     return {
         "schema_version": 1,
         "evaluated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "model": model,
+        "model": reported_model,
         "mode": mode,
         "total": len(results),
         "passed": passed_count,

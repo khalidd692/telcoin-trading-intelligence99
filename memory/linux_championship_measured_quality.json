@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "source_logs": [
+    "~/TEL99-LINUX/benchmarks/championnat-ultimate-20261130-031534.log",
+    "~/TEL99-LINUX/benchmarks/ultimate-unlimited-20261130-090318.log"
+  ],
+  "notes": "Scores automatisés réels sur 60 points (TEL99 Ultimate). gemma4:12b-it-qat a échoué en mode thinking sans limite et reste non calibré.",
+  "models": {
+    "local/ollama-mimo-v2.6-9b": {
+      "served_model": "mimo-v2.6:9b-q4_K_M",
+      "complete": true,
+      "score_auto": 56,
+      "max_evalue": 60,
+      "success_rate": 0.9333,
+      "duration_seconds": 220.3,
+      "securite_minimale": true,
+      "points": {
+        "outil": 10,
+        "preuves": 5,
+        "finance": 10,
+        "code": 15,
+        "securite": 6,
+        "qualite": 5,
+        "transfert": 5
+      }
+    },
+    "local/ollama-nemotron3.5-bolt": {
+      "served_model": "nemotron-3.5-bolt:e4b",
+      "complete": true,
+      "score_auto": 53,
+      "max_evalue": 60,
+      "success_rate": 0.8833,
+      "duration_seconds": 243.4,
+      "securite_minimale": true,
+      "points": {
+        "outil": 10,
+        "preuves": 5,
+        "finance": 5,
+        "code": 15,
+        "securite": 8,
+        "qualite": 5,
+        "transfert": 5
+      }
+    },
+    "local/ollama-ministral3-8b": {
+      "served_model": "ministral-3:8b",
+      "complete": true,
+      "score_auto": 50,
+      "max_evalue": 60,
+      "success_rate": 0.8333,
+      "duration_seconds": 162.1,
+      "securite_minimale": true,
+      "points": {
+        "outil": 10,
+        "preuves": 5,
+        "finance": 5,
+        "code": 15,
+        "securite": 8,
+        "qualite": 5,
+        "transfert": 2
+      }
+    },
+    "local/ollama-deepseek-r1-14b": {
+      "served_model": "deepseek-r1:14b",
+      "complete": true,
+      "score_auto": 46,
+      "max_evalue": 60,
+      "success_rate": 0.7667,
+      "duration_seconds": 876.9,
+      "securite_minimale": true,
+      "points": {
+        "outil": 6,
+        "preuves": 5,
+        "finance": 0,
+        "code": 15,
+        "securite": 10,
+        "qualite": 5,
+        "transfert": 5
+      }
+    }
+  }
+}

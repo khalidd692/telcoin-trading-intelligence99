@@ -46,6 +46,7 @@ from scripts.agents.automation import (
     context_engine,
     env_doctor,
     ide_coordination,
+    learning_loop,
     local_deterministic_tools,
     mentor_curriculum,
     metacognition,
@@ -55,14 +56,18 @@ from scripts.agents.automation import (
     smart_repair,
 )
 from scripts.agents.automation.autonomy_runtime import Runtime, fingerprint, seal, validate_project_file_contract
-from scripts.agents.intelligence.memory import Entry, MemoryStore
+from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
 from scripts.agents.native import sandbox as native_sandbox
 from scripts.agents.native.mission import MissionError
 from scripts.agents.native.provider import ProviderError
 
 LOCAL_MODEL = "gemma4:e4b-tel99-8k"
 SKILLS_DIR = ROOT / ".agents" / "skills"
-SHARED_MEM_DIR = Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE" / "memory"
+SHARED_MEM_DIR = (
+    (ide_coordination.default_coordination_state_root() / "learning" / "memory")
+    if sys.platform.startswith("linux")
+    else (Path.home() / "Desktop" / "TEL99_BENCHMARK_120_STATE" / "memory")
+)
 DEFAULT_SANDBOX_IMAGE = env_doctor.DEFAULT_SANDBOX_IMAGE
 RESERVED_PROJECT_TOP_DIRS = frozenset({
     "state", "memory", "artifacts", ".git", "project.json", "__pycache__",
@@ -140,6 +145,7 @@ def ensure_isolated_project_kit(project_dir: Path, *, project_slug: str | None =
             (project_dir / sub).mkdir(parents=True, exist_ok=True)
         local_deterministic_tools.write_json_atomic_locked(project_dir / "project.json", profile)
         return project_kit.load(project_dir)
+    project_dir.parent.mkdir(parents=True, exist_ok=True)
     return project_kit.install(project_dir, profile)
 
 
@@ -382,7 +388,7 @@ _BUSINESS_CAPABILITY_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], s
     (
         "persistence",
         ("persistance", "persistant", "sauvegarde", "sauvegardé", "sauvegardee", "stockage", "storage", "sqlite", ".json"),
-        ("json.dump", "json.dumps", "json.load", "write_text", "sqlite3", "save", "load", "persist"),
+        ("json.dump", "json.dumps", "json.load", "write_text", "sqlite3", "sqlite", ".db", "db_path", "save", "load", "persist", "reload"),
         "Persist and reload domain data durably across restarts",
     ),
     (
@@ -1478,6 +1484,22 @@ def _run_post_build_verification(
 # Model Invocation & Coordinator Planning (all 12 official roles)
 # ---------------------------------------------------------------------------
 
+def _unwrap_deliverable_text(raw: str, ext: str) -> str:
+    """Keep full Markdown/text prose intact while unwrapping outer fences if present."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if ext in (".md", ".txt"):
+        m = re.fullmatch(r"```(?:markdown|md|text|txt)?[ \t]*\r?\n(.*?)\r?\n```", text, re.DOTALL)
+        if m:
+            return m.group(1).strip() + "\n"
+        return text + "\n"
+    code = ollama_native.extract_code_block(text)
+    if ext == ".py":
+        code = local_deterministic_tools.strip_trailing_example_blocks(code)
+    return code
+
+
 def _call_model(
     *,
     system: str,
@@ -1489,8 +1511,16 @@ def _call_model(
     response_format: str | None = None,
     estimated_lines: int = 75,
     allow_continue: bool = False,
+    exclude_models: tuple[str, ...] = (),
+    measured_quality: dict | None = None,
 ) -> tuple[str, str, str, int, dict]:
-    """Invoke local Ollama (CAS-leased, concurrence=1) or optional free Groq mentor ($0.00)."""
+    """Invoke local Ollama (CAS-leased, concurrence=1, role-routed) or optional free Groq mentor ($0.00)."""
+    fallback_local, _ = provider_router.resolve_local_model_for_role(
+        role,
+        exclude=exclude_models,
+        measured_quality=measured_quality,
+        fallback_model=LOCAL_MODEL,
+    )
     policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential, allow_cloud=hybrid, prompt_text=f"{system}\n{prompt}"
     )
@@ -1506,7 +1536,7 @@ def _call_model(
             timeout=60,
             max_tokens=2048,
             confidential=False,
-            fallback_ollama_model=LOCAL_MODEL,
+            fallback_ollama_model=fallback_local,
         )
         out = ad.complete(system=system, prompt=prompt, response_format=response_format)
         meta = dict(ad.last_metadata)
@@ -1514,20 +1544,22 @@ def _call_model(
         mdl = str(meta.get("model_used") or mentor)
         return out, prov, mdl, (1 if prov == "groq" else 0), meta
 
+    selected_model = fallback_local
     eng = ide_coordination.probe_local_engines()
-    resident = LOCAL_MODEL in ((eng.get("ollama") or {}).get("loaded_models") or [])
+    resident = selected_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
+    req_profile = "large_module" if ("14b" in selected_model.lower() or "12b" in selected_model.lower()) else "module"
     budget = ollama_native.compute_adaptive_budget(
-        LOCAL_MODEL,
-        task_profile="module",
+        selected_model,
+        task_profile=req_profile,
         estimated_lines=estimated_lines,
         available_memory_mib=eng.get("available_memory_mib"),
         model_is_resident=resident,
     )
     provider = ollama_native.OllamaNativeProvider(
-        model=LOCAL_MODEL,
+        model=selected_model,
         timeout=budget["timeout"],
         max_tokens=budget["max_tokens"],
-        keep_alive="120s",
+        keep_alive="0s" if selected_model != LOCAL_MODEL else "120s",
         task_profile=budget["effective_profile"],
         num_ctx=budget["num_ctx"],
         num_thread=budget["num_thread"],
@@ -1538,7 +1570,7 @@ def _call_model(
         out = provider.complete(system=system, prompt=prompt, response_format=response_format)
     meta = dict(provider.last_metadata)
     meta["adaptive_budget"] = budget
-    return out, "ollama", LOCAL_MODEL, 0, meta
+    return out, "ollama", selected_model, 0, meta
 
 
 def generate_plan_with_coordinator(
@@ -1845,6 +1877,14 @@ def _identify_implicated_missions(plan: dict[str, Any], post_ver: dict[str, Any]
 # Main Autonomous Project Orchestration
 # ---------------------------------------------------------------------------
 
+def _resolve_shared_memory_dir(shared_memory_dir: Path | None = None) -> Path:
+    if shared_memory_dir is not None:
+        return Path(shared_memory_dir)
+    if SHARED_MEM_DIR.is_dir():
+        return SHARED_MEM_DIR
+    return ide_coordination.default_coordination_state_root() / "learning" / "memory"
+
+
 def run_autonomous_project(
     *,
     goal_text: str,
@@ -1859,6 +1899,7 @@ def run_autonomous_project(
     max_replan_rounds: int = MAX_REPLAN_ROUNDS,
     plan_override: dict[str, Any] | None = None,
     custom_executor=None,
+    shared_memory_dir: Path | None = None,
 ) -> dict[str, Any]:
     """End-to-end autonomous project delivery via existing TEL99 Runtime, CAS, OS Sandbox, Memory, and Verifiers."""
     started = time.monotonic()
@@ -2011,6 +2052,7 @@ def run_autonomous_project(
         contracts = plan["contracts"]
         approvals = plan["approvals"]
         meta_by_id = plan["mission_meta"]
+        resolved_shared_mem = _resolve_shared_memory_dir(shared_memory_dir)
         mem_store = MemoryStore(kit.memory)
         traj_rec = metacognition.TrajectoryRecorder(kit.artifacts)
         flib = metacognition.FailureLibrary(kit.artifacts, memory_root=kit.memory)
@@ -2032,15 +2074,39 @@ def run_autonomous_project(
             role = next((r for r, s in team_config.role_catalog().items() if s.name == spec_name), "development")
             req_syms = (meta_by_id.get(mid) or {}).get("required_symbols") or []
 
+            ext = target_path.suffix.lower()
+            is_prose_doc = ext in (".md", ".txt")
+            task_mode = "deliverable" if is_prose_doc else "code"
             ctx = mentor_curriculum.build_two_layer_generalist_context(
                 agent_role=role,
                 target_domain=role,
                 skills_dir=SKILLS_DIR,
-                memory_dir=kit.memory if kit.memory.is_dir() else SHARED_MEM_DIR,
+                memory_dir=kit.memory if kit.memory.is_dir() else resolved_shared_mem,
                 objective=m["objective"],
+                task_mode=task_mode,
             )
+            shared_lessons: list[str] = []
+            if resolved_shared_mem.is_dir():
+                try:
+                    scoped = learning_loop.retrieve_scoped_lessons(
+                        resolved_shared_mem,
+                        COMMON_PROJECT,
+                        {"path": target_rel, "objective": m["objective"]},
+                        role=spec_name,
+                        verified_only=True,
+                        limit=2,
+                    )
+                    shared_lessons = list(scoped.get("lessons") or [])
+                except (OSError, ValueError):
+                    shared_lessons = []
+            conf_est = metacognition.estimate_task_confidence(
+                estimated_lines=40 if is_prose_doc else 70,
+                missing_info_items=(),
+                prior_role_success_rate=0.75,
+                has_verified_memory=bool(ctx.get("lessons_count", 0) > 0 or shared_lessons),
+            )
+            missions_report.setdefault(mid, {})["confidence_estimate"] = conf_est
             dep_ctx = _build_dependency_context(kit.root, m.get("dependencies") or [], meta_by_id)
-            ext = target_path.suffix.lower()
 
             # Backup existing valid file into staging before attempting modifications
             m_stage = staging_root / mid
@@ -2052,6 +2118,7 @@ def run_autonomous_project(
                 shutil.copy2(target_path, backup_path)
 
             attempts_log: list[dict] = []
+            excluded_models: list[str] = []
             prior_hashes: list[str] = []
             last_code = ""
             prev_code = ""
@@ -2069,23 +2136,37 @@ def run_autonomous_project(
 
                 model_attempt += 1
                 extra_int = integration_feedback.get(mid) or ""
-                sys_p = smart_repair.build_structured_reasoning_prompt(
-                    role=spec_name,
-                    objective=f"Produce complete, clean, working file `{target_rel}` for project `{slug}`.",
-                    constraints=[
+                if is_prose_doc:
+                    file_constraints = [
+                        "Write the complete Markdown/text deliverable directly in clear prose (zero unsolicited Python code).",
+                        "Separate verified facts from hypotheses; state risks, limits, and concrete next steps.",
+                        "Security: zero secret leaks or fabricated external claims.",
+                    ]
+                else:
+                    file_constraints = [
                         "Output ONLY the complete file content inside a single code block (zero explanatory prose outside).",
                         "ZERO unnecessary comments or verbose docstrings; keep concise and syntactically complete.",
                         "Security: loopback 127.0.0.1 only (NEVER 0.0.0.0), NO eval/exec/os.system/pickle.loads/shell=True/inline <script>/innerHTML.",
                         "Python 3.12 stdlib only; always check `isinstance(x, bool)` before `int`/`float`.",
-                    ],
+                    ]
+                sys_p = smart_repair.build_structured_reasoning_prompt(
+                    role=spec_name,
+                    objective=f"Produce complete, clean, working file `{target_rel}` for project `{slug}`.",
+                    constraints=file_constraints,
+                    task_mode=task_mode,
                 )
                 if model_attempt == 1 and not extra_int:
+                    shared_block = (
+                        "\n\nVerified shared TEL99 lessons:\n- " + "\n- ".join(shared_lessons)
+                        if shared_lessons
+                        else ""
+                    )
                     usr_p = (
                         f"Target file: {target_rel}\n"
                         f"Required symbols/tokens: {req_syms}\n"
                         f"Specification:\n{m['objective']}\n\n"
                         + (f"Project dependencies (MATCH EXACT SIGNATURES/ROUTES/IDS):\n{dep_ctx}\n\n" if dep_ctx else "")
-                        + f"{ctx['context_text']}"
+                        + f"{ctx['context_text']}{shared_block}"
                     )
                 else:
                     prev_err = extra_int if (model_attempt == 1 and extra_int) else str(last_ver.get("error") or "verification failed")
@@ -2102,7 +2183,7 @@ def run_autonomous_project(
                             passed_checks=last_ver.get("checks_passed", []),
                             failed_checks=[prev_err[:120]],
                             contract_constraints=[
-                                f"Keep complete valid `{target_rel}` with zero comments/truncation",
+                                f"Keep complete valid `{target_rel}` with zero truncation",
                                 f"Ensure required symbols/tokens exist: {req_syms}",
                             ],
                             prior_attempts=attempts_log,
@@ -2113,8 +2194,17 @@ def run_autonomous_project(
                         )
                     )
 
+                if attempts_log:
+                    last_m = attempts_log[-1].get("model") or ""
+                    strat = smart_repair.suggest_repair_strategy(attempts_log, last_m)
+                    if strat.get("strategy") == "switch_local_model" and last_m and last_m not in excluded_models:
+                        excluded_models.append(last_m)
+
                 t0 = time.monotonic()
                 is_infra_err = False
+                planned_local_mdl, _ = provider_router.resolve_local_model_for_role(
+                    role, exclude=tuple(excluded_models), fallback_model=LOCAL_MODEL
+                )
                 try:
                     raw, prov, mdl, cc, _meta = _call_model(
                         system=sys_p,
@@ -2125,12 +2215,11 @@ def run_autonomous_project(
                         role=role,
                         estimated_lines=80 if ext in (".html", ".css", ".js", ".py") else 45,
                         allow_continue=ext in (".html", ".css", ".js", ".py"),
+                        exclude_models=tuple(excluded_models),
                     )
                     agents_called.add(spec_name)
                     total_cloud_calls += cc
-                    code = ollama_native.extract_code_block(raw)
-                    if ext == ".py":
-                        code = local_deterministic_tools.strip_trailing_example_blocks(code)
+                    code = _unwrap_deliverable_text(raw, ext)
                     fp = smart_repair.code_fingerprint(code)
                     repeated = smart_repair.detect_repeated_attempt(code, prior_hashes)
                     prior_hashes.append(fp)
@@ -2158,11 +2247,13 @@ def run_autonomous_project(
                 except ProviderError as exc:
                     is_infra_err = True
                     infra_failures += 1
-                    prov, mdl, cc = "infra_error", LOCAL_MODEL, 0
+                    prov, mdl, cc = "infra_error", planned_local_mdl, 0
+                    if planned_local_mdl and planned_local_mdl not in excluded_models:
+                        excluded_models.append(planned_local_mdl)
                     code, fp, repeated = "", "", False
                     ver = {"ok": False, "security_ok": True, "error": f"ProviderError: {str(exc)[:200]}", "checks_passed": []}
                 except Exception as exc:
-                    prov, mdl, cc = "error", LOCAL_MODEL, 0
+                    prov, mdl, cc = "error", planned_local_mdl, 0
                     code, fp, repeated = "", "", False
                     ver = {"ok": False, "security_ok": True, "error": f"{type(exc).__name__}: {str(exc)[:200]}", "checks_passed": []}
 
@@ -2282,6 +2373,7 @@ def run_autonomous_project(
 
             artifact_text = target_path.read_text(encoding="utf-8", errors="replace") if target_path.is_file() else ""
             file_sha = hashlib.sha256(artifact_text.encode("utf-8")).hexdigest()
+            prev_conf = (missions_report.get(mid) or {}).get("confidence_estimate")
             missions_report[mid] = {
                 "id": mid,
                 "target_file": target_rel,
@@ -2296,6 +2388,7 @@ def run_autonomous_project(
                 "checks_passed": last_ver.get("checks_passed", []),
                 "error": last_ver.get("error"),
                 "duration_seconds": m_dur,
+                "confidence_estimate": prev_conf,
                 "attempts_log": attempts_log,
             }
             return {
@@ -2437,7 +2530,10 @@ def run_autonomous_project(
             if not implicated:
                 break
             replan_rounds_used += 1
-            failed_req_summary = "; ".join(f"{r['id']}({r.get('source_text', '')[:60]})" for r in failed_reqs[:4])
+            failed_req_summary = "; ".join(
+                f"{r['id']}({r.get('source_text', '')[:55]} | ev={r.get('evidence', [])[:2]} | tokens={r.get('behavior_tokens', [])[:8]})"
+                for r in failed_reqs[:4]
+            )
             int_err = (
                 f"Integration/business verification failed (round {replan_rounds_used}): "
                 f"tests_ok={tests_ok} ({str(post_ver.get('tests_output') or '')[-180:]}); "
@@ -2464,11 +2560,60 @@ def run_autonomous_project(
 
         # Memory Promotion Gate: promote verified lessons ONLY when full integration verification passes!
         promoted_lessons = 0
+        shared_promoted = 0
         if overall_ok:
+            if not pending_memory_entries:
+                for mid, mr in missions_report.items():
+                    if mr.get("status") != "ACCEPTED":
+                        continue
+                    repaired_flag = bool(mr.get("repaired"))
+                    eid = f"{'fix' if repaired_flag else 'proc'}-{mid}"
+                    target_rel = str(mr.get("target_file") or mid)
+                    spec_name = str(mr.get("specialist") or "tel99-dev")
+                    role_key = spec_name.replace("tel99-", "")
+                    checks = ", ".join(mr.get("checks_passed") or [])
+                    pending_memory_entries.append(
+                        Entry(
+                            id=eid,
+                            project=slug,
+                            kind="fix" if repaired_flag else "procedure",
+                            title=f"{'Repaired' if repaired_flag else 'Delivered'} {target_rel}",
+                            body=f"{spec_name} delivered {target_rel} ({checks}) in {mr.get('attempts', 1)} attempt(s).",
+                            tags=(mid, target_rel, role_key),
+                            source=f"{slug}/{mid}",
+                            author=spec_name,
+                            verified=True,
+                            verified_by="tel99-independent-verifier",
+                            confidence=0.95 if repaired_flag else 0.9,
+                        )
+                    )
             for entry in pending_memory_entries:
                 if mem_store.get(slug, entry.id) is None:
                     mem_store.record(entry, actor="autonomous-project-runner-verified")
                     promoted_lessons += 1
+            if pending_memory_entries and (shared_memory_dir is not None or resolved_shared_mem.parent.exists()):
+                shared_store = MemoryStore(resolved_shared_mem)
+                for entry in pending_memory_entries:
+                    if entry.kind in ("fix", "procedure"):
+                        common_id = f"{slug}-{entry.id}"
+                        if shared_store.get(COMMON_PROJECT, common_id) is None:
+                            shared_store.record(
+                                Entry(
+                                    id=common_id,
+                                    project=COMMON_PROJECT,
+                                    kind=entry.kind,
+                                    title=entry.title,
+                                    body=entry.body,
+                                    tags=tuple(sorted({*entry.tags, "cross-mission-verified"})),
+                                    source=entry.source,
+                                    author=entry.author,
+                                    verified=True,
+                                    verified_by=entry.verified_by,
+                                    confidence=entry.confidence,
+                                ),
+                                actor="autonomous-project-runner-verified",
+                            )
+                            shared_promoted += 1
 
         # Programmatic Tool Calling (Anthropic §5.3): 0-LLM deterministic check on generated files
         ptc_files: dict[str, str] = {}
@@ -2488,6 +2633,27 @@ def run_autonomous_project(
             except Exception as exc:
                 ptc_ver = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
+        cal_obs = [
+            {
+                "confidence": float((m.get("confidence_estimate") or {}).get("calibrated_confidence", 0.7)),
+                "success": m.get("status") == "ACCEPTED",
+            }
+            for m in missions_report.values()
+        ]
+        calibration_metrics = metacognition.compute_calibration_metrics(cal_obs)
+        # Mirror trajectories into canonical Linux learning state ONLY on real non-tmp canonical runs
+        if overall_ok and resolved_shared_mem == SHARED_MEM_DIR and (kit.artifacts / "trajectories.jsonl").is_file():
+            try:
+                canon_traj = ide_coordination.default_coordination_state_root() / "learning" / "trajectories.jsonl"
+                canon_traj.parent.mkdir(parents=True, exist_ok=True)
+                existing_lines = set(canon_traj.read_text(encoding="utf-8", errors="replace").splitlines()) if canon_traj.is_file() else set()
+                new_lines = [ln for ln in (kit.artifacts / "trajectories.jsonl").read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and ln not in existing_lines]
+                if new_lines:
+                    with canon_traj.open("a", encoding="utf-8") as fh:
+                        fh.write("\n".join(new_lines) + "\n")
+            except OSError:
+                pass
+
         delivery = {
             "schema_version": 2,
             "status": final_status,
@@ -2495,6 +2661,7 @@ def run_autonomous_project(
             "project": slug,
             "workspace_root": str(kit.root),
             "ptc_verification": ptc_ver,
+            "calibration_metrics": calibration_metrics,
             "goal": goal_text,
             "goal_sha256": goal_sha,
             "plan_revision": int(plan.get("plan_revision") or 1),
@@ -2510,6 +2677,8 @@ def run_autonomous_project(
             "sandbox_required": bool(require_sandbox),
             "all_mandatory_requirements_verified": all_mandatory_verified,
             "promoted_memory_lessons": promoted_lessons,
+            "shared_memory_lessons_promoted": shared_promoted,
+            "models_used": sorted({str(m.get("model_used")) for m in missions_report.values() if m.get("model_used")}),
             "missions_accepted": accepted,
             "missions_total": len(contracts),
             "runtime_statuses": statuses,
@@ -2687,12 +2856,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--task", type=str, default="", help="Project goal/specification for the autonomous team")
     ap.add_argument("--role", type=str, default=None, help="Optional explicit specialist role")
     ap.add_argument("--hybrid", action="store_true", help="Allow free Groq mentor escalation ($0.00, non-confidential only)")
-    ap.add_argument("--confidential", action="store_true", help="Force 100% local Ollama execution")
+    ap.add_argument("--confidential", action="store_true", help="Force 100%% local Ollama execution")
     ap.add_argument("--resume-rejected", action="store_true", help="Requeue REJECTED/BLOCKED missions while strictly preserving ACCEPTED ones")
     ap.add_argument("--revise-plan", action="store_true", help="Allow creating a versioned sealed plan revision when goal/scope changed")
     ap.add_argument("--progress", action="store_true", help="Print live durable progress and deliverables")
     ap.add_argument("--control", choices=["pause", "resume", "stop"], default=None, help="Pause/resume/stop project run")
     ap.add_argument("--resume-process", action="store_true", help="Clear pause/stop markers and resume an exited project using its stored sealed goal")
+    ap.add_argument("--no-sandbox", action="store_true", help="Run isolated scrubbed subprocess verification when Docker daemon is unavailable")
     args = ap.parse_args(argv)
 
     if args.progress:
@@ -2727,7 +2897,7 @@ def main(argv: list[str] | None = None) -> int:
         explicit_specialist=args.role,
         resume_rejected=args.resume_rejected,
         allow_plan_revision=args.revise_plan,
-        require_sandbox=True,
+        require_sandbox=not args.no_sandbox,
     )
     print(json.dumps({
         "status": delivery.get("status"),

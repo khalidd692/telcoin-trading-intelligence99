@@ -118,7 +118,14 @@ def build_agent_passports(
             "scale_note": "Classification interne TEL99 (non officielle), attribuée uniquement sur preuves.",
             "skills_mastered": list(row.get("skills") or []),
             "tools_mastered": list(row.get("tools") or []),
-            "recommended_models": list(ev.get("models") or ["gemma4:e4b-tel99-8k"]),
+            "recommended_models": list(
+                ev.get("models")
+                or (
+                    [provider_router.resolve_local_model_for_role(role)[0]]
+                    if provider_router.has_linux_local_models()
+                    else ["gemma4:e4b-tel99-8k"]
+                )
+            ),
             "metrics": {
                 "tasks_evaluated": tasks,
                 "tasks_passed": passed,

@@ -31,7 +31,12 @@ ROLE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "cloud": ("cloud", "github actions", "workflow", "ci", "cron", "schedule", "dispatch", "pages"),
     "security": ("security", "guard", "secret", "token", "permission", "read-only", "sandbox", "policy", "lease"),
     "mobile": ("mobile", "android", "responsive", "viewport", "touch", "ui", "cockpit"),
-    "documentation": ("doc", "docs", "readme", "handover", "passation", "guide", "journal"),
+    "documentation": (
+        "doc", "docs", "readme", "handover", "passation", "guide", "journal",
+        "offre", "commercial", "commerciale", "devis", "proposition", "client",
+        "pme", "tarif", "livrable", "rapport", "synthèse", "rédige", "rédiger",
+        "roadmap", "business", "présentation",
+    ),
     "evaluation": ("evaluate", "evaluation", "prospective", "oos", "look-ahead", "metric", "benchmark"),
     "market_data": ("kraken", "candle", "ohlcv", "snapshot", "stale", "timestamp", "telusd", "market"),
     "monitoring": ("monitor", "alert", "log", "incident", "watcher", "heartbeat", "status"),

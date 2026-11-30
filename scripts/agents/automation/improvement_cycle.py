@@ -152,10 +152,20 @@ def evaluate_split(
         effective_max = 1 if is_minimal_prompt else max_attempts
 
         for attempt in range(1, effective_max + 1):
-            # Model selection: hybrid cloud (non-confidential) vs local Ollama
+            # Model selection: hybrid cloud (non-confidential) vs role-routed local Ollama
             cloud_adapter = None
             active_provider = "ollama"
-            active_model = primary_model
+            if primary_model == "auto" or (primary_model == PRIMARY_MODEL and provider_router.has_linux_local_models()):
+                routed_local, _ = provider_router.resolve_local_model_for_role(
+                    task["role"], fallback_model=PRIMARY_MODEL
+                )
+                effective_fallback, _ = provider_router.resolve_local_model_for_role(
+                    task["role"], exclude=(routed_local,), fallback_model=FALLBACK_MODEL or PRIMARY_MODEL
+                )
+            else:
+                routed_local = primary_model
+                effective_fallback = fallback_model
+            active_model = routed_local
             if use_cloud and cloud_inventory is not None:
                 is_rep = attempt > 1
                 sel = provider_router.select_executor(
@@ -174,10 +184,10 @@ def evaluate_split(
                         provider=active_provider,
                         model=active_model,
                         confidential=False,
-                        fallback_ollama_model=primary_model,
+                        fallback_ollama_model=routed_local,
                     )
-            if cloud_adapter is None and not is_minimal_prompt and fallback_model and attempt == effective_max and effective_max >= 3:
-                active_model = fallback_model
+            if cloud_adapter is None and not is_minimal_prompt and effective_fallback and attempt == effective_max and effective_max >= 3:
+                active_model = effective_fallback
 
             eng = ide_coordination.probe_local_engines()
             avail_mib = eng.get("available_memory_mib")

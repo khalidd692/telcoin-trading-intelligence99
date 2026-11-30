@@ -437,6 +437,12 @@ def default_coordination_state_root() -> Path:
         except RuntimeError:
             return Path(env_dir).resolve()
     home = _safe_user_home()
+    if sys.platform.startswith("linux"):
+        linux_base = home / "TEL99-LINUX"
+        if not linux_base.is_dir() and (ROOT.parent / "integration").is_dir():
+            linux_base = ROOT.parent
+        if linux_base.is_dir():
+            return (linux_base / "state").resolve()
     cfg_path = HERE / "tel99-config.json"
     if cfg_path.is_file():
         try:
@@ -474,6 +480,14 @@ def is_pid_alive(pid: int | None) -> bool:
             kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
+        stat_p = Path(f"/proc/{pid}/stat")
+        if stat_p.is_file():
+            raw_stat = stat_p.read_text(encoding="utf-8", errors="replace")
+            rp = raw_stat.rfind(")")
+            if rp != -1:
+                after = raw_stat[rp + 1 :].strip().split()
+                if after and after[0] == "Z":
+                    return False
         return True
     except ProcessLookupError:
         return False
