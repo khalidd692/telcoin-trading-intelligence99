@@ -1,9 +1,9 @@
 {
-  "generated_at": 1796003850,
-  "observations": 588,
-  "valid_observations": 548,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1796006545,
+  "observations": 589,
+  "valid_observations": 549,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 462,
-              "mean_pct": 0.08041
+              "count": 463,
+              "mean_pct": 0.06641
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 466,
-              "mean_pct": 0.29257
+              "count": 467,
+              "mean_pct": 0.27753
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 418,
-              "mean_pct": 2.25408
+              "count": 419,
+              "mean_pct": 2.22825
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 220,
-              "mean_pct": 3.95963
+              "count": 222,
+              "mean_pct": 4.24448
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1795899507,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [
-        "\u2212 convergence"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1795909970,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -309,6 +299,16 @@
         "\u2212 reclaim"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1796006545,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -328,10 +328,10 @@
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 14,
+        "episodes": 15,
         "detected": 1,
         "missed": 3,
-        "unknown": 10,
+        "unknown": 11,
         "detection_fraction_known": 0.25,
         "late_alerts": 8,
         "median_lead_minutes": 12.216666666666667,
