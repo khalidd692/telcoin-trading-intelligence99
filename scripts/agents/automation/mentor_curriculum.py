@@ -327,6 +327,7 @@ _DELIVERABLE_INTENT_TOKENS = (
     "brief", "documentation", "rédige", "rédiger", "pme", "client",
     "marché", "opportunité", "livrable", "critères", "recherche",
     "comparatif", "recommandation", "checklist", "évaluation", "sans cloud",
+    "liste en", "vérifications", "pré-déploiement", "procédure", "étapes",
 )
 
 
@@ -345,7 +346,7 @@ def is_code_objective(objective: str, target_domain: str = "") -> bool:
         return True
     if has_deliverable and not has_code:
         return False
-    return dom in ("development", "mobile") or not has_deliverable
+    return bool(has_code or (dom in ("development", "mobile") and not has_deliverable))
 
 
 def load_role_skill_card(
@@ -401,14 +402,14 @@ def build_two_layer_generalist_context(
         else load_role_skill_card(
             target_domain,
             skills_dir=skills_dir,
-            max_chars=560,
+            max_chars=420,
             strip_code_examples=(resolved_mode == "deliverable"),
         )
     )
     shared_lessons: list[str] = []
     if memory_dir is not None and Path(memory_dir).is_dir():
         idx = context_engine.HybridMemoryIndex(memory_dir)
-        for ns in ("common", "tel99", "tel99-bench", f"tel99-{target_domain}"):
+        for ns in ("common", "tel99", "tel99-bench", "tel99-academy", "ai-radar", "tel99-gen-check", f"tel99-{target_domain}"):
             hits = idx.search(ns, f"{target_domain} {objective[:180]}", limit=2, verified_only=True)
             for h in hits:
                 line = f"{h['title']}: {h['body']}"[:180]

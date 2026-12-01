@@ -272,8 +272,9 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
     hist_seed = _load(ROOT / "memory" / "historical_passports_issue94.json")
     hist_levels = hist_seed.get("levels") or {}
 
-    # Collect trajectories from state_root/learning/trajectories.jsonl and any project artifacts under state_root/projects
+    # Collect deduplicated trajectories from state_root/learning/trajectories.jsonl and project artifacts
     traj_rows: list[dict[str, Any]] = []
+    seen_traj_keys: set[tuple[str, str, str, str, str, str]] = set()
     for tfile in [learning_dir / "trajectories.jsonl", *sorted((root / "projects").glob("*/artifacts/trajectories.jsonl") if (root / "projects").is_dir() else [])]:
         if tfile.is_file():
             for line in tfile.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -282,7 +283,17 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
                 try:
                     row = json.loads(line)
                     if isinstance(row, dict):
-                        traj_rows.append(row)
+                        tkey = (
+                            str(row.get("recorded_at") or ""),
+                            str(row.get("project") or ""),
+                            str(row.get("mission_id") or ""),
+                            str(row.get("role") or ""),
+                            str(row.get("model") or ""),
+                            str(row.get("verdict") or ""),
+                        )
+                        if tkey not in seen_traj_keys:
+                            seen_traj_keys.add(tkey)
+                            traj_rows.append(row)
                 except ValueError:
                     continue
 

@@ -292,6 +292,45 @@ class TestContinuousLearningAndProactiveG8(unittest.TestCase):
             self.assertFalse(idle_yielded["ok"])
             self.assertEqual(idle_yielded["status"], "YIELDED_TO_OWNER")
 
+    def test_session_persists_on_sigterm_and_queue_dedup(self) -> None:
+        import json, os, signal
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = os.environ.get("TEL99_NO_DESKTOP_NOTIFY")
+            os.environ["TEL99_NO_DESKTOP_NOTIFY"] = "1"
+            try:
+                worker = ContinuousLearningWorker(tmp, min_free_ram_mib=2500)
+                add1 = worker.enqueue_mission("Outil CLI audit reseau local", domain="linux_ops")
+                self.assertFalse(add1["deduplicated"])
+                mid = add1["item"]["id"]
+                worker._mark_queue_item_status(mid, "DONE")
+                # Attempting to re-enqueue already-DONE mission must deduplicate (never add DONE+PENDING duplicate)
+                add2 = worker.enqueue_mission("Outil CLI audit reseau local", domain="linux_ops")
+                self.assertTrue(add2["deduplicated"])
+                self.assertEqual(len(worker.list_mission_queue()["items"]), 1)
+
+                # Interrupted session via SIGTERM must still persist session_summary.json cleanly
+                def _sig_interrupt(_role: str, _prompt: str) -> str:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return ""
+
+                summary = worker.run_autonomous_session(
+                    authorized_snapshot={"projects": []},
+                    max_minutes=5,
+                    max_initiatives=2,
+                    trigger="sigterm_test",
+                    model_call=_sig_interrupt,
+                    probe_engines=False,
+                )
+                self.assertIn("interrupted_signal_", summary["stop_reason"])
+                self.assertTrue((Path(tmp) / "learning" / "session_summary.json").is_file())
+                saved = json.loads((Path(tmp) / "learning" / "session_summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["trigger"], "sigterm_test")
+            finally:
+                if old_env is None:
+                    os.environ.pop("TEL99_NO_DESKTOP_NOTIFY", None)
+                else:
+                    os.environ["TEL99_NO_DESKTOP_NOTIFY"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

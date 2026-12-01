@@ -424,7 +424,7 @@ def _exec_python_isolated(
 ) -> dict[str, Any]:
     """Run Python inside Docker or explicit Linux bwrap OS sandbox when required; fail closed if unavailable."""
     if require_sandbox:
-        if _USE_BWRAP_SANDBOX:
+        if _USE_BWRAP_SANDBOX or os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
             return run_python_in_bwrap_sandbox(project_root, python_args, timeout=timeout)
         return run_python_in_docker_sandbox(project_root, python_args, timeout=timeout, image=sandbox_image)
     env = provider_router.scrubbed_env()

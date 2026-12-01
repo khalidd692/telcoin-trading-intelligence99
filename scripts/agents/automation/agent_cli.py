@@ -796,25 +796,46 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     if args.task.strip():
-        if args.critique and not args.dry_run:
-            res = run_reviewed_task(
-                task_text=args.task.strip(),
-                role=args.role,
-                domain=args.domain,
-                memory_dir=args.memory_dir,
-                project_dir=args.project,
-            )
-        else:
-            res = run_agent_task(
-                task_text=args.task.strip(),
-                role=args.role,
-                domain=args.domain,
-                hybrid=args.hybrid,
-                confidential=args.confidential,
-                project_dir=args.project,
-                dry_run=args.dry_run,
-                memory_dir=args.memory_dir,
-            )
+        owner_job_id = None
+        if not args.dry_run:
+            owner_job_id = f"cli-owner-{os.getpid()}"
+            try:
+                ide_coordination.set_owner_interactive_priority(
+                    ide_coordination.default_coordination_state_root(),
+                    job_id=owner_job_id,
+                    ttl_seconds=600,
+                )
+            except OSError:
+                owner_job_id = None
+        try:
+            if args.critique and not args.dry_run:
+                res = run_reviewed_task(
+                    task_text=args.task.strip(),
+                    role=args.role,
+                    domain=args.domain,
+                    memory_dir=args.memory_dir,
+                    project_dir=args.project,
+                )
+            else:
+                res = run_agent_task(
+                    task_text=args.task.strip(),
+                    role=args.role,
+                    domain=args.domain,
+                    hybrid=args.hybrid,
+                    confidential=args.confidential,
+                    project_dir=args.project,
+                    dry_run=args.dry_run,
+                    memory_dir=args.memory_dir,
+                )
+        finally:
+            if owner_job_id:
+                try:
+                    ide_coordination.clear_owner_interactive_priority(
+                        ide_coordination.default_coordination_state_root(),
+                        job_id=owner_job_id,
+                    )
+                except OSError:
+                    pass
             if args.critique and args.dry_run:
                 res["critique_dry_run"] = True
                 res["critic_role"] = "security"
