@@ -168,6 +168,7 @@ def _find_conflicts(
     resource_id: str,
     branch: str,
     paths: list[str],
+    pid: int | None = None,
 ) -> list[str]:
     conflicts: list[str] = []
     norm_branch = str(branch or "").strip()
@@ -175,11 +176,14 @@ def _find_conflicts(
     for row in active:
         holder = row.get("actor")
         if holder == actor:
-            continue
+            if not (resource_id == LOCAL_INFERENCE_RESOURCE and row.get("resource_id") == LOCAL_INFERENCE_RESOURCE and pid is not None and row.get("pid") != pid):
+                continue
         if resource_id and row.get("resource_id") == resource_id:
             conflicts.append(
                 f"resource {resource_id!r} held by {holder} (lease {row.get('lease_id')})"
             )
+            continue
+        if holder == actor:
             continue
         holder_branch = str(row.get("branch") or "").strip()
         holder_paths = set(row.get("paths") or [])
@@ -275,6 +279,7 @@ def acquire_lease(
     norm_paths = _normalize_paths(paths)
     ts = time.time() if now is None else float(now)
 
+    eff_pid = os.getpid() if pid is None else int(pid)
     cdir = _coord_dir(state_root)
     cdir.mkdir(parents=True, exist_ok=True)
     with _lease_transaction(cdir):
@@ -286,6 +291,7 @@ def acquire_lease(
             resource_id=clean_resource,
             branch=norm_branch,
             paths=norm_paths,
+            pid=eff_pid,
         )
         if conflicts:
             _append_activity_locked(cdir, {
@@ -299,7 +305,11 @@ def acquire_lease(
 
         remaining = [
             row for row in active
-            if not (row.get("actor") == clean_actor and row.get("resource_id") == clean_resource)
+            if not (
+                row.get("actor") == clean_actor
+                and row.get("resource_id") == clean_resource
+                and (clean_resource != LOCAL_INFERENCE_RESOURCE or row.get("pid") == eff_pid)
+            )
         ]
         lease = {
             "lease_id": f"lease-{uuid4().hex[:12]}",
@@ -307,7 +317,7 @@ def acquire_lease(
             "resource_id": clean_resource,
             "branch": norm_branch,
             "paths": norm_paths,
-            "pid": os.getpid() if pid is None else int(pid),
+            "pid": eff_pid,
             "acquired_at": ts,
             "expires_at": ts + ttl_seconds,
             "note": str(note or "")[:200],
@@ -819,12 +829,18 @@ def local_inference_lease(
     lease: dict | None = None
 
     while True:
-        if priority != "owner" and time.monotonic() < yield_deadline:
+        if priority != "owner":
+            default_root = default_coordination_state_root()
             pri = owner_interactive_priority_active(root)
+            if pri is None and default_root != root:
+                pri = owner_interactive_priority_active(default_root)
             if pri is not None and int(pri.get("pid") or -1) != os.getpid():
-                if time.monotonic() < deadline:
+                if time.monotonic() < yield_deadline and time.monotonic() < deadline:
                     time.sleep(min(1.5, max(0.1, deadline - time.monotonic())))
                     continue
+                raise ResourceBusyError(
+                    f"background inference yielded to owner interactive priority ({pri.get('job_id')})"
+                )
         reclaim_orphan_leases(root, resource_id=LOCAL_INFERENCE_RESOURCE)
         try:
             lease = acquire_lease(

@@ -254,13 +254,23 @@ def build_refreshed_passports(
 
 
 def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
-    """Build and persist 12-agent passports strictly from Linux on-disk trajectories & verified evidence."""
+    """Build and persist 12-agent passports preserving historical #94/#214 provenance alongside Linux revalidation."""
     from scripts.agents import team_config
     from scripts.agents.automation import ide_coordination, provider_router
 
     root = Path(state_root) if state_root is not None else ide_coordination.default_coordination_state_root()
     learning_dir = root / "learning"
     learning_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load prior persisted passports AND versioned historical #94/#214 baseline (never overwrite L2-L7 with L0)
+    existing_passports = _load(learning_dir / "agent_passports.json")
+    prior_by_role = {
+        row.get("identity", {}).get("role"): row
+        for row in (existing_passports.get("passports") or [])
+        if isinstance(row, dict) and row.get("identity", {}).get("role")
+    }
+    hist_seed = _load(ROOT / "memory" / "historical_passports_issue94.json")
+    hist_levels = hist_seed.get("levels") or {}
 
     # Collect trajectories from state_root/learning/trajectories.jsonl and any project artifacts under state_root/projects
     traj_rows: list[dict[str, Any]] = []
@@ -281,6 +291,7 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
     by_name = {spec.name: role for role, spec in team_config.role_catalog().items()}
 
     role_evidence: dict[str, dict[str, Any]] = {}
+    linux_reval_by_role: dict[str, dict[str, Any]] = {}
     for role in team_config.role_catalog():
         r_rows = [r for r in traj_rows if by_name.get(str(r.get("role")), str(r.get("role"))) == role]
         tot = len(r_rows)
@@ -289,6 +300,14 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
         rep = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and bool(r.get("repairs")))
         routed_mdl = provider_router.resolve_local_model_for_role(role)[0]
         models = sorted({str(r.get("model")) for r in r_rows if r.get("model")} | {routed_mdl})
+        linux_reval_by_role[role] = {
+            "tasks_evaluated": tot,
+            "tasks_passed": pas,
+            "first_pass": fp,
+            "repairs_succeeded": rep,
+            "success_rate": round(pas / tot, 4) if tot else None,
+            "revalidated_models": models,
+        }
         role_evidence[role] = {
             "tasks_completed": tot,
             "tasks_passed": pas,
@@ -299,14 +318,51 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
             "skill_transfer_proven": g6_proven and role in ("quality", "development"),
             "generalization_proven": False,
             "models": models,
-            "strengths": ([f"Linux verified trajectories: {pas}/{tot}"] if tot else []),
-            "weaknesses": (["Aucune trajectoire Linux enregistrée sur ce rôle"] if tot == 0 else []),
+            "strengths": ([f"Linux verified trajectories (new models): {pas}/{tot}"] if tot else []),
+            "weaknesses": (["Revalidation Linux en cours (0 trajectoire sur les 5 nouveaux modèles)"] if tot == 0 else []),
             "evidence_refs": [str(learning_dir / "continuous_learning_state.json")] if cl_state else [],
         }
 
     passports = evolution_lab.build_agent_passports(
         role_evidence=role_evidence,
-        version="2026.11.30-linux-v1",
+        version="2026.11.30-linux-v2",
+    )
+    # Merge & preserve historical provenance (Issue #94/#214) without overwriting L2-L7 with L0
+    for row in passports.get("passports") or []:
+        role = row["identity"]["role"]
+        prior = prior_by_role.get(role) or {}
+        hist_row = hist_levels.get(role) or {}
+        prior_hist = prior.get("historical_provenance") or {}
+        hist_lvl = max(
+            int(prior_hist.get("proven_level") or 0),
+            int(prior.get("proven_level") or 0) if int((prior.get("linux_revalidated") or {}).get("tasks_evaluated") or 0) == 0 else 0,
+            int(hist_row.get("proven_level") or 0),
+        )
+        linux_lvl = int(row.get("proven_level") or 0)
+        row["linux_revalidated"] = {
+            **linux_reval_by_role[role],
+            "revalidated_level": linux_lvl,
+            "revalidated_level_label": row.get("proven_level_label"),
+        }
+        if hist_lvl > 0:
+            row["historical_provenance"] = {
+                "proven_level": hist_lvl,
+                "label": str(hist_row.get("label") or prior_hist.get("label") or f"Niveau {hist_lvl} (historique #94/#214)"),
+                "provenance": str(hist_seed.get("provenance") or prior_hist.get("provenance") or "github-issue-94-and-214"),
+                "recorded_at": str(hist_seed.get("recorded_at") or prior_hist.get("recorded_at") or ""),
+            }
+            if linux_lvl < hist_lvl:
+                row["proven_level"] = hist_lvl
+                row["proven_level_label"] = row["historical_provenance"]["label"]
+        # Reconcile evidence refs without inventing scores
+        if hist_seed.get("provenance"):
+            row["evidence_refs"] = sorted(set(row.get("evidence_refs") or []) | {str(hist_seed["provenance"])})
+
+    passports["historical_preserved"] = sum(
+        1 for p in (passports.get("passports") or []) if int((p.get("historical_provenance") or {}).get("proven_level") or 0) > 0
+    )
+    passports["linux_revalidated_agents"] = sum(
+        1 for p in (passports.get("passports") or []) if int((p.get("linux_revalidated") or {}).get("tasks_evaluated") or 0) > 0
     )
     local_deterministic_tools.write_json_atomic_locked(learning_dir / "agent_passports.json", passports)
     return passports

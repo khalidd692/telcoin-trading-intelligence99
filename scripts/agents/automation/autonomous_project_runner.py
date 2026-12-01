@@ -63,6 +63,7 @@ from scripts.agents.native.provider import ProviderError
 
 LOCAL_MODEL = "gemma4:e4b-tel99-8k"
 SKILLS_DIR = ROOT / ".agents" / "skills"
+_USE_BWRAP_SANDBOX = os.environ.get("TEL99_BWRAP_SANDBOX", "") == "1"
 SHARED_MEM_DIR = (
     (ide_coordination.default_coordination_state_root() / "learning" / "memory")
     if sys.platform.startswith("linux")
@@ -306,6 +307,113 @@ def run_python_in_docker_sandbox(
             }
 
 
+def check_bwrap_sandbox_ready() -> tuple[bool, str]:
+    """Verify unprivileged bubblewrap (bwrap) OS namespace isolation is available on Linux."""
+    if not sys.platform.startswith("linux"):
+        return False, "bwrap only available on Linux"
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return False, "bwrap binary not found"
+    cmd = [bwrap]
+    for d in ("/usr", "/lib", "/lib64", "/bin"):
+        if Path(d).exists():
+            cmd.extend(["--ro-bind", d, d])
+    cmd.extend(["--tmpfs", "/tmp", "--unshare-all", "--new-session", "--die-with-parent", sys.executable, "-B", "-c", "print('ok')"])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+        if proc.returncode == 0 and "ok" in (proc.stdout or ""):
+            return True, "ok"
+        return False, f"bwrap selfcheck rc={proc.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"bwrap selfcheck error: {type(exc).__name__}"
+
+
+def run_python_in_bwrap_sandbox(
+    project_root: Path,
+    python_args: list[str],
+    *,
+    timeout: int = 40,
+) -> dict[str, Any]:
+    """Execute untrusted project Python code inside unprivileged Linux bubblewrap OS isolation."""
+    ready, reason = check_bwrap_sandbox_ready()
+    if not ready:
+        return {
+            "sandbox_used": False,
+            "sandbox_unavailable": True,
+            "returncode": None,
+            "stdout": "",
+            "stderr": "",
+            "error": f"sandbox_unavailable: {reason}",
+        }
+    bwrap = shutil.which("bwrap")
+    bootstrap = (
+        "import os, shutil, subprocess, sys\n"
+        "dst = '/work/proj'\n"
+        "os.makedirs(dst, exist_ok=True)\n"
+        "for r, dirs, files in os.walk('/src'):\n"
+        "    rel = os.path.relpath(r, '/src')\n"
+        "    out_dir = dst if rel == '.' else os.path.join(dst, rel)\n"
+        "    os.makedirs(out_dir, exist_ok=True)\n"
+        "    for fn in files:\n"
+        "        shutil.copyfile(os.path.join(r, fn), os.path.join(out_dir, fn))\n"
+        "os.chdir(dst)\n"
+        "env = {'PATH': '/usr/bin:/bin', 'PYTHONPATH': dst, 'PYTHONUTF8': '1', 'HOME': '/tmp', 'TMPDIR': '/tmp'}\n"
+        "p = subprocess.run([sys.executable, '-B', *sys.argv[1:]], cwd=dst, env=env)\n"
+        "raise SystemExit(p.returncode)\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="tel99-proj-bwrap-") as tmp:
+        src_dir = Path(tmp) / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        _copy_deliverables_for_sandbox(project_root, src_dir)
+        cmd = [bwrap]
+        for d in ("/usr", "/lib", "/lib64", "/bin", "/etc/alternatives"):
+            if Path(d).exists():
+                cmd.extend(["--ro-bind", d, d])
+        cmd.extend([
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--tmpfs", "/work",
+            "--ro-bind", str(src_dir), "/src",
+            "--chdir", "/work",
+            "--unshare-all",
+            "--new-session",
+            "--die-with-parent",
+            "--", sys.executable, "-I", "-B", "-c", bootstrap, *python_args,
+        ])
+        env = {"PATH": "/usr/bin:/bin", "PYTHONUTF8": "1", "HOME": "/tmp"}
+        try:
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+            return {
+                "sandbox_used": True,
+                "sandbox_backend": "bwrap",
+                "sandbox_unavailable": False,
+                "returncode": proc.returncode,
+                "stdout": (proc.stdout or "")[:_SANDBOX_OUTPUT_LIMIT],
+                "stderr": (proc.stderr or "")[:_SANDBOX_OUTPUT_LIMIT],
+                "error": None,
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "sandbox_used": True,
+                "sandbox_backend": "bwrap",
+                "sandbox_unavailable": False,
+                "returncode": -1,
+                "stdout": "",
+                "stderr": "",
+                "error": f"bwrap sandbox timed out after {timeout}s",
+            }
+        except OSError as exc:
+            return {
+                "sandbox_used": False,
+                "sandbox_unavailable": True,
+                "returncode": None,
+                "stdout": "",
+                "stderr": "",
+                "error": f"sandbox_unavailable: {exc}",
+            }
+
+
 def _exec_python_isolated(
     project_root: Path,
     python_args: list[str],
@@ -314,8 +422,10 @@ def _exec_python_isolated(
     require_sandbox: bool = True,
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE,
 ) -> dict[str, Any]:
-    """Run Python inside Docker sandbox when required; fail closed if sandbox unavailable."""
+    """Run Python inside Docker or explicit Linux bwrap OS sandbox when required; fail closed if unavailable."""
     if require_sandbox:
+        if _USE_BWRAP_SANDBOX:
+            return run_python_in_bwrap_sandbox(project_root, python_args, timeout=timeout)
         return run_python_in_docker_sandbox(project_root, python_args, timeout=timeout, image=sandbox_image)
     env = provider_router.scrubbed_env()
     env["PYTHONPATH"] = str(project_root.resolve())
@@ -1004,15 +1114,26 @@ def _extract_python_ast_symbols(tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             symbols.add(node.name)
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    if isinstance(base, ast.Name):
+                        symbols.add(base.id)
+                    elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+                        symbols.add(f"{base.value.id}.{base.attr}")
+                        symbols.add(base.attr)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 symbols.add(alias.asname or alias.name.split(".")[0])
                 symbols.add(alias.name.split(".")[0])
+                symbols.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
             if node.module:
                 symbols.add(node.module.split(".")[0])
+                symbols.add(node.module)
             for alias in node.names:
                 symbols.add(alias.asname or alias.name)
+                if node.module:
+                    symbols.add(f"{node.module}.{alias.name}")
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
@@ -1601,6 +1722,7 @@ def generate_plan_with_coordinator(
         "]}\n"
         "Rules:\n"
         f"- Cover EVERY mandatory requirement cleanly (1..{MAX_PLAN_MISSIONS} focused files, no unnecessary bloat).\n"
+        "- STRICT 1-to-1 file rule: EVERY mission MUST have a UNIQUE `target_file`. NEVER create two missions with the same `target_file`; combine all functions/symbols for a file into ONE single mission.\n"
         "- All dependencies MUST reference existing mission IDs in this plan (no unknown or cyclic IDs).\n"
         "- required_symbols MUST match the file type (Python AST names for .py, HTML/JS tokens for web, empty [] for .json/.md/.ps1).\n"
         "- Python 3.12 stdlib only; loopback 127.0.0.1 only (NEVER 0.0.0.0).\n"
@@ -1621,11 +1743,17 @@ def generate_plan_with_coordinator(
     )
 
     last_err = ""
+    last_cleaned = ""
     for att in range(1, 4):
-        prompt_now = (
-            usr_p if att == 1
-            else f"{usr_p}\nPrevious plan validation error: {last_err}\nFix the JSON plan and return ONLY valid JSON."
-        )
+        if att == 1:
+            prompt_now = usr_p
+        else:
+            prev_block = f"\nPrevious invalid plan JSON excerpt:\n{last_cleaned[:1200]}\n" if last_cleaned else ""
+            prompt_now = (
+                f"{usr_p}\nPrevious plan validation error: {last_err}{prev_block}\n"
+                "Fix the JSON plan (if a target_file was duplicated, MERGE those missions into ONE single mission "
+                "combining their required_symbols and objective) and return ONLY valid JSON."
+            )
         t0 = time.monotonic()
         raw, prov, mdl, cc, _meta = _call_model(
             system=sys_p,
@@ -1640,6 +1768,7 @@ def generate_plan_with_coordinator(
         dur = round(time.monotonic() - t0, 2)
         try:
             cleaned = local_deterministic_tools.extract_clean_json(raw)
+            last_cleaned = cleaned
             parsed = json.loads(cleaned)
             plan = validate_and_normalize_plan(
                 parsed,
@@ -1688,10 +1817,10 @@ def _build_dependency_context(project_root: Path, deps: list[str], meta_by_id: d
             cls = [c["name"] for c in files_map[rel].get("classes", [])[:6]]
             parts.append(f"- {rel} [AST]: classes={cls} functions={sigs}")
         excerpt = p.read_text(encoding="utf-8", errors="replace").strip()
-        if len(excerpt) > 1400:
-            excerpt = excerpt[:1400] + "\n... [truncated]"
+        if len(excerpt) > 2400:
+            excerpt = excerpt[:2400] + "\n... [truncated]"
         parts.append(f"--- Existing dependency file `{rel}` ---\n{excerpt}")
-    return "\n\n".join(parts)[:3000]
+    return "\n\n".join(parts)[:3800]
 
 
 def _requeue_ledger_missions(camp_dir: Path, mission_ids: list[str], reason: str) -> list[str]:
@@ -1851,11 +1980,21 @@ def _update_manifest_with_results(
     return manifest, all_mandatory_ok
 
 
-def _identify_implicated_missions(plan: dict[str, Any], post_ver: dict[str, Any]) -> list[str]:
-    """Identify which mission(s) caused a post-build integration failure (bounded targeted repair)."""
+def _identify_implicated_missions(
+    plan: dict[str, Any],
+    post_ver: dict[str, Any],
+    *,
+    statuses: dict[str, str] | None = None,
+) -> list[str]:
+    """Identify which mission(s) caused a post-build integration failure while preserving valid ACCEPTED checkpoints."""
     contracts = list(plan.get("contracts") or [])
     implicated: list[str] = []
     blob = f"{post_ver.get('tests_output') or ''}\n{json.dumps(post_ver.get('server_probe') or {})}"
+    st_map = statuses or {}
+    has_rejected_test = any(
+        c["target_file"].startswith("tests/") and st_map.get(c["id"]) in ("REJECTED", "BLOCKED")
+        for c in contracts
+    )
 
     if not post_ver.get("server_e2e_ok") and plan.get("server_entry"):
         for c in contracts:
@@ -1863,6 +2002,9 @@ def _identify_implicated_missions(plan: dict[str, Any], post_ver: dict[str, Any]
                 implicated.append(c["id"])
     for c in contracts:
         tf = c["target_file"]
+        # Preserve already-ACCEPTED dependency modules when downstream test suite itself failed/rejected
+        if has_rejected_test and st_map.get(c["id"]) == "ACCEPTED" and not tf.startswith("tests/"):
+            continue
         stem = Path(tf).name
         if (tf in blob or stem in blob) and c["id"] not in implicated:
             implicated.append(c["id"])
@@ -2123,19 +2265,141 @@ def run_autonomous_project(
             last_code = ""
             prev_code = ""
             last_ver: dict[str, Any] = {"ok": False, "error": "not run", "checks_passed": []}
+            seed_resume_err = ""
+            prior_attempt_file = attempts_dir / f"{mid}.json"
+            if (resume_rejected or bool(integration_feedback.get(mid))) and prior_attempt_file.is_file():
+                try:
+                    prev_rec = json.loads(prior_attempt_file.read_text(encoding="utf-8", errors="replace"))
+                    prev_atts = [a for a in (prev_rec.get("attempts") or []) if isinstance(a, dict)]
+                    for pa in prev_atts:
+                        if pa.get("code_sha256"):
+                            prior_hashes.append(str(pa["code_sha256"]))
+                    if prev_atts:
+                        last_pa = prev_atts[-1]
+                        if not last_pa.get("ok") and last_pa.get("error"):
+                            seed_resume_err = str(last_pa["error"])
+                            if had_existing:
+                                last_code = target_path.read_text(encoding="utf-8", errors="replace")
+                                last_ver = {"ok": False, "error": seed_resume_err, "checks_passed": list(last_pa.get("checks_passed") or [])}
+                        same_err_models = [
+                            str(pa.get("model") or "")
+                            for pa in prev_atts
+                            if not pa.get("ok") and not pa.get("infra_error") and pa.get("model")
+                        ]
+                        # If a model failed >= 2 times in the prior checkpoint run, start with a fresh model
+                        for pm in set(same_err_models):
+                            if same_err_models.count(pm) >= 2 and pm not in excluded_models:
+                                excluded_models.append(pm)
+                except (OSError, json.JSONDecodeError, ValueError):
+                    pass
             max_att = int(m.get("max_attempts") or 4)
             infra_failures = 0
             model_attempt = 0
             m_t0 = time.monotonic()
+            halo_verified = False
 
-            while model_attempt < max_att:
+            def _try_ptc_and_verify(candidate_text: str) -> dict[str, Any]:
+                try:
+                    from scripts.agents.automation import evolution_lab as _ev_lab
+                    ptc_pre = _ev_lab.run_programmatic_tool_batch({target_rel: candidate_text})
+                    deterministic_verifiers_run.add("ptc_precheck")
+                    if not ptc_pre.get("all_ok", True):
+                        f0 = (ptc_pre.get("findings") or [{}])[0]
+                        issues = f0.get("issues") or ["ptc_precheck_failed"]
+                        return {
+                            "ok": False, "security_ok": False, "sandbox_used": False,
+                            "error": "; ".join(str(x) for x in issues[:3]),
+                            "checks_passed": ["exists", "scope_confined"],
+                            "verifiers_run": ["ptc_precheck"],
+                        }
+                except Exception:
+                    pass
+                res_v = verify_delivered_file(
+                    kit.root,
+                    target_rel,
+                    required_symbols=req_syms,
+                    require_sandbox=require_sandbox,
+                    sandbox_image=sandbox_image,
+                )
+                deterministic_verifiers_run.update(res_v.get("verifiers_run") or [])
+                return res_v
+
+            def _record_halo_if_applicable(baseline_txt: str, repaired_txt: str) -> None:
+                nonlocal halo_verified
+                if not baseline_txt or not repaired_txt or baseline_txt == repaired_txt:
+                    return
+                if not target_rel.replace("\\", "/").startswith("tests/"):
+                    return
+                try:
+                    from scripts.agents.automation import evolution_lab as _ev_lab
+                    def _halo_verify(_patch_code: str, _reg_test: str) -> tuple[bool, str]:
+                        tmp_p = target_path.parent / f".{target_path.name}.halo.{os.getpid()}.tmp"
+                        tmp_p.write_text(_patch_code, encoding="utf-8")
+                        os.replace(tmp_p, target_path)
+                        v = verify_delivered_file(
+                            kit.root,
+                            target_rel,
+                            required_symbols=req_syms,
+                            require_sandbox=require_sandbox,
+                            sandbox_image=sandbox_image,
+                        )
+                        return bool(v.get("ok")), str(v.get("error") or "ok")
+                    hres = _ev_lab.halo_synthesize_regression_and_verify(
+                        failure_trace=str(last_ver.get("error") or "regression_failure"),
+                        target_path=target_rel,
+                        regression_test_code=repaired_txt,
+                        candidate_patch_code=repaired_txt,
+                        independent_verifier=_halo_verify,
+                        baseline_code=baseline_txt,
+                    )
+                    # Always restore final verified repaired_txt on disk
+                    tmp_r = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
+                    tmp_r.write_text(repaired_txt, encoding="utf-8")
+                    os.replace(tmp_r, target_path)
+                    halo_verified = bool(hres.get("ok"))
+                    if halo_verified:
+                        deterministic_verifiers_run.add("halo_baseline_red_to_green")
+                except Exception:
+                    pass
+
+            # Attempt deterministic 0-LLM repair first when resuming a previously failed deliverable
+            if last_code and seed_resume_err:
+                det0 = smart_repair.try_deterministic_targeted_repair(last_code, seed_resume_err, target_rel, dep_ctx)
+                if det0.get("applied") and not smart_repair.detect_repeated_attempt(det0["code"], prior_hashes):
+                    det_code0 = det0["code"]
+                    tmp_p0 = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
+                    tmp_p0.write_text(det_code0, encoding="utf-8")
+                    os.replace(tmp_p0, target_path)
+                    ver0 = _try_ptc_and_verify(det_code0)
+                    if ver0.get("ok"):
+                        _record_halo_if_applicable(last_code, det_code0)
+                        attempts_log.append({
+                            "attempt": 0, "infra_error": False, "infra_failures": 0,
+                            "provider": "deterministic", "model": f"smart_repair:{det0['action']}",
+                            "cloud_calls": 0, "seconds": 0.01,
+                            "code_sha256": smart_repair.code_fingerprint(det_code0),
+                            "repeated": False, "ok": True,
+                            "sandbox_used": bool(ver0.get("sandbox_used")), "error": None,
+                            "checks_passed": ver0.get("checks_passed", []), "recorded_at": _now_iso(),
+                        })
+                        local_deterministic_tools.write_json_atomic_locked(
+                            attempts_dir / f"{mid}.json",
+                            {"mission_id": mid, "target_file": target_rel, "specialist": spec_name, "attempts": attempts_log},
+                        )
+                        print(json.dumps({"project": slug, "mission": mid, "file": target_rel, "role": spec_name, "att": 0, "model": f"smart_repair:{det0['action']}", "ok": True, "err": None}), flush=True)
+                        last_code = det_code0
+                        last_ver = ver0
+                    elif had_existing and backup_path.is_file():
+                        shutil.copy2(backup_path, target_path)
+
+            while not last_ver.get("ok") and model_attempt < max_att:
                 while (camp_dir / "pause.request").exists() and not (camp_dir / "stop.request").exists():
                     time.sleep(1.5)
                 if (camp_dir / "stop.request").exists():
                     raise autonomy_runtime.Blocked("stopped by operator request")
 
                 model_attempt += 1
-                extra_int = integration_feedback.get(mid) or ""
+                extra_int = integration_feedback.get(mid) or seed_resume_err or ""
                 if is_prose_doc:
                     file_constraints = [
                         "Write the complete Markdown/text deliverable directly in clear prose (zero unsolicited Python code).",
@@ -2172,11 +2436,17 @@ def run_autonomous_project(
                     prev_err = extra_int if (model_attempt == 1 and extra_int) else str(last_ver.get("error") or "verification failed")
                     diff = smart_repair.compute_bounded_diff(prev_code, last_code) if prev_code else ""
                     seed_code = last_code or (target_path.read_text(encoding="utf-8", errors="replace") if target_path.is_file() else "")
+                    strat_hint = ""
+                    if attempts_log:
+                        st_chk = smart_repair.suggest_repair_strategy(attempts_log, attempts_log[-1].get("model") or "")
+                        if st_chk.get("error_pattern_repeated"):
+                            strat_hint = f"\nSTRATEGY SHIFT REQUIRED: {st_chk['reason']}. Abandon the failing pattern completely.\n"
                     usr_p = (
                         f"Target file: {target_rel}\n"
                         f"Required symbols/tokens: {req_syms}\n"
                         f"Specification:\n{m['objective']}\n\n"
                         + (f"Project dependencies:\n{dep_ctx}\n\n" if dep_ctx else "")
+                        + strat_hint
                         + smart_repair.build_smart_repair_prompt(
                             previous_code=seed_code,
                             exact_error=prev_err,
@@ -2205,6 +2475,7 @@ def run_autonomous_project(
                 planned_local_mdl, _ = provider_router.resolve_local_model_for_role(
                     role, exclude=tuple(excluded_models), fallback_model=LOCAL_MODEL
                 )
+                baseline_before_attempt = last_code
                 try:
                     raw, prov, mdl, cc, _meta = _call_model(
                         system=sys_p,
@@ -2232,14 +2503,28 @@ def run_autonomous_project(
                     tmp_promote.write_text(code, encoding="utf-8")
                     os.replace(tmp_promote, target_path)
 
-                    ver = verify_delivered_file(
-                        kit.root,
-                        target_rel,
-                        required_symbols=req_syms,
-                        require_sandbox=require_sandbox,
-                        sandbox_image=sandbox_image,
-                    )
-                    deterministic_verifiers_run.update(ver.get("verifiers_run") or [])
+                    ver = _try_ptc_and_verify(code)
+                    if not ver.get("ok") and ext == ".py":
+                        det = smart_repair.try_deterministic_targeted_repair(
+                            code, str(ver.get("error") or ""), target_rel, dep_ctx
+                        )
+                        if det.get("applied") and not smart_repair.detect_repeated_attempt(det["code"], prior_hashes):
+                            det_code = det["code"]
+                            staged_candidate.write_text(det_code, encoding="utf-8")
+                            tmp_d = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
+                            tmp_d.write_text(det_code, encoding="utf-8")
+                            os.replace(tmp_d, target_path)
+                            ver_d = _try_ptc_and_verify(det_code)
+                            if ver_d.get("ok"):
+                                _record_halo_if_applicable(code, det_code)
+                                code = det_code
+                                fp = smart_repair.code_fingerprint(code)
+                                prior_hashes.append(fp)
+                                ver = ver_d
+                                ver.setdefault("checks_passed", []).append(f"smart_repair:{det['action']}")
+                                deterministic_verifiers_run.add(f"smart_repair:{det['action']}")
+                    if ver.get("ok") and baseline_before_attempt:
+                        _record_halo_if_applicable(baseline_before_attempt, code)
                     if not ver.get("ok") and had_existing and backup_path.is_file():
                         shutil.copy2(backup_path, target_path)
                     if repeated and not ver["ok"]:
@@ -2515,7 +2800,7 @@ def run_autonomous_project(
             if replan_rounds_used >= max(0, int(max_replan_rounds)):
                 break
 
-            implicated = _identify_implicated_missions(plan, post_ver)
+            implicated = _identify_implicated_missions(plan, post_ver, statuses=statuses)
             # Also implicate REJECTED/BLOCKED missions or core+test missions when mandatory business capabilities failed
             failed_reqs = [r for r in manifest.get("requirements") or [] if r.get("mandatory") and r.get("status") != "VERIFIED"]
             if not all_accepted:

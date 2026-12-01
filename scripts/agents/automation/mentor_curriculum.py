@@ -315,12 +315,18 @@ _CODE_INTENT_TOKENS = (
     "script", "code", "bug", "patch", "refactor", "unittest", "pytest",
     "ast", "endpoint", "regex", "json schema", "module python",
 )
+_EXPLICIT_CODE_BUILD_TOKENS = (
+    ".py", ".js", ".ts", ".ps1", "def ", "class ", "unittest", "pytest",
+    "écris un script", "écris une fonction", "write a python", "implémente",
+    "fix bug", "corrige ce code", "refactor", "patch", "crée un script",
+)
 _DELIVERABLE_INTENT_TOKENS = (
     "offre commerciale", "proposition commerciale", "commercial", "commerciale",
     "devis", "tarif", "pricing", "business", "stratégie", "strategy",
     "rapport", "synthèse", "étude", "audit", "plan d'action", "roadmap",
     "brief", "documentation", "rédige", "rédiger", "pme", "client",
-    "marché", "opportunité", "livrable",
+    "marché", "opportunité", "livrable", "critères", "recherche",
+    "comparatif", "recommandation", "checklist", "évaluation", "sans cloud",
 )
 
 
@@ -329,7 +335,12 @@ def is_code_objective(objective: str, target_domain: str = "") -> bool:
     low = f" {(objective or '').lower()} "
     dom = (target_domain or "").strip().lower()
     has_code = any(tok in low for tok in _CODE_INTENT_TOKENS)
+    has_explicit_code_build = any(tok in low for tok in _EXPLICIT_CODE_BUILD_TOKENS)
     has_deliverable = any(tok in low for tok in _DELIVERABLE_INTENT_TOKENS)
+    if dom == "research" and not has_explicit_code_build:
+        return False
+    if has_deliverable and not has_explicit_code_build and dom not in ("development", "mobile"):
+        return False
     if has_code and not (has_deliverable and "python" not in low and "code" not in low and "script" not in low):
         return True
     if has_deliverable and not has_code:
@@ -397,7 +408,7 @@ def build_two_layer_generalist_context(
     shared_lessons: list[str] = []
     if memory_dir is not None and Path(memory_dir).is_dir():
         idx = context_engine.HybridMemoryIndex(memory_dir)
-        for ns in ("common", "tel99-bench"):
+        for ns in ("common", "tel99", "tel99-bench", f"tel99-{target_domain}"):
             hits = idx.search(ns, f"{target_domain} {objective[:180]}", limit=2, verified_only=True)
             for h in hits:
                 line = f"{h['title']}: {h['body']}"[:180]

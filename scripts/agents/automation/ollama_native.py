@@ -45,6 +45,24 @@ def optimal_cpu_threads() -> int:
     return max(2, min(12, physical_est))
 
 
+def parse_and_validate_thinking(text: str) -> tuple[str, dict[str, Any]]:
+    """Extract clean final answer after closed </think> tags and flag incomplete unclosed <think> blocks."""
+    raw = str(text or "")
+    has_open = "<think>" in raw
+    has_close = "</think>" in raw
+    if has_open and not has_close:
+        return "", {"thinking_present": True, "thinking_incomplete": True, "thinking_chars": len(raw)}
+    if has_close:
+        parts = raw.rsplit("</think>", 1)
+        cleaned = parts[1].strip()
+        return cleaned, {
+            "thinking_present": True,
+            "thinking_incomplete": False,
+            "thinking_chars": len(parts[0]),
+        }
+    return raw, {"thinking_present": False, "thinking_incomplete": False, "thinking_chars": 0}
+
+
 def extract_code_block(reply: str) -> str:
     """Extract code cleanly from fenced markdown blocks, including truncated unclosed fences."""
     text = (reply or "").strip()
@@ -263,11 +281,15 @@ class OllamaNativeProvider:
         answer = result.get("response")
         if not isinstance(answer, str):
             raise ProviderError("Ollama response contains no text completion")
+        cleaned_answer, think_info = parse_and_validate_thinking(answer)
         # Store only bounded technical metadata. Never treat model thinking as code
         # and never write the raw thinking trace into a receipt or checkpoint.
         done_reason = result.get("done_reason")
         if done_reason not in ("stop", "length", "unload"):
             done_reason = "unknown"
+        if think_info.get("thinking_incomplete") or (not cleaned_answer.strip() and answer.strip()):
+            done_reason = "incomplete_think"
+        answer = cleaned_answer or answer
         count = result.get("eval_count")
         if type(count) is not int or not 0 <= count <= 1_000_000:
             count = None
@@ -280,8 +302,10 @@ class OllamaNativeProvider:
         self.last_metadata = {
             "done_reason": done_reason,
             "eval_count": count,
-            "thinking_present": bool(result.get("thinking")),
+            "thinking_present": bool(result.get("thinking") or think_info.get("thinking_present")),
         }
+        if think_info.get("thinking_incomplete"):
+            self.last_metadata["thinking_incomplete"] = True
         if self.task_profile != "patch":
             self.last_metadata["task_profile"] = self.task_profile
             if self.last_tokens_per_second is not None:

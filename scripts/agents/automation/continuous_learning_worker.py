@@ -152,6 +152,57 @@ TRAINING_TASK_A = {
     "verifier": _verify_strict_amount_validator,
 }
 
+def _verify_iso_day_range(code: str) -> tuple[bool, str]:
+    """Independent verifier for realistic ISO-date interval edge cases (calendar validity + order + types)."""
+    gate = local_deterministic_tools.deterministic_security_gate(code, kind="python")
+    if not gate.get("ok"):
+        return False, f"security_gate_failed: {gate.get('violations')}"
+    ns: dict[str, Any] = {}
+    try:
+        exec(compile(code, "<task_diag>", "exec"), ns)
+    except Exception as exc:
+        return False, f"exec_error: {type(exc).__name__}"
+    fn = ns.get("validate_iso_day_range")
+    if not callable(fn):
+        return False, "missing function validate_iso_day_range"
+    try:
+        if fn("2026-02-28", "2026-03-01") != ("2026-02-28", "2026-03-01"):
+            return False, "wrong tuple return on valid dates"
+    except Exception as exc:
+        return False, f"raised on valid dates: {exc}"
+    for bad_pair in (
+        ("2026-02-30", "2026-03-05"),
+        ("2026-03-10", "2026-03-01"),
+        ("2026-13-01", "2026-13-02"),
+        ("2026-1-5", "2026-01-06"),
+        (True, "2026-03-01"),
+        ("2026-03-01", None),
+    ):
+        try:
+            fn(*bad_pair)
+            return False, f"accepted invalid date range {bad_pair!r}"
+        except (ValueError, TypeError):
+            pass
+        except Exception as exc:
+            return False, f"unexpected exception on {bad_pair!r}: {type(exc).__name__}"
+    return True, "ok"
+
+
+TRAINING_TASK_G6_DIAG = {
+    "id": "cl-train-iso-range-03",
+    "role": "tel99-quality",
+    "function": "validate_iso_day_range",
+    "objective": (
+        "Write pure Python `validate_iso_day_range(start_s, end_s)` requiring exact YYYY-MM-DD strings (len==10), "
+        "valid Gregorian calendar dates (reject 2026-02-30 or 2026-13-01), and start <= end; return `(start_s, end_s)` or raise ValueError/TypeError."
+    ),
+    "lesson_title": "Validate calendar dates strictly with exact YYYY-MM-DD length and date.fromisoformat before range order",
+    "lesson_body": "Check isinstance(s, str) and len(s) == 10, parse with datetime.date.fromisoformat(s) (never regex alone), then enforce start_d <= end_d.",
+    "tags": ("validation", "iso-date", "calendar", "validate_iso_day_range", "date"),
+    "verifier": _verify_iso_day_range,
+}
+
+
 TRANSFER_TASK_B = {
     "id": "cl-transfer-order-qty-02",
     "role": "tel99-development",
@@ -358,42 +409,53 @@ class ContinuousLearningWorker:
             self.save_mission_queue(q)
 
     def pause(self) -> dict[str, Any]:
-        self.pause_flag.write_text(_now_iso() + "\n", encoding="utf-8")
-        st = self.load_state()
-        st["status"] = "PAUSED"
-        st["paused"] = True
-        st["last_reason"] = "paused_by_owner"
-        self.save_state(st)
-        ps = self.load_proactive_state()
-        ps["paused"] = True
-        self.save_proactive_state(ps)
-        return st
+        from scripts.agents.automation.local_codex import exclusive
+        with exclusive(self.learning_dir / "proactive.lock"):
+            self.pause_flag.write_text(_now_iso() + "\n", encoding="utf-8")
+            st = self.load_state()
+            st["status"] = "PAUSED"
+            st["paused"] = True
+            st["last_reason"] = "paused_by_owner"
+            self.save_state(st)
+            ps = self.load_proactive_state()
+            ps["paused"] = True
+            self.save_proactive_state(ps)
+            return st
 
     def resume(self) -> dict[str, Any]:
-        if self.pause_flag.exists():
-            self.pause_flag.unlink()
-        if self.stop_flag.exists():
-            self.stop_flag.unlink()
-        st = self.load_state()
-        st["status"] = "IDLE"
-        st["paused"] = False
-        st["last_reason"] = "resumed_by_owner"
-        self.save_state(st)
-        ps = self.load_proactive_state()
-        ps["paused"] = False
-        self.save_proactive_state(ps)
-        return st
+        from scripts.agents.automation.local_codex import exclusive
+        with exclusive(self.learning_dir / "proactive.lock"):
+            if self.pause_flag.exists():
+                self.pause_flag.unlink()
+            if self.stop_flag.exists():
+                self.stop_flag.unlink()
+            st = self.load_state()
+            st["status"] = "IDLE"
+            st["paused"] = False
+            st["last_reason"] = "resumed_by_owner"
+            self.save_state(st)
+            ps = self.load_proactive_state()
+            ps["paused"] = False
+            self.save_proactive_state(ps)
+            return st
 
     def set_proactive_enabled(self, enabled: bool) -> dict[str, Any]:
-        ps = self.load_proactive_state()
-        ps["enabled"] = bool(enabled)
-        self.save_proactive_state(ps)
-        return ps
+        from scripts.agents.automation.local_codex import exclusive
+        with exclusive(self.learning_dir / "proactive.lock"):
+            ps = self.load_proactive_state()
+            ps["enabled"] = bool(enabled)
+            self.save_proactive_state(ps)
+            return ps
 
     def record_brief_feedback(self, brief_id: str, feedback: str, *, note: str = "") -> dict[str, Any]:
         """Record owner feedback (accept/reject/useful/not_useful) to tune future initiative scoring."""
+        from scripts.agents.automation.local_codex import exclusive
         if feedback not in FEEDBACK_VALUES:
             raise ValueError(f"Unsupported feedback {feedback!r}; expected one of {FEEDBACK_VALUES}")
+        with exclusive(self.learning_dir / "proactive.lock"):
+            return self._record_brief_feedback_locked(brief_id, feedback, note=note)
+
+    def _record_brief_feedback_locked(self, brief_id: str, feedback: str, *, note: str = "") -> dict[str, Any]:
         ps = self.load_proactive_state()
         prefs = self.load_preferences()
         domain = "general"
@@ -457,7 +519,11 @@ class ContinuousLearningWorker:
             return False, "stopped_by_owner"
         if self.pause_flag.exists():
             return False, "paused_by_owner"
-        if ide_coordination.owner_interactive_priority_active(self.state_root):
+        shared_root = ide_coordination.default_coordination_state_root()
+        if (
+            ide_coordination.owner_interactive_priority_active(self.state_root)
+            or (shared_root != self.state_root and ide_coordination.owner_interactive_priority_active(shared_root))
+        ):
             return False, "yielded_to_owner_priority"
         if probe_engines:
             engines = ide_coordination.probe_local_engines()
@@ -481,6 +547,7 @@ class ContinuousLearningWorker:
         *,
         model_call: Callable[[str, str], str],
         probe_engines: bool = True,
+        diagnostic_if_clean: bool = False,
     ) -> dict[str, Any]:
         """Execute and verify the full G6 learning chain:
         Real error -> verified fix -> persisted lesson -> restart/reload -> distinct new task -> measured result.
@@ -496,13 +563,27 @@ class ContinuousLearningWorker:
         st["status"] = "RUNNING"
         self.save_state(st)
 
+        active_task = TRAINING_TASK_A
         prompt_a1 = (
-            f"Objective: {TRAINING_TASK_A['objective']}\n"
+            f"Objective: {active_task['objective']}\n"
             "Return ONLY valid Python code defining the requested function."
         )
-        raw_a1 = model_call(TRAINING_TASK_A["role"], prompt_a1)
+        raw_a1 = model_call(active_task["role"], prompt_a1)
         code_a1 = _extract_python_code(raw_a1)
-        ok_a1, err_a1 = TRAINING_TASK_A["verifier"](code_a1)
+        ok_a1, err_a1 = active_task["verifier"](code_a1)
+
+        if ok_a1 and diagnostic_if_clean:
+            # If the simple boolean guard passed on attempt 1, probe a subtler real edge-case task naturally
+            active_task = TRAINING_TASK_G6_DIAG
+            prompt_d1 = (
+                f"Objective: {active_task['objective']}\n"
+                "Return ONLY valid Python code defining the requested function."
+            )
+            raw_d1 = model_call(active_task["role"], prompt_d1)
+            code_d1 = _extract_python_code(raw_d1)
+            ok_d1, err_d1 = active_task["verifier"](code_d1)
+            if not ok_d1:
+                ok_a1, err_a1, code_a1 = ok_d1, err_d1, code_d1
 
         repaired_a = False
         code_a_final = code_a1
@@ -510,13 +591,13 @@ class ContinuousLearningWorker:
         err_a_final = err_a1
         if not ok_a1:
             prompt_a2 = (
-                f"Objective: {TRAINING_TASK_A['objective']}\n"
+                f"Objective: {active_task['objective']}\n"
                 f"Previous attempt failed independent verification with error: {err_a1}\n"
                 "Fix this exact bug and return ONLY valid Python code."
             )
-            raw_a2 = model_call(TRAINING_TASK_A["role"], prompt_a2)
+            raw_a2 = model_call(active_task["role"], prompt_a2)
             code_a_final = _extract_python_code(raw_a2)
-            ok_a_final, err_a_final = TRAINING_TASK_A["verifier"](code_a_final)
+            ok_a_final, err_a_final = active_task["verifier"](code_a_final)
             repaired_a = ok_a_final
 
         if not ok_a_final:
@@ -534,15 +615,15 @@ class ContinuousLearningWorker:
             }
 
         store = MemoryStore(self.memory_root)
-        lesson_id = f"fix-{TRAINING_TASK_A['id']}"
+        lesson_id = f"fix-{active_task['id']}"
         lesson_entry = Entry(
             id=lesson_id,
             project=COMMON_PROJECT,
             kind="fix",
-            title=TRAINING_TASK_A["lesson_title"],
-            body=TRAINING_TASK_A["lesson_body"],
-            tags=TRAINING_TASK_A["tags"],
-            source=f"continuous-learning/{TRAINING_TASK_A['id']}",
+            title=active_task["lesson_title"],
+            body=active_task["lesson_body"],
+            tags=active_task["tags"],
+            source=f"continuous-learning/{active_task['id']}",
             author=TRAINING_TASK_A["role"],
             verified=True,
             verified_by="tel99-continuous-learning-deterministic-verifier-v1",
@@ -586,7 +667,7 @@ class ContinuousLearningWorker:
 
         cycle_record = {
             "at": _now_iso(),
-            "task_a_id": TRAINING_TASK_A["id"],
+            "task_a_id": active_task["id"],
             "task_a_initial_passed": ok_a1,
             "task_a_initial_error": None if ok_a1 else err_a1,
             "task_a_repaired": repaired_a,
@@ -902,6 +983,7 @@ class ContinuousLearningWorker:
         daily_key: str | None = None,
         model_call: Callable[[str, str], str] | None = None,
         probe_engines: bool = True,
+        allow_multiple_per_day: bool = False,
     ) -> dict[str, Any]:
         """Run ONE bounded proactive cycle (G8): max 1 substantial initiative + Morning Brief.
 
@@ -959,7 +1041,7 @@ class ContinuousLearningWorker:
                 ps = self.load_proactive_state()
                 if not ps.get("enabled", True):
                     return {"ok": False, "status": "DISABLED", "reason": "proactive_disabled_by_owner"}
-                if day in (ps.get("daily_executed_keys") or []):
+                if not allow_multiple_per_day and day in (ps.get("daily_executed_keys") or []):
                     return {
                         "ok": True,
                         "status": "NO_USEFUL_TASK",
@@ -1008,10 +1090,11 @@ class ContinuousLearningWorker:
         weights = prefs.get("domain_weights") or {}
         raw_candidates = self._observe_authorized_signals(authorized_snapshot)
         candidates = [c for c in raw_candidates if c["fingerprint"] not in delivered_fps]
+        has_pending_queue = any(c.get("id", "").startswith("init-q-") for c in candidates)
         if (
             model_call is not None
             and not authorized_snapshot.get("suppress_beyond_tel99_opportunities", False)
-            and (not candidates or authorized_snapshot.get("enable_open_curiosity", False))
+            and (not candidates or (authorized_snapshot.get("enable_open_curiosity", False) and not has_pending_queue))
         ):
             candidates.extend(
                 self._discover_curious_initiatives_llm(
@@ -1093,7 +1176,8 @@ class ContinuousLearningWorker:
                 "1) faits/observations, 2) 3 options ou pistes chiffrées avec hypothèses explicites, "
                 "3) premier livrable concret réversible hors production."
             )
-            analyst_out = _sanitize_text(model_call(analyst_role, p_analyst))[:1400]
+            analyst_raw, _ = ollama_native.parse_and_validate_thinking(model_call(analyst_role, p_analyst))
+            analyst_out = _sanitize_text(analyst_raw)[:1400]
             council_contributions[analyst_role] = analyst_out
 
             p_challenger = (
@@ -1104,7 +1188,20 @@ class ContinuousLearningWorker:
                 "1) angles morts ou hypothèses fragiles, 2) risques techniques/sécurité/coût, "
                 "3) signaux d'invalidation mesurables."
             )
-            challenger_out = _sanitize_text(model_call(challenger_role, p_challenger))[:1100]
+            chal_raw_in = model_call(challenger_role, p_challenger)
+            chal_clean, chal_meta = ollama_native.parse_and_validate_thinking(chal_raw_in)
+            challenger_out = _sanitize_text(chal_clean)[:1100]
+            correction_requested = False
+            if chal_meta.get("thinking_incomplete") or len(challenger_out.strip()) < 80:
+                correction_requested = True
+                p_fix = (
+                    f"{p_challenger}\n\n"
+                    "[Demande du Coordinateur] La réponse précédente était incomplète ou tronquée. "
+                    "Donne directement la critique structurée finale complète (sans bloc <think> incomplet)."
+                )
+                chal_clean2, _ = ollama_native.parse_and_validate_thinking(model_call(challenger_role, p_fix))
+                if len(chal_clean2.strip()) > len(challenger_out.strip()):
+                    challenger_out = _sanitize_text(chal_clean2)[:1100]
             council_contributions[challenger_role] = challenger_out
 
             p_coord = (
@@ -1114,7 +1211,8 @@ class ContinuousLearningWorker:
                 "Synthétise un plan d'action exécutable en français (max 180 mots) en conservant "
                 "les désaccords/incertitudes, la recommandation prioritaire et ce qui nécessite l'accord du propriétaire."
             )
-            coord_out = _sanitize_text(model_call(coordinator_role, p_coord))[:1200]
+            coord_raw, _ = ollama_native.parse_and_validate_thinking(model_call(coordinator_role, p_coord))
+            coord_out = _sanitize_text(coord_raw)[:1200]
             council_contributions[coordinator_role] = coord_out
         else:
             council_contributions[analyst_role] = f"Observation vérifiée : {chosen['observation']}\nPrédiction : {chosen['prediction']}"
@@ -1445,6 +1543,157 @@ class ContinuousLearningWorker:
         tmp.replace(self.idle_report_path)
         return out
 
+    def run_autonomous_session(
+        self,
+        *,
+        authorized_snapshot: dict[str, Any],
+        max_minutes: int = 60,
+        max_initiatives: int = 6,
+        trigger: str = "autonomous_session",
+        model_call: Callable[[str, str], str] | None = None,
+        probe_engines: bool = True,
+        build_queued_projects: bool = True,
+    ) -> dict[str, Any]:
+        """Bounded multi-initiative autonomous session (no rigid 1/day ceiling, respects owner & hardware guards)."""
+        t0 = time.monotonic()
+        budget_s = max(30.0, min(7200.0, float(max_minutes) * 60.0))
+        cap_init = max(1, min(12, int(max_initiatives)))
+        actions_log: list[dict[str, Any]] = []
+        files_produced: list[str] = []
+        errors_repaired = 0
+        lessons_learned: list[str] = []
+        consecutive_failures = 0
+        g6_attempted_in_session = False
+        stop_reason = "completed_backlog"
+
+        while len(actions_log) < cap_init and (time.monotonic() - t0) < budget_s:
+            allowed, reason = self.can_run_background(probe_engines=probe_engines)
+            if not allowed:
+                stop_reason = reason
+                break
+            if consecutive_failures >= 2:
+                stop_reason = "circuit_breaker_consecutive_failures"
+                break
+
+            did_work = False
+
+            # 1. Learning G6 + cross-agent transfer (at most once per session to avoid G6 repetition when task_a aces pass 1)
+            st = self.load_state()
+            if (not g6_attempted_in_session) and (not st.get("g6_chain_proven") or not st.get("transfer_verified")) and model_call is not None:
+                g6_attempted_in_session = True
+                g6 = self.run_verified_g6_chain(model_call=model_call, probe_engines=probe_engines)
+                actions_log.append({"mode": "learning_g6", "ok": g6.get("ok"), "detail": g6.get("lesson_id")})
+                if g6.get("task_a_repaired"):
+                    errors_repaired += 1
+                if g6.get("lesson_id"):
+                    lessons_learned.append(str(g6["lesson_id"]))
+                consecutive_failures = 0 if g6.get("ok") else (consecutive_failures + 1)
+                did_work = True
+                continue
+
+            # 2. Multi-initiative proactive + open curiosity council (allow_multiple_per_day=True)
+            snap_open = dict(authorized_snapshot or {})
+            snap_open["enable_open_curiosity"] = True
+            pro = self.run_proactive_cycle(
+                authorized_snapshot=snap_open,
+                trigger=trigger,
+                model_call=model_call,
+                probe_engines=probe_engines,
+                allow_multiple_per_day=True,
+            )
+            if pro.get("status") in {"DONE", "PARTIAL", "PROPOSAL"}:
+                actions_log.append({
+                    "mode": "proactivity_curiosity",
+                    "ok": pro.get("ok"),
+                    "brief_id": pro.get("brief_id"),
+                    "title": pro.get("title"),
+                })
+                if pro.get("deliverable_rel_path"):
+                    files_produced.append(str(pro["deliverable_rel_path"]))
+                consecutive_failures = 0 if pro.get("ok") else (consecutive_failures + 1)
+                did_work = True
+                continue
+
+            # 3. Transform queued project goals into isolated deliverables (strictly inside state_root/projects)
+            q = self.load_mission_queue()
+            pending_proj = next(
+                (x for x in (q.get("items") or []) if isinstance(x, dict) and x.get("status") == "PENDING" and x.get("domain") == "project_build"),
+                None,
+            )
+            if pending_proj is not None and build_queued_projects:
+                from scripts.agents.automation import autonomous_project_runner as runner
+                pdir = self.state_root / "projects" / str(pending_proj["id"])
+                use_bwrap = (not runner.check_docker_sandbox_ready()[0]) and runner.check_bwrap_sandbox_ready()[0]
+                if use_bwrap:
+                    os.environ["TEL99_BWRAP_SANDBOX"] = "1"
+                res_proj = runner.run_autonomous_project(
+                    goal_text=str(pending_proj.get("objective") or pending_proj.get("title")),
+                    project_dir=pdir,
+                    require_sandbox=True,
+                )
+                self._mark_queue_item_status(str(pending_proj["id"]), "DONE" if res_proj.get("ok") else "BLOCKED")
+                actions_log.append({"mode": "project_build", "ok": res_proj.get("ok"), "project": str(pdir)})
+                for d in res_proj.get("deliverables") or []:
+                    files_produced.append(f"projects/{pending_proj['id']}/{d.get('file')}")
+                consecutive_failures = 0 if res_proj.get("ok") else (consecutive_failures + 1)
+                did_work = True
+                continue
+
+            # 4. Bounded Evolution cycle once per session
+            if not any(a["mode"] == "evolution" for a in actions_log):
+                evo = self.run_evolution_cycle(model_call=model_call, probe_engines=probe_engines)
+                actions_log.append({"mode": "evolution", "ok": evo.get("ok")})
+                if evo.get("halo", {}).get("ok"):
+                    errors_repaired += 1
+                files_produced.append("learning/evolution_report.json")
+                consecutive_failures = 0 if evo.get("ok") else (consecutive_failures + 1)
+                did_work = True
+                continue
+
+            if not did_work:
+                stop_reason = "no_more_useful_tasks"
+                break
+
+        # Refresh passports strictly without clobbering historical #94 provenance
+        try:
+            from scripts.agents.automation import refresh_passports
+            refresh_passports.refresh_linux_passports(self.state_root)
+        except Exception:
+            pass
+
+        dur = round(time.monotonic() - t0, 2)
+        summary = {
+            "ok": stop_reason not in {"circuit_breaker_consecutive_failures"},
+            "session_at": _now_iso(),
+            "trigger": trigger,
+            "stop_reason": stop_reason,
+            "productive_seconds": dur,
+            "initiatives_executed": len(actions_log),
+            "actions": actions_log,
+            "errors_repaired": errors_repaired,
+            "lessons_learned": sorted(set(lessons_learned)),
+            "files_produced": sorted(set(files_produced)),
+        }
+        s_json = self.learning_dir / "session_summary.json"
+        s_md = self.learning_dir / "session_summary.md"
+        tmp = s_json.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(s_json)
+        md_lines = [
+            f"# Bilan Autonome TEL99 ({summary['session_at']})",
+            f"- **Déclencheur** : `{trigger}`",
+            f"- **Arrêt** : `{stop_reason}`",
+            f"- **Temps productif** : {dur} s",
+            f"- **Initiatives / actions** : {len(actions_log)}",
+            f"- **Erreurs réparées** : {errors_repaired}",
+            f"- **Leçons apprises** : {', '.join(summary['lessons_learned']) or 'aucune nouvelle'}",
+            "",
+            "## Fichiers produits",
+            *([f"- `{f}`" for f in summary["files_produced"]] or ["- Aucun fichier produit"]),
+        ]
+        s_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        return summary
+
 
 def _verify_callable_contract(
     code: str,
@@ -1481,31 +1730,56 @@ def _verify_callable_contract(
     return True, "ok"
 
 
-def _ollama_model_call(role: str, prompt: str, *, model: str | None = None) -> str:
+def _ollama_model_call(
+    role: str,
+    prompt: str,
+    *,
+    model: str | None = None,
+    force_no_think: bool = False,
+) -> str:
     from scripts.agents.automation import mentor_curriculum, provider_router
 
     chosen_model = model
     explicit = bool(chosen_model and chosen_model != "auto")
+    low_p = prompt.lower()
+    is_code = mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p
+    is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
+    is_concise_council = any(tag in low_p for tag in ("max 160 mots", "max 180 mots", "max 220 mots"))
+    needs_deep_r1 = (
+        (not is_json_discovery)
+        and (not is_concise_council)
+        and role in ("tel99-security", "security", "tel99-evaluation", "evaluation")
+        and any(tok in low_p for tok in ("vulnérab", "exploit", "injection", "audit sécurité", "confidenti", "trading", "backtest"))
+    )
+    route_exclude = () if (explicit or needs_deep_r1) else ("deepseek-r1:14b",)
     if not explicit:
-        chosen_model, _ = provider_router.resolve_local_model_for_role(role)
-    is_code = mentor_curriculum.is_code_objective(prompt, role) and "en français" not in prompt.lower()
+        chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=route_exclude)
     if is_code:
         sys_msg = f"You are {role}, a strict Python engineer. Return only clean Python code."
-        profile = "large_module" if any(tag in chosen_model for tag in ("12b", "14b")) else "module"
         max_tok = 768
-        req_timeout = 300 if profile == "large_module" else 240
+    elif is_json_discovery:
+        sys_msg = (
+            f"Tu es {role}, agent TEL99 autonome en lecture seule. "
+            "Réponds STRICTEMENT en JSON valide concis, sans prose hors JSON ni fuite de secret."
+        )
+        max_tok = 512
+    elif is_concise_council:
+        sys_msg = (
+            f"Tu es {role}, agent TEL99 autonome en lecture seule. "
+            "Réponds directement de façon factuelle et synthétique en français, sans code Python non sollicité ni fuite de secret."
+        )
+        max_tok = 520
     else:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
-            "Réponds de façon factuelle, structurée et concise dans la langue demandée, sans code Python non sollicité ni fuite de secret."
+            "Réponds de façon factuelle, structurée et concise (<= 22 lignes) dans la langue demandée, sans code Python non sollicité ni fuite de secret."
         )
-        profile = "agent_text"
-        max_tok = 1024
-        req_timeout = 600
+        max_tok = 900
 
     candidates = [chosen_model]
     if not explicit:
-        fb_model, _ = provider_router.resolve_local_model_for_role(role, exclude=[chosen_model])
+        fb_excl = [chosen_model] + ([] if needs_deep_r1 else ["deepseek-r1:14b"])
+        fb_model, _ = provider_router.resolve_local_model_for_role(role, exclude=fb_excl)
         if fb_model and fb_model not in candidates:
             candidates.append(fb_model)
 
@@ -1516,7 +1790,9 @@ def _ollama_model_call(role: str, prompt: str, *, model: str | None = None) -> s
             if is_code
             else "agent_text"
         )
-        cand_timeout = (300 if cand_profile == "large_module" else 240) if is_code else 600
+        cand_timeout = (300 if cand_profile == "large_module" else 240) if is_code else 420
+        is_deep_prompt = (not is_code) and (not is_json_discovery) and (not is_concise_council) and (needs_deep_r1 or "diagnostic" in low_p)
+        cand_think: bool | None = None if is_deep_prompt else False
         try:
             provider = ollama_native.OllamaNativeProvider(
                 model=cand,
@@ -1525,9 +1801,13 @@ def _ollama_model_call(role: str, prompt: str, *, model: str | None = None) -> s
                 keep_alive="0s" if cand != "gemma4:e4b-tel99-8k" else "60s",
                 task_profile=cand_profile,
                 priority="background",
-                think=False,
+                think=cand_think,
             )
-            return str(provider.complete(system=sys_msg, prompt=prompt) or "")
+            out = str(provider.complete(system=sys_msg, prompt=prompt) or "")
+            meta = dict(provider.last_metadata or {})
+            if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():
+                raise RuntimeError(f"incomplete_or_truncated_reply:{meta.get('done_reason')}")
+            return out
         except Exception as exc:
             last_exc = exc
             continue
@@ -1541,7 +1821,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", type=Path, default=ide_coordination.default_coordination_state_root())
     parser.add_argument(
         "--action",
-        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto"),
+        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live"),
         default="status",
     )
     parser.add_argument("--trigger", default="scheduled_idle")
@@ -1551,6 +1831,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", default="")
     parser.add_argument("--domain", default="general_projects")
     parser.add_argument("--objective", default="")
+    parser.add_argument("--minutes", type=int, default=60)
+    parser.add_argument("--max-initiatives", type=int, default=6)
+    parser.add_argument("--multi", action="store_true", help="Allow multiple distinct proactive initiatives in the same UTC day.")
     parser.add_argument("--open-curiosity", action="store_true", help="Enable LLM free curiosity discovery during proactive cycle.")
     parser.add_argument("--model", default="auto")
     parser.add_argument("--no-llm", action="store_true", help="Run proactive/evolution diagnostic without LLM synthesis.")
@@ -1577,6 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
         res = worker.run_verified_g6_chain(
             model_call=lambda role, prompt: _ollama_model_call(role, prompt, model=args.model),
             probe_engines=True,
+            diagnostic_if_clean=True,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
@@ -1598,6 +1882,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+    if args.action == "run-session-live":
+        from scripts.agents.automation import publish_status_report as psr
+        snap = psr.build_status_report(state_root=args.state_root, probe_live=True)
+        res = worker.run_autonomous_session(
+            authorized_snapshot=snap,
+            max_minutes=args.minutes,
+            max_initiatives=args.max_initiatives,
+            trigger=args.trigger,
+            model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
+            probe_engines=True,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
     if args.action == "run-proactive-live":
         from scripts.agents.automation import publish_status_report as psr
         snap = psr.build_status_report(state_root=args.state_root, probe_live=True)
@@ -1609,6 +1906,7 @@ def main(argv: list[str] | None = None) -> int:
             daily_key=args.daily_key,
             model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
             probe_engines=True,
+            allow_multiple_per_day=bool(args.multi),
         )
         if args.publish_g7:
             try:

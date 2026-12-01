@@ -523,11 +523,13 @@ def load_linux_championship_quality() -> dict[str, float]:
     if champ_path.is_file():
         try:
             payload = json.loads(champ_path.read_text(encoding="utf-8"))
-            for mid, row in (payload.get("models") or {}).items():
-                if isinstance(row, dict) and row.get("complete") is True:
-                    val = row.get("success_rate")
-                    if type(val) in (float, int) and 0.0 <= val <= 1.0:
-                        rates[str(mid)] = float(val)
+            models = payload.get("models") if isinstance(payload, dict) else None
+            if isinstance(models, dict):
+                for mid, row in models.items():
+                    if isinstance(row, dict) and row.get("complete") is True:
+                        val = row.get("success_rate")
+                        if type(val) in (float, int) and 0.0 <= val <= 1.0:
+                            rates[mid] = float(val)
         except (OSError, ValueError):
             pass
     # Overlay any live measured_quality.json from the canonical state root
@@ -579,6 +581,10 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
     eff_quality = dict(load_linux_championship_quality())
     if isinstance(measured_quality, dict):
         eff_quality.update(measured_quality)
+    eff_quality = {
+        model_id: rate for model_id, rate in eff_quality.items()
+        if model_id in allowed and type(rate) in (float, int) and 0 <= rate <= 1
+    }
     # The same router evaluates every candidate; a preferred role model may
     # only be selected if it passes exactly the same eligibility rules.
     decision = router.route(
@@ -594,12 +600,15 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
         chosen = decision.chosen
         basis = "caller measured_quality ranking"
     else:
-        chosen = next((m for m in candidates if m.id == preferred), decision.chosen)
-        basis = (
-            "championship-calibrated eligibility + role specialization"
-            if eff_quality
-            else "provisional role assignment; not measured success"
-        )
+        measured_candidates = [model for model in candidates if model.id in eff_quality]
+        pool = measured_candidates or candidates
+        chosen = next((model for model in pool if model.id == preferred), pool[0] if pool else None)
+        if measured_candidates:
+            basis = "local measured quality + role specialization"
+        elif chosen:
+            basis = "provisional role assignment; not measured success"
+        else:
+            basis = "no eligible local model"
     if chosen is not None and chosen != decision.chosen:
         decision.chosen = chosen
         decision.fallbacks = [m for m in candidates if m.id != chosen.id]
@@ -608,12 +617,14 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
     result["role_preference"] = preferred
     result["normalized_role"] = norm_role
     result["preference_basis"] = basis
-    result["measured_quality_used"] = {k: eff_quality[k] for k in sorted(eff_quality) if k in allowed}
+    result["measured_quality_used"] = dict(sorted(eff_quality.items()))
     return result
 
 
 def has_linux_local_models(inventory: dict | None = None) -> bool:
     """Return True if Linux catalog local models are installed and legacy gemma4:e4b-tel99-8k is absent."""
+    if inventory is None and os.environ.get("TEL99_LINUX_LOCAL") == "0":
+        return False
     inv = inventory if inventory is not None else _probe_ollama()
     if not inv.get("available"):
         return False

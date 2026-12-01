@@ -80,10 +80,19 @@ def get_team_overview() -> dict[str, Any]:
             pass
 
     agents: list[dict[str, Any]] = []
+    hist_seed_path = ROOT / "memory" / "historical_passports_issue94.json"
+    hist_levels: dict[str, Any] = {}
+    if hist_seed_path.is_file():
+        try:
+            hist_levels = (json.loads(hist_seed_path.read_text(encoding="utf-8"))).get("levels") or {}
+        except (OSError, ValueError):
+            hist_levels = {}
     for sp in specs:
         role = sp["role"]
         p = passports_by_role.get(role) or {}
         metrics = p.get("metrics") or {}
+        hist_p = p.get("historical_provenance") or hist_levels.get(role) or {}
+        linux_reval = p.get("linux_revalidated") or {}
         skill_name = f"tel99-role-{role.replace('_', '-')}"
         routed_model = (
             provider_router.resolve_local_model_for_role(role)[0]
@@ -95,9 +104,12 @@ def get_team_overview() -> dict[str, Any]:
             "name": sp["name"],
             "specialty": sp.get("specialty", "code"),
             "routed_model": routed_model,
-            "proven_level": p.get("proven_level", 0),
-            "proven_level_label": p.get("proven_level_label", "Niveau 0 — Non évalué"),
-            "success_rate": metrics.get("success_rate"),
+            "proven_level": p.get("proven_level") or hist_p.get("proven_level", 0),
+            "proven_level_label": p.get("proven_level_label") or hist_p.get("label", "Niveau 0 — Non évalué"),
+            "historical_level": hist_p.get("proven_level", 0),
+            "linux_revalidated_level": linux_reval.get("revalidated_level", 0),
+            "linux_tasks_evaluated": linux_reval.get("tasks_evaluated", metrics.get("tasks_evaluated", 0)),
+            "success_rate": linux_reval.get("success_rate") if linux_reval.get("tasks_evaluated") else metrics.get("success_rate"),
             "tasks_evaluated": metrics.get("tasks_evaluated", 0),
             "skill_ready": (SKILLS_DIR / skill_name / "SKILL.md").is_file(),
         })
@@ -107,7 +119,7 @@ def get_team_overview() -> dict[str, Any]:
         "total_agents": len(agents),
         "default_local_model": "dynamic-local-router" if _linux_local_enabled() else LOCAL_MODEL,
         "passports_source": str(p_path) if p_path else None,
-        "memory_dir": str(_resolve_memory_dir()),
+        "memory_dir": str(_resolve_memory_dir(seed=False)),
         "agents": agents,
     }
 
@@ -123,6 +135,18 @@ def resolve_role_for_task(task_text: str, explicit_role: str | None = None) -> t
     return "development", "tel99-dev"
 
 
+def _is_complex_cli_task(task_text: str, domain: str, *, critique: bool = False) -> bool:
+    """Distinguish genuinely deep/complex missions from simple direct CLI queries."""
+    low = (task_text or "").lower()
+    if domain in ("security", "evaluation", "coordination"):
+        return True
+    if len(task_text or "") >= 260:
+        return True
+    if any(tok in low for tok in ("architecture", "audit", "sécurité", "complet", "comparatif", "plan d'action", "refactor")):
+        return True
+    return bool(critique and len(task_text or "") >= 180)
+
+
 def build_agent_request(
     *,
     task_text: str,
@@ -130,11 +154,13 @@ def build_agent_request(
     domain: str | None = None,
     memory_dir: Path = DEFAULT_MEM_DIR,
     project_dir: Path | None = None,
+    complex_mode: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble bounded 2-layer generalist + domain Skill + memory prompt for any of the 12 agents."""
     chosen_role, agent_name = resolve_role_for_task(task_text, role)
     target_domain = domain or chosen_role
     is_code = mentor_curriculum.is_code_objective(task_text, target_domain)
+    is_complex = _is_complex_cli_task(task_text, target_domain) if complex_mode is None else bool(complex_mode)
     task_mode = "code" if is_code else "deliverable"
     ctx = mentor_curriculum.build_two_layer_generalist_context(
         agent_role=chosen_role,
@@ -142,6 +168,7 @@ def build_agent_request(
         skills_dir=SKILLS_DIR,
         memory_dir=memory_dir if memory_dir.is_dir() else None,
         objective=task_text,
+        max_total_chars=1150 if (is_complex or is_code) else 650,
         task_mode=task_mode,
     )
     if is_code:
@@ -157,6 +184,8 @@ def build_agent_request(
             "Separate verified facts from hypotheses; state explicit assumptions, risks, and limits.",
             "Strict security: zero secret leaks, no fabricated external facts, no trading orders.",
         ]
+        if not is_complex:
+            constraints.append("Be synthetic and concise (<= 22 lines total, high signal only).")
     sys_prompt = smart_repair.build_structured_reasoning_prompt(
         role=f"{agent_name} ({chosen_role} -> {target_domain})",
         objective=task_text,
@@ -170,6 +199,7 @@ def build_agent_request(
         "role": chosen_role,
         "target_domain": target_domain,
         "task_mode": task_mode,
+        "is_complex": is_complex,
         "cross_domain": ctx["cross_domain_transfer"],
         "context_chars": ctx["context_chars"],
         "lessons_count": ctx["lessons_count"],
@@ -203,7 +233,9 @@ def _linux_local_plan(req, *, exclude=()):
     # Conservative planning estimate, not the tokenizer's measured count.
     raw_bytes = len((req["system_prompt"] + req["user_prompt"]).encode("utf-8"))
     input_est = (raw_bytes + 1) // 2 + 512
-    output_budget = min(4096, 8192 - input_est)
+    is_complex = bool(req.get("is_complex")) or task_mode == "code"
+    cap = 1800 if is_complex else 750
+    output_budget = min(cap, 8192 - input_est)
     if output_budget < 512:
         return {"served_model": None, "reasons": ["context planning budget exceeded; split mission"]}, 0
     task = TaskProfile(kind=kind, confidential=True, needs_tools=False,
@@ -213,44 +245,51 @@ def _linux_local_plan(req, *, exclude=()):
 
 
 def _sync_repo_historical_memory(dest_mem: Path) -> None:
-    """Seed canonical Linux MemoryStore additively from versioned repo historical memory (no overwrites)."""
-    from scripts.agents.intelligence.memory import Entry, MemoryStore
+    """Seed canonical Linux MemoryStore additively preserving version, timestamps, and supersede lineage."""
+    from scripts.agents.intelligence.memory import MemoryStore
 
     repo_mem = ROOT / "memory"
     if not repo_mem.is_dir():
         return
-    dest_mem.mkdir(parents=True, exist_ok=True)
     src_store = MemoryStore(repo_mem)
     dst_store = MemoryStore(dest_mem)
     for project_ns in ("common", "tel99"):
-        for entry in src_store.all_entries(project_ns, include_common=False):
-            if entry.verified and dst_store.get(project_ns, entry.id) is None:
-                dst_store.record(
-                    Entry(
-                        id=entry.id,
-                        project=entry.project,
-                        kind=entry.kind,
-                        title=entry.title,
-                        body=entry.body,
-                        tags=entry.tags,
-                        source=entry.source,
-                        commit=entry.commit,
-                        author=entry.author,
-                        confidence=entry.confidence,
-                        verified=entry.verified,
-                        verified_by=entry.verified_by,
-                    ),
-                    actor="repo-memory-sync",
-                )
+        src_data = src_store._load(project_ns)
+        src_entries = [e for e in (src_data.get("entries") or []) if isinstance(e, dict) and e.get("verified") is True]
+        if not src_entries:
+            continue
+        with dst_store._write_lock(project_ns):
+            dst_data = dst_store._load(project_ns)
+            existing_ids = {str(e.get("id")) for e in (dst_data.get("entries") or []) if isinstance(e, dict)}
+            added_ids: set[str] = set()
+            for raw_entry in src_entries:
+                eid = str(raw_entry.get("id") or "")
+                if eid and eid not in existing_ids:
+                    dst_data["entries"].append(dict(raw_entry))
+                    existing_ids.add(eid)
+                    added_ids.add(eid)
+            if not added_ids:
+                continue
+            dst_hist = list(dst_data.get("history") or [])
+            seen_hist = {(h.get("id"), h.get("action"), h.get("version")) for h in dst_hist if isinstance(h, dict)}
+            for h in (src_data.get("history") or []):
+                if isinstance(h, dict) and h.get("id") in added_ids:
+                    key = (h.get("id"), h.get("action"), h.get("version"))
+                    if key not in seen_hist:
+                        dst_hist.append(dict(h))
+                        seen_hist.add(key)
+            dst_data["history"] = dst_hist
+            dst_store._save(project_ns, dst_data)
 
 
-def _resolve_memory_dir(memory_dir: Path | None = None) -> Path:
+def _resolve_memory_dir(memory_dir: Path | None = None, *, seed: bool = True) -> Path:
     if memory_dir is not None:
         return Path(memory_dir)
     if not sys.platform.startswith("linux") and DEFAULT_MEM_DIR.is_dir():
         return DEFAULT_MEM_DIR
     canonical = ide_coordination.default_coordination_state_root() / "learning" / "memory"
-    _sync_repo_historical_memory(canonical)
+    if seed:
+        _sync_repo_historical_memory(canonical)
     return canonical
 
 
@@ -375,7 +414,7 @@ def run_agent_task(
             "cloud_calls": 0,
         }
 
-    eff_mem = _resolve_memory_dir(memory_dir)
+    eff_mem = _resolve_memory_dir(memory_dir, seed=not dry_run)
     req = build_agent_request(
         task_text=task_text,
         role=role,
@@ -448,11 +487,17 @@ def run_agent_task(
                 model=cur_model, timeout=3600, max_tokens=output_budget,
                 keep_alive="0s", task_profile="agent_text", num_ctx=8192,
                 priority="owner",
+                think=None if (cur_model == "deepseek-r1:14b" and req.get("target_domain") in ("security", "evaluation", "quant", "coordination")) else False,
             )
             try:
                 reply = provider.complete(system=req["system_prompt"], prompt=req["user_prompt"])
                 last_meta = dict(provider.last_metadata)
-                if last_meta.get("done_reason") == "stop" and reply.strip():
+                if (
+                    last_meta.get("done_reason") == "stop"
+                    and not last_meta.get("thinking_incomplete")
+                    and reply.strip()
+                    and "<think>" not in reply
+                ):
                     break
             except ollama_native.ProviderError as exc:
                 last_meta = {"done_reason": "error", "error": str(exc)}
@@ -465,7 +510,12 @@ def run_agent_task(
             cur_route, output_budget, cur_model = next_route, next_budget, next_model
         linux_route = cur_route
         selected_model = cur_model
-        if last_meta.get("done_reason") != "stop" or not reply.strip():
+        if (
+            last_meta.get("done_reason") != "stop"
+            or last_meta.get("thinking_incomplete")
+            or "<think>" in reply
+            or not reply.strip()
+        ):
             return {"ok": False, "blocked_reason": "incomplete_generation", "model_used": selected_model,
                     "routing": linux_route, "generation": last_meta, "cloud_calls": 0}
         provider_used = "ollama"
@@ -543,14 +593,15 @@ def run_reviewed_task(
     task_text: str,
     role: str | None = None,
     domain: str | None = None,
-    critic_role: str = "security",
+    critic_role: str | None = None,
     memory_dir: Path | None = None,
     project_dir: Path | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Run full cross-model loop: recall -> produce -> independent critique -> repair -> validate -> verified memory."""
     from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
 
-    eff_mem = _resolve_memory_dir(memory_dir)
+    eff_mem = _resolve_memory_dir(memory_dir, seed=not dry_run)
     t0 = time.monotonic()
 
     # 1. Production using primary role-routed model + any verified recalled lessons
@@ -570,6 +621,10 @@ def run_reviewed_task(
 
     # 2. Deterministic verification + complementary model critique (excludes producer model)
     is_code = mentor_curriculum.is_code_objective(task_text, prod["target_domain"])
+    eff_critic_role = critic_role or (
+        "security" if (is_code or any(w in task_text.lower() for w in ("sécurité", "security", "audit", "secret", "trading")))
+        else "quality"
+    )
     det_issues: list[str] = []
     if not prod.get("secret_leak_safe", False):
         det_issues.append("secret_leak_detected")
@@ -593,15 +648,15 @@ def run_reviewed_task(
     )
     critic_exclude = (producer_catalog_id,) if producer_catalog_id else (producer_model,)
     critic_model, critic_route = provider_router.resolve_local_model_for_role(
-        critic_role,
+        eff_critic_role,
         kind="review",
         exclude=critic_exclude,
         fallback_model=LOCAL_MODEL,
     )
     critic_provider = ollama_native.OllamaNativeProvider(
         model=critic_model,
-        timeout=3600,
-        max_tokens=1024,
+        timeout=600,
+        max_tokens=320,
         keep_alive="0s",
         task_profile="agent_text",
         num_ctx=8192,
@@ -610,7 +665,7 @@ def run_reviewed_task(
     )
     critic_raw = critic_provider.complete(
         system=(
-            f"You are tel99-{critic_role}, an independent strict reviewer. "
+            f"You are tel99-{eff_critic_role}, an independent strict reviewer. "
             "Verify factual discipline, completeness, security, and exact adherence to the mission format. "
             "Output ONLY valid JSON."
         ),
@@ -677,11 +732,11 @@ def run_reviewed_task(
                     kind="fix" if needs_correction else "procedure",
                     title=f"[{prod['target_domain']}] Reviewed pattern ({producer_model} + {critic_model})",
                     body=lesson_text[:260],
-                    tags=(prod["target_domain"], prod["role"], critic_role, "cross-model-verified"),
+                    tags=(prod["target_domain"], prod["role"], eff_critic_role, "cross-model-verified"),
                     source=f"agent-cli-reviewed/{lesson_id}",
                     author=prod["agent_name"],
                     verified=True,
-                    verified_by=f"tel99-{critic_role}+deterministic-gate",
+                    verified_by=f"tel99-{eff_critic_role}+deterministic-gate",
                     confidence=0.92,
                 ),
                 actor="agent-cli-reviewed",
@@ -694,7 +749,7 @@ def run_reviewed_task(
         "loop_stages": ["recall", "production", "critique", "correction" if needs_correction else "validation_direct", "verified_memory"],
         "producer_agent": prod["agent_name"],
         "producer_model": producer_model,
-        "critic_agent": f"tel99-{critic_role}",
+        "critic_agent": f"tel99-{eff_critic_role}",
         "critic_model": critic_model,
         "complementary_models_used": sorted({producer_model, critic_model}),
         "lessons_recalled_before_run": prod.get("lessons_count", 0),
@@ -741,7 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     if args.task.strip():
-        if args.critique:
+        if args.critique and not args.dry_run:
             res = run_reviewed_task(
                 task_text=args.task.strip(),
                 role=args.role,
@@ -760,6 +815,9 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 memory_dir=args.memory_dir,
             )
+            if args.critique and args.dry_run:
+                res["critique_dry_run"] = True
+                res["critic_role"] = "security"
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 2
 
