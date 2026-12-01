@@ -94,6 +94,7 @@ def _notify_owner_local(
                 [notify_bin, "-u", entry["urgency"], f"TEL99 — {clean_title}", clean_msg],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
         except OSError:
             pass
@@ -467,6 +468,21 @@ class ContinuousLearningWorker:
         tmp.write_text(json.dumps(queue_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(self.mission_queue_path)
 
+    @staticmethod
+    def _semantic_tokens(text: str) -> set[str]:
+        stop = {"une", "des", "les", "pour", "avec", "dans", "sur", "sans", "par", "qui", "que", "est", "sont", "local", "locale", "locaux", "locales", "outil", "outils"}
+        toks = set(re.findall(r"[a-z0-9àâéèêëîïôùûç_]{3,}", str(text or "").lower()))
+        return {t for t in toks if t not in stop}
+
+    @classmethod
+    def _is_semantically_similar(cls, title_a: str, title_b: str, *, threshold: float = 0.72) -> bool:
+        ta, tb = cls._semantic_tokens(title_a), cls._semantic_tokens(title_b)
+        if not ta or not tb:
+            return False
+        inter = len(ta & tb)
+        union = len(ta | tb)
+        return (inter / union) >= threshold if union else False
+
     def enqueue_mission(
         self,
         title: str,
@@ -490,7 +506,11 @@ class ContinuousLearningWorker:
         items = list(q.get("items") or [])
         for existing in items:
             ex_title = re.sub(r"\s+", " ", str(existing.get("title") or "").strip().lower())
-            if (existing.get("fingerprint") == fp or ex_title == norm_title) and existing.get("status") in {"PENDING", "IN_PROGRESS", "DONE"}:
+            if existing.get("status") in {"PENDING", "IN_PROGRESS", "DONE"} and (
+                existing.get("fingerprint") == fp
+                or ex_title == norm_title
+                or self._is_semantically_similar(clean_title, str(existing.get("title") or ""))
+            ):
                 return {"ok": True, "deduplicated": True, "item": existing}
         item = {
             "id": f"init-q-{fp[:8]}",
@@ -502,6 +522,7 @@ class ContinuousLearningWorker:
             "priority": max(0.2, min(1.0, float(priority))),
             "roles": list(roles or ["tel99-analyst", "tel99-security", "tel99-coordination"]),
             "status": "PENDING",
+            "repair_cycles": 0,
             "created_at": _now_iso(),
         }
         items.append(item)
@@ -512,18 +533,25 @@ class ContinuousLearningWorker:
     def list_mission_queue(self) -> dict[str, Any]:
         return self.load_mission_queue()
 
-    def _mark_queue_item_status(self, item_id: str, status: str) -> None:
+    def _mark_queue_item_status(self, item_id: str, status: str, *, increment_repairs: bool = False) -> int:
         if not item_id.startswith("init-q-"):
-            return
+            return 0
         q = self.load_mission_queue()
         changed = False
+        repairs = 0
         for item in q.get("items") or []:
             if item.get("id") == item_id:
                 item["status"] = status
                 item["updated_at"] = _now_iso()
+                if increment_repairs:
+                    repairs = int(item.get("repair_cycles") or 0) + 1
+                    item["repair_cycles"] = repairs
+                else:
+                    repairs = int(item.get("repair_cycles") or 0)
                 changed = True
         if changed:
             self.save_mission_queue(q)
+        return repairs
 
     def pause(self) -> dict[str, Any]:
         from scripts.agents.automation.local_codex import exclusive
@@ -820,10 +848,12 @@ class ContinuousLearningWorker:
         candidates: list[dict[str, Any]] = []
         now = _now_iso()
 
-        # 0. Dynamic mission queue (owner goals + previously discovered curious initiatives, ANY domain)
+        # 0. Dynamic mission queue (non-project_build items only — project_build MUST go through autonomous_project_runner!)
         q_data = self.load_mission_queue()
         for q_item in q_data.get("items") or []:
             if not isinstance(q_item, dict) or q_item.get("status") != "PENDING":
+                continue
+            if str(q_item.get("domain") or "") == "project_build":
                 continue
             candidates.append({
                 "id": str(q_item["id"]),
@@ -1069,7 +1099,12 @@ class ContinuousLearningWorker:
                 continue
             title = _sanitize_text(str(row.get("title") or "")).strip()[:140]
             norm_title = re.sub(r"\s+", " ", title.lower())
-            if not title or len(title) < 10 or norm_title in known_title_norms:
+            if (
+                not title
+                or len(title) < 10
+                or norm_title in known_title_norms
+                or any(self._is_semantically_similar(title, kt) for kt in known_titles)
+            ):
                 continue
             domain = str(row.get("domain") or "general_projects").strip()[:64] or "general_projects"
             fp = hashlib.sha256(f"curious:{domain.lower()}:{norm_title}".encode("utf-8")).hexdigest()[:16]
@@ -1713,6 +1748,40 @@ class ContinuousLearningWorker:
         except (ValueError, OSError):
             old_sigterm = old_sigint = None
 
+        def _write_summary(final_stop_reason: str) -> dict[str, Any]:
+            dur = round(time.monotonic() - t0, 2)
+            summ = {
+                "ok": final_stop_reason not in {"circuit_breaker_consecutive_failures"} and not final_stop_reason.startswith("error_recoverable:"),
+                "session_at": _now_iso(),
+                "trigger": trigger,
+                "stop_reason": final_stop_reason,
+                "productive_seconds": dur,
+                "initiatives_executed": len(actions_log),
+                "actions": list(actions_log),
+                "errors_repaired": errors_repaired,
+                "lessons_learned": sorted(set(lessons_learned)),
+                "files_produced": sorted(set(files_produced)),
+            }
+            s_json = self.learning_dir / "session_summary.json"
+            s_md = self.learning_dir / "session_summary.md"
+            tmp = s_json.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(summ, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp.replace(s_json)
+            md_lines = [
+                f"# Bilan Autonome TEL99 ({summ['session_at']})",
+                f"- **Déclencheur** : `{trigger}`",
+                f"- **Arrêt** : `{final_stop_reason}`",
+                f"- **Temps productif** : {dur} s",
+                f"- **Initiatives / actions** : {len(actions_log)}",
+                f"- **Erreurs réparées** : {errors_repaired}",
+                f"- **Leçons apprises** : {', '.join(summ['lessons_learned']) or 'aucune nouvelle'}",
+                "",
+                "## Fichiers produits",
+                *([f"- `{f}`" for f in summ["files_produced"]] or ["- Aucun fichier produit"]),
+            ]
+            s_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+            return summ
+
         try:
             while len(actions_log) < cap_init and (time.monotonic() - t0) < budget_s:
                 allowed, reason = self.can_run_background(probe_engines=probe_engines)
@@ -1759,47 +1828,69 @@ class ContinuousLearningWorker:
                     did_work = True
                     continue
 
-                # 2. Multi-initiative proactive + open curiosity council
-                _update_live_status(
-                    self.state_root, active=True, status="RUNNING", agent="tel99-analyst/council",
-                    role="quant", model="router-auto", mission="Exploration libre & conseil proactif G8",
-                    started_at=started_iso, started_monotonic=t0,
-                    deliverables=files_produced, lessons_learned=lessons_learned,
-                )
-                snap_open = dict(authorized_snapshot or {})
-                snap_open["enable_open_curiosity"] = True
-                pro = self.run_proactive_cycle(
-                    authorized_snapshot=snap_open,
-                    trigger=trigger,
-                    model_call=model_call,
-                    probe_engines=probe_engines,
-                    allow_multiple_per_day=True,
-                )
-                if pro.get("status") in {"DONE", "PARTIAL", "PROPOSAL"}:
-                    actions_log.append({
-                        "mode": "proactivity_curiosity",
-                        "ok": pro.get("ok"),
-                        "brief_id": pro.get("brief_id"),
-                        "title": pro.get("title"),
-                    })
-                    if pro.get("deliverable_rel_path"):
-                        files_produced.append(str(pro["deliverable_rel_path"]))
-                    _notify_owner_local(
-                        self.state_root,
-                        kind="opportunity_brief",
-                        title=str(pro.get("title") or "Nouveau brief proactif"),
-                        message=f"Livrable prêt : {pro.get('deliverable_rel_path') or pro.get('brief_id')}",
-                    )
-                    consecutive_failures = 0 if pro.get("ok") else (consecutive_failures + 1)
-                    did_work = True
-                    continue
-
-                # 3. Transform queued project goals into isolated deliverables (strictly inside state_root/projects)
                 q = self.load_mission_queue()
+                q_items = [x for x in (q.get("items") or []) if isinstance(x, dict)]
+                pending_all = [x for x in q_items if x.get("status") == "PENDING"]
+                pending_non_proj = [x for x in pending_all if x.get("domain") != "project_build"]
                 pending_proj = next(
-                    (x for x in (q.get("items") or []) if isinstance(x, dict) and x.get("status") in ("PENDING", "BLOCKED") and x.get("domain") == "project_build"),
+                    (x for x in q_items if x.get("domain") == "project_build" and x.get("status") == "PENDING"),
                     None,
                 )
+                if pending_proj is None:
+                    pending_proj = next(
+                        (
+                            x for x in q_items
+                            if x.get("domain") == "project_build"
+                            and x.get("status") == "BLOCKED"
+                            and int(x.get("repair_cycles") or 0) < 2
+                        ),
+                        None,
+                    )
+                last_mode = actions_log[-1]["mode"] if actions_log else ""
+
+                # 2. Alternation: run project_build when queued and either last action wasn't project_build (after curiosity) or no non-project item awaits
+                prefer_project_now = bool(
+                    pending_proj is not None
+                    and build_queued_projects
+                    and (last_mode == "proactivity_curiosity" or not pending_non_proj)
+                )
+
+                if not prefer_project_now:
+                    _update_live_status(
+                        self.state_root, active=True, status="RUNNING", agent="tel99-analyst/council",
+                        role="quant", model="router-auto", mission="Exploration libre & conseil proactif G8",
+                        started_at=started_iso, started_monotonic=t0,
+                        deliverables=files_produced, lessons_learned=lessons_learned,
+                    )
+                    snap_open = dict(authorized_snapshot or {})
+                    snap_open["enable_open_curiosity"] = len(pending_all) < 5
+                    pro = self.run_proactive_cycle(
+                        authorized_snapshot=snap_open,
+                        trigger=trigger,
+                        model_call=model_call,
+                        probe_engines=probe_engines,
+                        allow_multiple_per_day=True,
+                    )
+                    if pro.get("status") in {"DONE", "PARTIAL", "PROPOSAL"}:
+                        actions_log.append({
+                            "mode": "proactivity_curiosity",
+                            "ok": pro.get("ok"),
+                            "brief_id": pro.get("brief_id"),
+                            "title": pro.get("title"),
+                        })
+                        if pro.get("deliverable_rel_path"):
+                            files_produced.append(str(pro["deliverable_rel_path"]))
+                        _notify_owner_local(
+                            self.state_root,
+                            kind="opportunity_brief",
+                            title=str(pro.get("title") or "Nouveau brief proactif"),
+                            message=f"Livrable prêt : {pro.get('deliverable_rel_path') or pro.get('brief_id')}",
+                        )
+                        consecutive_failures = 0 if pro.get("ok") else (consecutive_failures + 1)
+                        did_work = True
+                        continue
+
+                # 3. Transform queued project_build goals into tested & documented projects (max 2 repair cycles, strict bwrap)
                 if pending_proj is not None and build_queued_projects:
                     from scripts.agents.automation import autonomous_project_runner as runner
                     pdir = self.state_root / "projects" / str(pending_proj["id"])
@@ -1818,8 +1909,16 @@ class ContinuousLearningWorker:
                         project_dir=pdir,
                         resume_rejected=(pending_proj.get("status") == "BLOCKED"),
                         require_sandbox=True,
+                        max_replan_rounds=2,
                     )
-                    self._mark_queue_item_status(str(pending_proj["id"]), "DONE" if res_proj.get("ok") else "BLOCKED")
+                    if res_proj.get("ok"):
+                        self._mark_queue_item_status(str(pending_proj["id"]), "DONE")
+                        consecutive_failures = 0
+                    else:
+                        cycles = self._mark_queue_item_status(str(pending_proj["id"]), "BLOCKED", increment_repairs=True)
+                        if cycles >= 2:
+                            self._mark_queue_item_status(str(pending_proj["id"]), "BLOCKED_SKIPPED")
+                        consecutive_failures += 1
                     actions_log.append({"mode": "project_build", "ok": res_proj.get("ok"), "project": str(pdir)})
                     for d in res_proj.get("deliverables") or []:
                         files_produced.append(f"projects/{pending_proj['id']}/{d.get('file')}")
@@ -1830,7 +1929,6 @@ class ContinuousLearningWorker:
                         message=f"Dossier : {pdir} ({res_proj.get('missions_accepted')}/{res_proj.get('missions_total')})",
                         urgency="normal" if res_proj.get("ok") else "critical",
                     )
-                    consecutive_failures = 0 if res_proj.get("ok") else (consecutive_failures + 1)
                     did_work = True
                     continue
 
@@ -1873,43 +1971,8 @@ class ContinuousLearningWorker:
                     signal.signal(signal.SIGINT, old_sigint)
             except (ValueError, OSError):
                 pass
-            try:
-                from scripts.agents.automation import refresh_passports
-                refresh_passports.refresh_linux_passports(self.state_root)
-            except Exception:
-                pass
-
-            dur = round(time.monotonic() - t0, 2)
-            summary = {
-                "ok": stop_reason not in {"circuit_breaker_consecutive_failures"} and not stop_reason.startswith("error_recoverable:"),
-                "session_at": _now_iso(),
-                "trigger": trigger,
-                "stop_reason": stop_reason,
-                "productive_seconds": dur,
-                "initiatives_executed": len(actions_log),
-                "actions": actions_log,
-                "errors_repaired": errors_repaired,
-                "lessons_learned": sorted(set(lessons_learned)),
-                "files_produced": sorted(set(files_produced)),
-            }
-            s_json = self.learning_dir / "session_summary.json"
-            s_md = self.learning_dir / "session_summary.md"
-            tmp = s_json.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            tmp.replace(s_json)
-            md_lines = [
-                f"# Bilan Autonome TEL99 ({summary['session_at']})",
-                f"- **Déclencheur** : `{trigger}`",
-                f"- **Arrêt** : `{stop_reason}`",
-                f"- **Temps productif** : {dur} s",
-                f"- **Initiatives / actions** : {len(actions_log)}",
-                f"- **Erreurs réparées** : {errors_repaired}",
-                f"- **Leçons apprises** : {', '.join(summary['lessons_learned']) or 'aucune nouvelle'}",
-                "",
-                "## Fichiers produits",
-                *([f"- `{f}`" for f in summary["files_produced"]] or ["- Aucun fichier produit"]),
-            ]
-            s_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+            # Persist session_summary immediately BEFORE passport HTTP probes so SIGTERM never loses completed items
+            summary = _write_summary(stop_reason)
             _update_live_status(
                 self.state_root,
                 active=False,
@@ -1925,6 +1988,11 @@ class ContinuousLearningWorker:
                     title="Bilan session autonome TEL99",
                     message=f"{len(actions_log)} action(s), {len(files_produced)} livrable(s), arrêt={stop_reason}",
                 )
+            try:
+                from scripts.agents.automation import refresh_passports
+                refresh_passports.refresh_linux_passports(self.state_root)
+            except Exception:
+                pass
         return summary
 
 

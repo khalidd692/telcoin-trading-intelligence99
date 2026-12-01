@@ -325,6 +325,14 @@ class TestContinuousLearningAndProactiveG8(unittest.TestCase):
                 self.assertTrue((Path(tmp) / "learning" / "session_summary.json").is_file())
                 saved = json.loads((Path(tmp) / "learning" / "session_summary.json").read_text(encoding="utf-8"))
                 self.assertEqual(saved["trigger"], "sigterm_test")
+
+                # Verify G8 brief NEVER marks project_build items as DONE, and semantic duplicate detection works
+                dup_sem = worker.enqueue_mission("Outil CLI pour un audit reseau local", domain="linux_ops")
+                self.assertTrue(dup_sem["deduplicated"])
+                pb = worker.enqueue_mission("Construire outil CLI benchmark local avec tests unitaires", domain="project_build")
+                self.assertFalse(pb["deduplicated"])
+                cands = worker._observe_authorized_signals({"projects": []})
+                self.assertFalse(any(c.get("domain") == "project_build" for c in cands))
             finally:
                 if old_env is None:
                     os.environ.pop("TEL99_NO_DESKTOP_NOTIFY", None)

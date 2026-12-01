@@ -408,6 +408,25 @@ class CapabilityUpgradeTests(unittest.TestCase):
             self.assertGreaterEqual(snap["summary"]["skills_count"], 1)
             self.assertEqual(snap["learning"]["academy_summary"]["held_out_rate"], 1.0)
 
+    def test_agent_cli_injects_bounded_project_dependency_context(self):
+        from scripts.agents.automation import agent_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir(parents=True)
+            (root / "tests").mkdir(parents=True)
+            (root / "app" / "csv_ledger.py").write_text("def load_ledger(path):\n    return [('a', 1.0)]\n", encoding="utf-8")
+            (root / "tests" / "test_old.py").write_text("SECRET_TEST_SHOULD_EXCLUDE = True\n", encoding="utf-8")
+            req = agent_cli.build_agent_request(
+                task_text="Write Python unittest tests/test_csv_ledger.py for app.csv_ledger",
+                role="quality",
+                domain="quality",
+                project_dir=root,
+            )
+            self.assertIn("### app/csv_ledger.py", req["user_prompt"])
+            self.assertIn("def load_ledger", req["user_prompt"])
+            self.assertNotIn("SECRET_TEST_SHOULD_EXCLUDE", req["user_prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()

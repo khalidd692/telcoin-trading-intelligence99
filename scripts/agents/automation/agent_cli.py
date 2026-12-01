@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.agents import specialist_dispatch
 from scripts.agents.automation import (
+    context_engine,
     evolution_lab,
     ide_coordination,
     local_deterministic_tools,
@@ -147,6 +148,64 @@ def _is_complex_cli_task(task_text: str, domain: str, *, critique: bool = False)
     return bool(critique and len(task_text or "") >= 180)
 
 
+def _bounded_project_dependency_context(project_dir: Path, task_text: str, *, max_chars: int = 1800) -> str:
+    """Summarize relevant non-test target modules in `project_dir` via context_engine (strictly bounded)."""
+    root = Path(project_dir).resolve()
+    if not root.is_dir():
+        return ""
+    try:
+        graph = context_engine.build_code_graph(root, max_files=60)
+    except Exception:
+        return ""
+    files = graph.get("files") or {}
+    if not files:
+        return ""
+    low_task = (task_text or "").lower()
+    candidates: list[tuple[int, str]] = []
+    for rel in sorted(files):
+        rel_norm = str(rel).replace("\\", "/")
+        if rel_norm.startswith("tests/") or Path(rel_norm).name.startswith("test_"):
+            continue
+        p = root / rel_norm
+        if not p.is_file() or p.name == "__init__.py":
+            continue
+        stem = p.stem.lower()
+        mod_dotted = rel_norm[:-3].replace("/", ".").lower() if rel_norm.endswith(".py") else rel_norm.lower()
+        score = 0
+        if mod_dotted in low_task or rel_norm.lower() in low_task:
+            score += 4
+        elif stem in low_task:
+            score += 3
+        elif rel_norm.startswith("app/"):
+            score += 1
+        candidates.append((score, rel_norm))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    parts: list[str] = ["Target project module source(s) (read carefully before testing/verifying):"]
+    used = len(parts[0])
+    for _score, rel_norm in candidates[:3]:
+        p = root / rel_norm
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        block = f"### {rel_norm}\n```python\n{text}\n```"
+        if used + len(block) + 2 > max_chars:
+            rem = max_chars - used - len(f"### {rel_norm}\n```python\n\n```") - 20
+            if rem > 120:
+                block = f"### {rel_norm}\n```python\n{text[:rem].rstrip()}\n```"
+            else:
+                break
+        parts.append(block)
+        used += len(block) + 2
+        if used >= max_chars:
+            break
+    return "\n\n".join(parts) if len(parts) > 1 else ""
+
+
 def build_agent_request(
     *,
     task_text: str,
@@ -192,7 +251,10 @@ def build_agent_request(
         constraints=constraints,
         task_mode=task_mode,
     )
-    proj_note = f"\nTarget project workspace: {project_dir}" if project_dir else ""
+    proj_note = ""
+    if project_dir is not None:
+        dep_ctx = _bounded_project_dependency_context(Path(project_dir), task_text)
+        proj_note = f"\nTarget project workspace: {project_dir}" + (f"\n\n{dep_ctx}" if dep_ctx else "")
     user_prompt = f"{task_text}{proj_note}\n\n{ctx['context_text']}"
     return {
         "agent_name": agent_name,
@@ -647,11 +709,12 @@ def run_reviewed_task(
         '{"approved": bool, "issues": [str], "required_fixes": [str], "reusable_lesson": str}'
     )
     critic_exclude = (producer_catalog_id,) if producer_catalog_id else (producer_model,)
+    critic_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
     critic_model, critic_route = provider_router.resolve_local_model_for_role(
         eff_critic_role,
         kind="review",
         exclude=critic_exclude,
-        fallback_model=LOCAL_MODEL,
+        fallback_model=critic_fb,
     )
     critic_provider = ollama_native.OllamaNativeProvider(
         model=critic_model,

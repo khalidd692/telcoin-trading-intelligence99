@@ -204,6 +204,14 @@ def diagnose_error_pattern(exact_error: str, previous_code: str = "") -> str:
         hints.append(
             "Check optional prefixes carefully (e.g. `'v?X.Y.Z'` means leading `'v'` is OPTIONAL, not mandatory)."
         )
+    if "nan" in low or "isfinite" in low or "accepted_invalid" in low:
+        hints.append(
+            "Numeric bounds MUST check `if isinstance(x, bool): raise TypeError`, `if not isinstance(x, (int, float)): raise TypeError`, `val = float(x)`, and `if not math.isfinite(val): raise ValueError` (rejecting NaN/Inf)."
+        )
+    if "raised_valid:" in low:
+        hints.append(
+            "A valid out-of-range input raised an exception instead of clamping/accepting cleanly as specified (check clamping vs raising rules)."
+        )
     return " ".join(hints[:2])[:320]
 
 

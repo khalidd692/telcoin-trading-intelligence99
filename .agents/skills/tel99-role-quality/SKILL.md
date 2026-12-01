@@ -37,3 +37,4 @@ def check_syntax_valid(code_str):
 - Toujours vérifier `if isinstance(x, bool):` AVANT `isinstance(x, (int, float))` et AVANT toute comparaison `== 0` ou `<= 0`.
 - Toujours encoder les `str` en `bytes` (`s.encode('utf-8')`) avant `hmac.new(...)` ou `hashlib.*`.
 - Respecter les préfixes optionnels (`v?X.Y.Z`) et initialiser toute variable locale avant les branches `if/else`.
+- Pour les tests `unittest` de fonctions utilisant `pathlib.Path` (`is_file()`, `.open()`), créer de vrais fichiers temporaires avec `tempfile.TemporaryDirectory()` plutôt que mocker `builtins.open`/`Path.resolve` ; importer explicitement chaque module stdlib utilisé (`os`, `tempfile`, `pathlib`, `csv`, `json`) et aligner `assertRaisesRegex` sur les messages réellement levés par le module testé.

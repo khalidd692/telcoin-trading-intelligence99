@@ -1636,11 +1636,12 @@ def _call_model(
     measured_quality: dict | None = None,
 ) -> tuple[str, str, str, int, dict]:
     """Invoke local Ollama (CAS-leased, concurrence=1, role-routed) or optional free Groq mentor ($0.00)."""
+    eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
     fallback_local, _ = provider_router.resolve_local_model_for_role(
         role,
         exclude=exclude_models,
         measured_quality=measured_quality,
-        fallback_model=LOCAL_MODEL,
+        fallback_model=eff_fb,
     )
     policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential, allow_cloud=hybrid, prompt_text=f"{system}\n{prompt}"
@@ -2472,8 +2473,9 @@ def run_autonomous_project(
 
                 t0 = time.monotonic()
                 is_infra_err = False
+                eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
                 planned_local_mdl, _ = provider_router.resolve_local_model_for_role(
-                    role, exclude=tuple(excluded_models), fallback_model=LOCAL_MODEL
+                    role, exclude=tuple(excluded_models), fallback_model=eff_fb
                 )
                 baseline_before_attempt = last_code
                 try:
