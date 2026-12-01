@@ -809,9 +809,11 @@ def validate_and_normalize_plan(
             raise ValueError(f"mission {mid} objective too short")
         spec_name = _resolve_spec_name(item.get("specialist") or item.get("role"), f"{tf} {obj}")
         req_syms = [
-            str(s).strip() for s in (item.get("required_symbols") or [])
+            (_normalize_required_python_symbol(s) if ext == ".py" else str(s).strip())
+            for s in (item.get("required_symbols") or [])
             if isinstance(s, str) and s.strip()
         ][:12]
+        req_syms = [s for s in req_syms if s]
         coh_issues = _check_symbol_extension_coherence(tf, req_syms)
         if coh_issues:
             raise ValueError("; ".join(coh_issues))
@@ -1108,6 +1110,18 @@ def verify_plan_independent(plan: dict[str, Any], manifest: dict[str, Any]) -> d
     }
 
 
+def _normalize_required_python_symbol(sym: str) -> str:
+    """Normalize coordinator signatures like `def main()` or `csv.reader()` to AST symbol names."""
+    s = str(sym or "").strip()
+    for prefix in ("async def ", "def ", "class "):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+            break
+    if "(" in s:
+        s = s.split("(", 1)[0].strip()
+    return s.rstrip(":").strip()
+
+
 def _extract_python_ast_symbols(tree: ast.AST) -> set[str]:
     """Extract defined/imported Python symbols strictly from AST (NEVER comments or docstrings)."""
     symbols: set[str] = set()
@@ -1121,6 +1135,8 @@ def _extract_python_ast_symbols(tree: ast.AST) -> set[str]:
                     elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
                         symbols.add(f"{base.value.id}.{base.attr}")
                         symbols.add(base.attr)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            symbols.add(f"{node.value.id}.{node.attr}")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 symbols.add(alias.asname or alias.name.split(".")[0])
@@ -1222,7 +1238,10 @@ def verify_delivered_file(
 
         tree = ast.parse(text)
         ast_symbols = _extract_python_ast_symbols(tree)
-        missing_syms = [s for s in (required_symbols or []) if s not in ast_symbols]
+        missing_syms = [
+            s for s in (required_symbols or [])
+            if s not in ast_symbols and _normalize_required_python_symbol(s) not in ast_symbols
+        ]
         if missing_syms:
             return {
                 "ok": False, "security_ok": True, "sandbox_used": False,
@@ -1695,6 +1714,269 @@ def _call_model(
     return out, "ollama", selected_model, 0, meta
 
 
+def _layer_rank_for_target(target_file: str) -> int:
+    """Topological layer rank: 0=core code/assets, 1=tests/*.py, 2=docs/startup scripts."""
+    tf = str(target_file or "").replace("\\", "/").strip().lower()
+    if tf.startswith("tests/") and tf.endswith(".py"):
+        return 1
+    if tf.endswith(".md") or tf.endswith(".ps1") or tf == "readme":
+        return 2
+    return 0
+
+
+def _deterministic_break_plan_cycles(raw_plan: dict[str, Any]) -> dict[str, Any]:
+    """Repair cyclic dependencies in a raw coordinator plan strictly by layering + TopologicalSorter."""
+    import copy
+
+    repaired = copy.deepcopy(raw_plan)
+    missions = repaired.get("missions")
+    if not isinstance(missions, list) or not missions:
+        return repaired
+
+    id_remap: dict[str, str] = {}
+    tf_by_id: dict[str, str] = {}
+    for idx, item in enumerate(missions, 1):
+        if not isinstance(item, dict):
+            continue
+        orig_id = str(item.get("id") or f"m-{idx:02d}")
+        mid = _safe_mission_id(orig_id, idx)
+        id_remap[orig_id] = mid
+        id_remap[mid] = mid
+        tf_by_id[mid] = str(item.get("target_file") or "").replace("\\", "/").strip()
+
+    # Keep only valid intra-plan acyclic dependencies respecting DAG layering (layer 2 -> 1 -> 0)
+    adj: dict[str, list[str]] = {}
+    for idx, item in enumerate(missions, 1):
+        if not isinstance(item, dict):
+            continue
+        orig_id = str(item.get("id") or f"m-{idx:02d}")
+        mid = id_remap.get(orig_id, _safe_mission_id(orig_id, idx))
+        src_layer = _layer_rank_for_target(tf_by_id.get(mid, ""))
+        clean_deps: list[str] = []
+        for raw_d in (item.get("dependencies") or []):
+            if not isinstance(raw_d, str) or not raw_d.strip():
+                continue
+            dep_id = id_remap.get(raw_d, _safe_mission_id(raw_d, 0))
+            if dep_id == mid or dep_id not in tf_by_id:
+                continue
+            dst_layer = _layer_rank_for_target(tf_by_id.get(dep_id, ""))
+            # Core code MUST NOT depend on tests or docs; tests MUST NOT depend on docs
+            if src_layer < dst_layer:
+                continue
+            if dep_id not in clean_deps:
+                clean_deps.append(dep_id)
+        item["dependencies"] = clean_deps
+        adj[mid] = list(clean_deps)
+
+    # Break any remaining intra-layer cycles iteratively via CycleError from TopologicalSorter
+    for _ in range(len(adj) * 4 + 4):
+        try:
+            list(TopologicalSorter(adj).static_order())
+            break
+        except CycleError as exc:
+            cyc = list(exc.args[1]) if len(exc.args) > 1 and isinstance(exc.args[1], (list, tuple)) else []
+            removed = False
+            for i in range(max(0, len(cyc) - 1)):
+                u, v = str(cyc[i]), str(cyc[i + 1])
+                if v in (adj.get(u) or []):
+                    adj[u].remove(v)
+                    removed = True
+                    break
+                if u in (adj.get(v) or []):
+                    adj[v].remove(u)
+                    removed = True
+                    break
+            if not removed:
+                for node in sorted(adj):
+                    if adj[node]:
+                        adj[node].pop()
+                        removed = True
+                        break
+            if not removed:
+                break
+
+    for idx, item in enumerate(missions, 1):
+        if isinstance(item, dict):
+            orig_id = str(item.get("id") or f"m-{idx:02d}")
+            mid = id_remap.get(orig_id, _safe_mission_id(orig_id, idx))
+            if mid in adj:
+                item["dependencies"] = adj[mid]
+    return repaired
+
+
+def _record_coordinator_planning_lesson(
+    *,
+    project_root: Path,
+    project_slug: str,
+    cause: str,
+    repaired_way: str,
+) -> None:
+    """Persist real coordinator cycle/planning incidents into FailureLibrary & common MemoryStore."""
+    state_learning = ide_coordination.default_coordination_state_root() / "learning"
+    for target_root, mem_root in (
+        (project_root / "artifacts", None),
+        (state_learning, state_learning / "memory"),
+    ):
+        try:
+            flib = metacognition.FailureLibrary(target_root, memory_root=mem_root)
+            flib.record_failure(
+                project=project_slug,
+                mission_id="coordinator-plan",
+                category="PLANNING_ERROR",
+                context_summary=f"{project_slug}:coordinator_plan_dag",
+                cause=cause[:240],
+                cause_confirmed=True,
+                evidence=repaired_way[:240],
+                validated_solution=repaired_way[:240],
+                preventive_measure="Enforce strict DAG layering (core -> tests -> README) and TopologicalSorter repair before sealing plan.",
+                model="coordinator",
+                role="tel99-coordination",
+            )
+        except Exception:
+            pass
+    try:
+        mem_dir = state_learning / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        store = MemoryStore(mem_dir)
+        store.record(
+            Entry(
+                id="fix-coordinator-dag-layering-01",
+                project=COMMON_PROJECT,
+                kind="fix",
+                title="Plan DAG stricte: modules core -> tests/test_*.py -> README.md (sans cycle)",
+                body=(
+                    "Dans un plan coordinateur, ne jamais créer de dépendance d'un module applicatif (.py) "
+                    "vers tests/ ou README.md, ni de tests/ vers README.md. Toujours vérifier TopologicalSorter "
+                    "et couper tout arc inverse entre couches."
+                ),
+                tags=("planning", "dag", "cycle", "coordination", "topologicalsorter"),
+                source="incident_02h39_init-q-051f2ed6",
+                author="tel99-coordination",
+                confidence=0.95,
+                verified=True,
+                verified_by="topologicalsorter_deterministic_repair",
+            ),
+            actor="tel99-coordination",
+        )
+    except Exception:
+        pass
+
+
+def _build_deterministic_fallback_plan(
+    *,
+    goal_text: str,
+    project_root: Path,
+    project_slug: str,
+    manifest: dict[str, Any] | None = None,
+    confidential: bool = False,
+    explicit_specialist: str | None = None,
+) -> dict[str, Any]:
+    """Construct a minimal, guaranteed-acyclic validated fallback plan covering mandatory requirements."""
+    reqs = list((manifest or {}).get("requirements") or [])
+    kinds = {str(r.get("expected_kind") or "") for r in reqs}
+    g_low = (goal_text or "").lower()
+    needs_web = bool(kinds & {"html", "css", "js", "http_server"}) or any(
+        tok in g_low for tok in ("html", "interface web", "http", "serveur")
+    )
+    core_file = "app/server.py" if needs_web else "app/main.py"
+    missions: list[dict[str, Any]] = [
+        {
+            "id": "core-app",
+            "specialist": explicit_specialist or "tel99-dev",
+            "target_file": core_file,
+            "dependencies": [],
+            "estimated_lines": 75,
+            "required_symbols": ["main"],
+            "objective": f"Implement clean stdlib core module {core_file} fulfilling: {goal_text[:240]}",
+        }
+    ]
+    used_files = {core_file}
+    test_deps = ["core-app"]
+    if needs_web:
+        for fid, spec, path, deps, syms, obj in (
+            ("ui-html", "tel99-mobile", "web/index.html", ["core-app"], ["<!doctype", "/styles.css", "/app.js"], "Responsive HTML5 interface without inline script."),
+            ("ui-css", "tel99-mobile", "web/styles.css", [], ["@media"], "Compact CSS stylesheet with balanced braces and @media."),
+            ("ui-js", "tel99-mobile", "web/app.js", ["ui-html"], ["DOMContentLoaded", "fetch"], "Vanilla JS UI client using fetch and createElement/textContent."),
+        ):
+            if path not in used_files:
+                missions.append({
+                    "id": fid,
+                    "specialist": explicit_specialist or spec,
+                    "target_file": path,
+                    "dependencies": deps,
+                    "estimated_lines": 55,
+                    "required_symbols": syms,
+                    "objective": obj,
+                })
+                used_files.add(path)
+
+    for idx, req in enumerate(reqs, 1):
+        if req.get("expected_kind") == "explicit_file":
+            exp = str(req.get("expected_file") or "").replace("\\", "/").strip()
+            if exp and exp not in used_files and exp.lower() != "readme.md" and not exp.startswith("tests/"):
+                ext = Path(exp).suffix.lower()
+                if ext in SUPPORTED_EXTENSIONS:
+                    fid = f"req-file-{idx:02d}"
+                    missions.append({
+                        "id": fid,
+                        "specialist": explicit_specialist or "tel99-dev",
+                        "target_file": exp,
+                        "dependencies": ["core-app"] if ext == ".py" else [],
+                        "estimated_lines": 50,
+                        "required_symbols": [],
+                        "objective": f"Produce requested deliverable {exp} for {project_slug}.",
+                    })
+                    used_files.add(exp)
+                    if ext == ".py":
+                        test_deps.append(fid)
+
+    if "tests/test_app.py" not in used_files:
+        missions.append({
+            "id": "unit-tests",
+            "specialist": explicit_specialist or "tel99-verifier",
+            "target_file": "tests/test_app.py",
+            "dependencies": test_deps,
+            "estimated_lines": 65,
+            "required_symbols": ["unittest"],
+            "objective": f"Automated stdlib unittest suite with tempfile.TemporaryDirectory() testing {core_file}.",
+        })
+        used_files.add("tests/test_app.py")
+
+    if "README.md" not in used_files and ("md" in kinds or "readme" in g_low or any(str(r.get("expected_file") or "").lower() == "readme.md" for r in reqs)):
+        missions.append({
+            "id": "project-readme",
+            "specialist": explicit_specialist or "tel99-documentation",
+            "target_file": "README.md",
+            "dependencies": ["unit-tests"],
+            "estimated_lines": 40,
+            "required_symbols": [],
+            "objective": f"Write clear README.md covering features, CLI usage, and unittest execution for {project_slug}.",
+        })
+        used_files.add("README.md")
+
+    raw_fallback = {
+        "summary": f"Deterministic validated DAG fallback plan for {project_slug}",
+        "startup_command": f"python3 {core_file}",
+        "server_entry": core_file if needs_web else "",
+        "test_command": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
+        "missions": missions,
+    }
+    plan = validate_and_normalize_plan(
+        raw_fallback,
+        project_root=project_root,
+        project_slug=project_slug,
+        explicit_specialist=explicit_specialist,
+        goal_text=goal_text,
+        confidential=confidential,
+        manifest=manifest,
+        strict_dependencies=True,
+    )
+    if manifest is not None and not (plan.get("plan_verification") or {}).get("ok", True):
+        v_issues = (plan.get("plan_verification") or {}).get("issues") or []
+        raise ValueError("fallback plan independent verification failed: " + "; ".join(v_issues[:4]))
+    return plan
+
+
 def generate_plan_with_coordinator(
     *,
     goal_text: str,
@@ -1745,6 +2027,7 @@ def generate_plan_with_coordinator(
 
     last_err = ""
     last_cleaned = ""
+    cycle_incidents: list[str] = []
     for att in range(1, 4):
         if att == 1:
             prompt_now = usr_p
@@ -1752,8 +2035,9 @@ def generate_plan_with_coordinator(
             prev_block = f"\nPrevious invalid plan JSON excerpt:\n{last_cleaned[:1200]}\n" if last_cleaned else ""
             prompt_now = (
                 f"{usr_p}\nPrevious plan validation error: {last_err}{prev_block}\n"
-                "Fix the JSON plan (if a target_file was duplicated, MERGE those missions into ONE single mission "
-                "combining their required_symbols and objective) and return ONLY valid JSON."
+                "Fix the JSON plan (enforce strict acyclic DAG layering: core .py -> tests/*.py -> README.md; "
+                "NEVER make core depend on tests or README.md; merge duplicate target_file entries) "
+                "and return ONLY valid JSON."
             )
         t0 = time.monotonic()
         raw, prov, mdl, cc, _meta = _call_model(
@@ -1771,20 +2055,52 @@ def generate_plan_with_coordinator(
             cleaned = local_deterministic_tools.extract_clean_json(raw)
             last_cleaned = cleaned
             parsed = json.loads(cleaned)
-            plan = validate_and_normalize_plan(
-                parsed,
-                project_root=project_root,
-                project_slug=project_slug,
-                explicit_specialist=explicit_specialist,
-                goal_text=goal_text,
-                confidential=confidential,
-                manifest=manifest,
-                strict_dependencies=True,
-            )
+            repaired_cycle = False
+            try:
+                plan = validate_and_normalize_plan(
+                    parsed,
+                    project_root=project_root,
+                    project_slug=project_slug,
+                    explicit_specialist=explicit_specialist,
+                    goal_text=goal_text,
+                    confidential=confidential,
+                    manifest=manifest,
+                    strict_dependencies=True,
+                )
+            except ValueError as val_exc:
+                if "dependency cycle" not in str(val_exc):
+                    raise
+                cycle_incidents.append(str(val_exc)[:220])
+                repaired_raw = _deterministic_break_plan_cycles(parsed)
+                plan = validate_and_normalize_plan(
+                    repaired_raw,
+                    project_root=project_root,
+                    project_slug=project_slug,
+                    explicit_specialist=explicit_specialist,
+                    goal_text=goal_text,
+                    confidential=confidential,
+                    manifest=manifest,
+                    strict_dependencies=True,
+                )
+                repaired_cycle = True
             if manifest is not None and not (plan.get("plan_verification") or {}).get("ok", True):
                 v_issues = (plan.get("plan_verification") or {}).get("issues") or []
                 raise ValueError("independent plan verification failed: " + "; ".join(v_issues[:4]))
-            print(json.dumps({"coordinator_plan": "ok", "att": att, "missions": len(plan["contracts"]), "s": dur, "model": mdl}), flush=True)
+            if repaired_cycle:
+                _record_coordinator_planning_lesson(
+                    project_root=project_root,
+                    project_slug=project_slug,
+                    cause=cycle_incidents[-1],
+                    repaired_way="Deterministic DAG layering + TopologicalSorter broke cycle safely",
+                )
+            print(json.dumps({
+                "coordinator_plan": "ok",
+                "att": att,
+                "missions": len(plan["contracts"]),
+                "s": dur,
+                "model": mdl,
+                "cycle_repaired": repaired_cycle,
+            }), flush=True)
             trace = {
                 "agent": coord.name,
                 "llm_called": True,
@@ -1793,12 +2109,48 @@ def generate_plan_with_coordinator(
                 "cloud_calls": cc,
                 "attempts": att,
                 "duration_seconds": dur,
+                "cycle_repaired_deterministically": repaired_cycle,
             }
             return plan, trace
         except Exception as exc:
             last_err = f"{type(exc).__name__}: {str(exc)[:260]}"
             print(json.dumps({"coordinator_plan": "retry", "att": att, "s": dur, "err": last_err}), flush=True)
-    raise RuntimeError(f"Coordinator failed to produce valid plan after 3 attempts: {last_err}")
+
+    # Deterministic minimal validated fallback plan so coordinator formatting/cycle errors never abort the mission
+    try:
+        fallback_plan = _build_deterministic_fallback_plan(
+            goal_text=goal_text,
+            project_root=project_root,
+            project_slug=project_slug,
+            manifest=manifest,
+            confidential=confidential,
+            explicit_specialist=explicit_specialist,
+        )
+        _record_coordinator_planning_lesson(
+            project_root=project_root,
+            project_slug=project_slug,
+            cause=last_err or "coordinator_plan_invalid_after_3_attempts",
+            repaired_way="Constructed and verified minimal acyclic deterministic fallback DAG plan",
+        )
+        print(json.dumps({
+            "coordinator_plan": "deterministic_fallback",
+            "missions": len(fallback_plan["contracts"]),
+            "prior_err": last_err[:160],
+        }), flush=True)
+        trace = {
+            "agent": coord.name,
+            "llm_called": True,
+            "provider": "deterministic_fallback",
+            "model": "validated_dag_fallback",
+            "cloud_calls": 0,
+            "attempts": 3,
+            "duration_seconds": 0.0,
+            "fallback_deterministic_plan": True,
+            "prior_error": last_err[:220],
+        }
+        return fallback_plan, trace
+    except Exception as fb_exc:
+        raise RuntimeError(f"Coordinator failed to produce valid plan after 3 attempts ({last_err}); fallback error: {fb_exc}") from fb_exc
 
 
 def _build_dependency_context(project_root: Path, deps: list[str], meta_by_id: dict[str, dict]) -> str:

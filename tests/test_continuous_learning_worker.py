@@ -339,6 +339,93 @@ class TestContinuousLearningAndProactiveG8(unittest.TestCase):
                 else:
                     os.environ["TEL99_NO_DESKTOP_NOTIFY"] = old_env
 
+    def test_project_exception_isolates_mission_and_continues_to_next_mission_and_stops_on_critical(self) -> None:
+        import json, os
+        from unittest.mock import patch
+        from scripts.agents.automation import autonomous_project_runner as runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = os.environ.get("TEL99_NO_DESKTOP_NOTIFY")
+            os.environ["TEL99_NO_DESKTOP_NOTIFY"] = "1"
+            try:
+                worker = ContinuousLearningWorker(tmp, min_free_ram_mib=2500)
+                st = worker.load_state()
+                st["g6_chain_proven"] = True
+                st["transfer_verified"] = True
+                worker.save_state(st)
+
+                bad = worker.enqueue_mission("Outil CSV défaillant test", domain="project_build")["item"]
+                good = worker.enqueue_mission("Outil JSON comparateur test", domain="project_build")["item"]
+
+                def _stub_project(*, goal_text, project_dir, **_kwargs):
+                    if "défaillant" in goal_text or bad["id"] in str(project_dir):
+                        raise RuntimeError("Coordinator failed to produce valid plan after 3 attempts: dependency cycle")
+                    return {
+                        "ok": True,
+                        "status": "ACCEPTED",
+                        "missions_accepted": 3,
+                        "missions_total": 3,
+                        "deliverables": [{"file": "app/main.py"}],
+                    }
+
+                with patch.object(runner, "run_autonomous_project", side_effect=_stub_project):
+                    s1 = worker.run_autonomous_session(
+                        authorized_snapshot={"projects": [], "enable_open_curiosity": False},
+                        max_minutes=5,
+                        max_initiatives=2,
+                        trigger="resilience_test",
+                        model_call=None,
+                        probe_engines=False,
+                        build_queued_projects=True,
+                    )
+                self.assertTrue(s1["ok"], s1)
+                q1 = {it["id"]: it for it in worker.load_mission_queue()["items"]}
+                # Failing project #1 was isolated (BLOCKED cycles=1), while project #2 continued and succeeded (DONE)
+                self.assertEqual(q1[bad["id"]]["status"], "BLOCKED")
+                self.assertEqual(q1[bad["id"]]["repair_cycles"], 1)
+                self.assertEqual(q1[good["id"]]["status"], "DONE")
+                self.assertTrue((Path(tmp) / "learning" / "failure_library.json").is_file())
+
+                # Second failure on same mission marks BLOCKED_SKIPPED cleanly so queue is never blocked forever
+                with patch.object(runner, "run_autonomous_project", side_effect=_stub_project):
+                    s2 = worker.run_autonomous_session(
+                        authorized_snapshot={"projects": [], "enable_open_curiosity": False},
+                        max_minutes=5,
+                        max_initiatives=2,
+                        trigger="resilience_test_2",
+                        model_call=None,
+                        probe_engines=False,
+                        build_queued_projects=True,
+                    )
+                self.assertTrue(s2["ok"], s2)
+                q2 = {it["id"]: it for it in worker.load_mission_queue()["items"]}
+                self.assertEqual(q2[bad["id"]]["status"], "BLOCKED_SKIPPED")
+                self.assertEqual(q2[bad["id"]]["repair_cycles"], 2)
+
+                # Critical security violation MUST still halt the session immediately
+                worker.enqueue_mission("Outil sécurité critique test", domain="project_build")
+
+                def _stub_critical(**_kwargs):
+                    raise RuntimeError("security violation: prompt_injection detected")
+
+                with patch.object(runner, "run_autonomous_project", side_effect=_stub_critical):
+                    s_crit = worker.run_autonomous_session(
+                        authorized_snapshot={"projects": [], "enable_open_curiosity": False},
+                        max_minutes=5,
+                        max_initiatives=3,
+                        trigger="critical_stop_test",
+                        model_call=None,
+                        probe_engines=False,
+                        build_queued_projects=True,
+                    )
+                self.assertFalse(s_crit["ok"])
+                self.assertEqual(s_crit["stop_reason"], "critical_stop:RuntimeError")
+            finally:
+                if old_env is None:
+                    os.environ.pop("TEL99_NO_DESKTOP_NOTIFY", None)
+                else:
+                    os.environ["TEL99_NO_DESKTOP_NOTIFY"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

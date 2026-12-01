@@ -174,6 +174,90 @@ class AutonomousProjectRunnerTests(unittest.TestCase):
             self.assertFalse(v["ok"])
             self.assertIn("unittest failed", v["error"])
 
+    def test_reproduces_and_repairs_coordinator_readme_core_tests_cycle_and_fallback(self):
+        from graphlib import TopologicalSorter
+        from unittest.mock import patch
+
+        cyclic_raw = {
+            "summary": "CSV analyzer",
+            "startup_command": "python3 app/csv_analyzer.py",
+            "server_entry": "",
+            "test_command": "python3 -m unittest discover -s tests",
+            "missions": [
+                {
+                    "id": "REQ-CORE",
+                    "specialist": "tel99-dev",
+                    "target_file": "app/csv_analyzer.py",
+                    "dependencies": ["REQ-DOC-README"],
+                    "required_symbols": ["analyze_csv"],
+                    "objective": "Implement CSV anomaly analyzer core module.",
+                },
+                {
+                    "id": "REQ-TESTS",
+                    "specialist": "tel99-verifier",
+                    "target_file": "tests/test_csv_analyzer.py",
+                    "dependencies": ["REQ-CORE"],
+                    "required_symbols": ["unittest"],
+                    "objective": "Write unit tests for app/csv_analyzer.py.",
+                },
+                {
+                    "id": "REQ-DOC-README",
+                    "specialist": "tel99-documentation",
+                    "target_file": "README.md",
+                    "dependencies": ["REQ-TESTS"],
+                    "required_symbols": [],
+                    "objective": "Write README documentation.",
+                },
+            ],
+        }
+        goal = "Développer analyseur CSV stdlib avec tests/test_*.py et README.md"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = runner.build_requirements_manifest(goal, project_slug="init-q-051f2ed6")
+            # 1. Exact reproduction: raw validate_and_normalize_plan raises dependency cycle
+            with self.assertRaisesRegex(ValueError, "dependency cycle"):
+                runner.validate_and_normalize_plan(
+                    cyclic_raw, project_root=root, project_slug="init-q-051f2ed6",
+                    goal_text=goal, manifest=manifest, strict_dependencies=True,
+                )
+
+            # 2. Coordinator with cyclic LLM output repairs deterministically into valid acyclic DAG
+            with patch.object(
+                runner, "_call_model",
+                return_value=(json.dumps(cyclic_raw), "ollama", "fake-model", 0, {}),
+            ):
+                repaired_plan, trace = runner.generate_plan_with_coordinator(
+                    goal_text=goal, project_root=root, project_slug="init-q-051f2ed6", manifest=manifest,
+                )
+            self.assertTrue(trace.get("cycle_repaired_deterministically"))
+            graph = {m["id"]: m["dependencies"] for m in repaired_plan["contracts"]}
+            order = list(TopologicalSorter(graph).static_order())
+            self.assertLess(order.index("REQ-CORE"), order.index("REQ-TESTS"))
+            self.assertLess(order.index("REQ-TESTS"), order.index("REQ-DOC-README"))
+
+            # 3. Coordinator emitting invalid JSON 3x falls back cleanly to minimal validated DAG
+            with patch.object(
+                runner, "_call_model",
+                return_value=("NOT VALID JSON", "ollama", "fake-model", 0, {}),
+            ):
+                fb_plan, fb_trace = runner.generate_plan_with_coordinator(
+                    goal_text=goal, project_root=root, project_slug="init-q-051f2ed6", manifest=manifest,
+                )
+            self.assertTrue(fb_trace.get("fallback_deterministic_plan"))
+            self.assertTrue(fb_plan["plan_verification"]["ok"])
+            fb_graph = {m["id"]: m["dependencies"] for m in fb_plan["contracts"]}
+            self.assertTrue(list(TopologicalSorter(fb_graph).static_order()))
+
+            # 4. Verify signature-normalized required_symbols (e.g. `def main()`, `csv.reader`) check strictly via AST
+            (root / "main.py").write_text(
+                "import csv\n# def ghost_in_comment(): pass\ndef main():\n    return list(csv.reader([]))\n",
+                encoding="utf-8",
+            )
+            v_ok = runner.verify_delivered_file(root, "main.py", required_symbols=["def main()", "csv.reader"], require_sandbox=False)
+            self.assertTrue(v_ok["ok"], v_ok)
+            v_comment = runner.verify_delivered_file(root, "main.py", required_symbols=["ghost_in_comment"], require_sandbox=False)
+            self.assertFalse(v_comment["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

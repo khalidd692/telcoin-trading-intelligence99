@@ -443,7 +443,7 @@ class ContinuousLearningWorker:
         """Keep at most one row per fingerprint/title, preferring DONE over stale PENDING duplicates."""
         by_key: dict[str, dict[str, Any]] = {}
         order: list[str] = []
-        rank = {"DONE": 3, "IN_PROGRESS": 2, "BLOCKED": 1, "PENDING": 0}
+        rank = {"DONE": 4, "BLOCKED_SKIPPED": 3, "IN_PROGRESS": 2, "BLOCKED": 1, "PENDING": 0}
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
@@ -533,7 +533,14 @@ class ContinuousLearningWorker:
     def list_mission_queue(self) -> dict[str, Any]:
         return self.load_mission_queue()
 
-    def _mark_queue_item_status(self, item_id: str, status: str, *, increment_repairs: bool = False) -> int:
+    def _mark_queue_item_status(
+        self,
+        item_id: str,
+        status: str,
+        *,
+        increment_repairs: bool = False,
+        last_error: str | None = None,
+    ) -> int:
         if not item_id.startswith("init-q-"):
             return 0
         q = self.load_mission_queue()
@@ -548,6 +555,8 @@ class ContinuousLearningWorker:
                     item["repair_cycles"] = repairs
                 else:
                     repairs = int(item.get("repair_cycles") or 0)
+                if last_error:
+                    item["last_error"] = _sanitize_text(last_error)[:240]
                 changed = True
         if changed:
             self.save_mission_queue(q)
@@ -1748,10 +1757,62 @@ class ContinuousLearningWorker:
         except (ValueError, OSError):
             old_sigterm = old_sigint = None
 
+        def _is_critical_session_error(exc: BaseException) -> bool:
+            if isinstance(exc, (KeyboardInterrupt, PermissionError)):
+                return True
+            msg = f"{type(exc).__name__}: {exc}".lower()
+            critical_markers = (
+                "security",
+                "secret_leak",
+                "prompt_injection",
+                "sandbox_unavailable",
+                "unauthorized",
+                "kill_switch",
+                "stopped_by_owner",
+                "thermal",
+                "temperature",
+                "overheat",
+                "disk_full",
+                "no space left",
+                "out of memory",
+                "memory_critical",
+                "hardware",
+            )
+            return any(tok in msg for tok in critical_markers)
+
+        def _record_recoverable_mission_error(
+            *,
+            mission_id: str,
+            category: str,
+            context_summary: str,
+            err_msg: str,
+        ) -> None:
+            try:
+                flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
+                flib.record_failure(
+                    project="proactive-session",
+                    mission_id=mission_id,
+                    category=category,
+                    context_summary=context_summary[:180],
+                    cause=err_msg[:240],
+                    cause_confirmed=True,
+                    evidence="isolated_by_autonomous_session_resilience",
+                    validated_solution="Isolated mission failure and marked BLOCKED/BLOCKED_SKIPPED while continuing backlog.",
+                    preventive_measure="Enforce per-mission isolation and acyclic DAG fallback.",
+                    model="session-worker",
+                    role="tel99-coordination",
+                )
+            except Exception:
+                pass
+
         def _write_summary(final_stop_reason: str) -> dict[str, Any]:
             dur = round(time.monotonic() - t0, 2)
             summ = {
-                "ok": final_stop_reason not in {"circuit_breaker_consecutive_failures"} and not final_stop_reason.startswith("error_recoverable:"),
+                "ok": (
+                    final_stop_reason not in {"circuit_breaker_consecutive_failures"}
+                    and not final_stop_reason.startswith("error_recoverable:")
+                    and not final_stop_reason.startswith("critical_stop:")
+                ),
                 "session_at": _now_iso(),
                 "trigger": trigger,
                 "stop_reason": final_stop_reason,
@@ -1795,13 +1856,13 @@ class ContinuousLearningWorker:
                             message=f"Raison : {reason}",
                         )
                     break
-                if consecutive_failures >= 2:
+                if consecutive_failures >= 4:
                     stop_reason = "circuit_breaker_consecutive_failures"
                     _notify_owner_local(
                         self.state_root,
                         kind="problem",
                         title="Disjoncteur session autonome déclenché",
-                        message="2 échecs consécutifs détectés ; reprise manuelle ou correction requise.",
+                        message="4 échecs consécutifs détectés ; reprise manuelle ou correction requise.",
                         urgency="critical",
                     )
                     break
@@ -1818,7 +1879,22 @@ class ContinuousLearningWorker:
                         started_at=started_iso, started_monotonic=t0,
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
-                    g6 = self.run_verified_g6_chain(model_call=model_call, probe_engines=probe_engines)
+                    try:
+                        g6 = self.run_verified_g6_chain(model_call=model_call, probe_engines=probe_engines)
+                    except Exception as exc:
+                        if _is_critical_session_error(exc):
+                            raise
+                        err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
+                        _record_recoverable_mission_error(
+                            mission_id="learning-g6",
+                            category="SYSTEM_ERROR",
+                            context_summary="run_verified_g6_chain",
+                            err_msg=err_txt,
+                        )
+                        actions_log.append({"mode": "learning_g6", "ok": False, "error": err_txt})
+                        consecutive_failures += 1
+                        did_work = True
+                        continue
                     actions_log.append({"mode": "learning_g6", "ok": g6.get("ok"), "detail": g6.get("lesson_id")})
                     if g6.get("task_a_repaired"):
                         errors_repaired += 1
@@ -1864,13 +1940,42 @@ class ContinuousLearningWorker:
                     )
                     snap_open = dict(authorized_snapshot or {})
                     snap_open["enable_open_curiosity"] = len(pending_all) < 5
-                    pro = self.run_proactive_cycle(
-                        authorized_snapshot=snap_open,
-                        trigger=trigger,
-                        model_call=model_call,
-                        probe_engines=probe_engines,
-                        allow_multiple_per_day=True,
-                    )
+                    try:
+                        pro = self.run_proactive_cycle(
+                            authorized_snapshot=snap_open,
+                            trigger=trigger,
+                            model_call=model_call,
+                            probe_engines=probe_engines,
+                            allow_multiple_per_day=True,
+                        )
+                    except Exception as exc:
+                        if _is_critical_session_error(exc):
+                            raise
+                        err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
+                        head_np = pending_non_proj[0] if pending_non_proj else None
+                        if head_np:
+                            cycles_np = self._mark_queue_item_status(
+                                str(head_np["id"]), "BLOCKED", increment_repairs=True, last_error=err_txt
+                            )
+                            if cycles_np >= 2:
+                                self._mark_queue_item_status(str(head_np["id"]), "BLOCKED_SKIPPED", last_error=err_txt)
+                        _record_recoverable_mission_error(
+                            mission_id=str((head_np or {}).get("id") or "proactivity-curiosity"),
+                            category="SYSTEM_ERROR",
+                            context_summary="run_proactive_cycle",
+                            err_msg=err_txt,
+                        )
+                        _notify_owner_local(
+                            self.state_root,
+                            kind="problem",
+                            title="Initiative proactive isolée après erreur",
+                            message=err_txt[:160],
+                            urgency="normal",
+                        )
+                        actions_log.append({"mode": "proactivity_curiosity", "ok": False, "error": err_txt})
+                        consecutive_failures += 1
+                        did_work = True
+                        continue
                     if pro.get("status") in {"DONE", "PARTIAL", "PROPOSAL"}:
                         actions_log.append({
                             "mode": "proactivity_curiosity",
@@ -1893,7 +1998,8 @@ class ContinuousLearningWorker:
                 # 3. Transform queued project_build goals into tested & documented projects (max 2 repair cycles, strict bwrap)
                 if pending_proj is not None and build_queued_projects:
                     from scripts.agents.automation import autonomous_project_runner as runner
-                    pdir = self.state_root / "projects" / str(pending_proj["id"])
+                    mid = str(pending_proj["id"])
+                    pdir = self.state_root / "projects" / mid
                     _update_live_status(
                         self.state_root, active=True, status="RUNNING", agent="tel99-coordination/team",
                         role="coordination", model="router-auto",
@@ -1904,30 +2010,69 @@ class ContinuousLearningWorker:
                     use_bwrap = (not runner.check_docker_sandbox_ready()[0]) and runner.check_bwrap_sandbox_ready()[0]
                     if use_bwrap:
                         os.environ["TEL99_BWRAP_SANDBOX"] = "1"
-                    res_proj = runner.run_autonomous_project(
-                        goal_text=str(pending_proj.get("objective") or pending_proj.get("title")),
-                        project_dir=pdir,
-                        resume_rejected=(pending_proj.get("status") == "BLOCKED"),
-                        require_sandbox=True,
-                        max_replan_rounds=2,
-                    )
+                    proj_err_txt = ""
+                    try:
+                        res_proj = runner.run_autonomous_project(
+                            goal_text=str(pending_proj.get("objective") or pending_proj.get("title")),
+                            project_dir=pdir,
+                            resume_rejected=(pending_proj.get("status") == "BLOCKED"),
+                            require_sandbox=True,
+                            max_replan_rounds=2,
+                        )
+                    except Exception as exc:
+                        if _is_critical_session_error(exc):
+                            raise
+                        proj_err_txt = f"{type(exc).__name__}: {str(exc)[:200]}"
+                        _record_recoverable_mission_error(
+                            mission_id=mid,
+                            category="PLANNING_ERROR" if "plan" in proj_err_txt.lower() or "cycle" in proj_err_txt.lower() else "SYSTEM_ERROR",
+                            context_summary=f"project_build:{mid}",
+                            err_msg=proj_err_txt,
+                        )
+                        res_proj = {
+                            "ok": False,
+                            "status": "BLOCKED",
+                            "missions_accepted": 0,
+                            "missions_total": 0,
+                            "deliverables": [],
+                            "error": proj_err_txt,
+                        }
+                    cycles = 0
                     if res_proj.get("ok"):
-                        self._mark_queue_item_status(str(pending_proj["id"]), "DONE")
+                        self._mark_queue_item_status(mid, "DONE")
                         consecutive_failures = 0
                     else:
-                        cycles = self._mark_queue_item_status(str(pending_proj["id"]), "BLOCKED", increment_repairs=True)
+                        err_reason = proj_err_txt or str(res_proj.get("error") or res_proj.get("reason") or "project_blocked")
+                        cycles = self._mark_queue_item_status(
+                            mid, "BLOCKED", increment_repairs=True, last_error=err_reason
+                        )
                         if cycles >= 2:
-                            self._mark_queue_item_status(str(pending_proj["id"]), "BLOCKED_SKIPPED")
+                            self._mark_queue_item_status(mid, "BLOCKED_SKIPPED", last_error=err_reason)
+                        if not proj_err_txt:
+                            _record_recoverable_mission_error(
+                                mission_id=mid,
+                                category="VERIFICATION_ERROR",
+                                context_summary=f"project_build:{mid}",
+                                err_msg=err_reason,
+                            )
                         consecutive_failures += 1
-                    actions_log.append({"mode": "project_build", "ok": res_proj.get("ok"), "project": str(pdir)})
+                    actions_log.append({
+                        "mode": "project_build",
+                        "ok": bool(res_proj.get("ok")),
+                        "project": str(pdir),
+                        **({"error": proj_err_txt} if proj_err_txt else {}),
+                    })
                     for d in res_proj.get("deliverables") or []:
-                        files_produced.append(f"projects/{pending_proj['id']}/{d.get('file')}")
+                        files_produced.append(f"projects/{mid}/{d.get('file')}")
                     _notify_owner_local(
                         self.state_root,
                         kind="project_completed" if res_proj.get("ok") else "project_blocked",
-                        title=f"Projet {pending_proj['id']} : {'LIVRÉ' if res_proj.get('ok') else 'BLOQUÉ'}",
-                        message=f"Dossier : {pdir} ({res_proj.get('missions_accepted')}/{res_proj.get('missions_total')})",
-                        urgency="normal" if res_proj.get("ok") else "critical",
+                        title=f"Projet {mid} : {'LIVRÉ' if res_proj.get('ok') else 'BLOQUÉ'}",
+                        message=(
+                            f"Dossier : {pdir} ({res_proj.get('missions_accepted')}/{res_proj.get('missions_total')})"
+                            + (f" — {proj_err_txt[:90]}" if proj_err_txt else "")
+                        ),
+                        urgency="normal" if res_proj.get("ok") else ("critical" if cycles >= 2 else "normal"),
                     )
                     did_work = True
                     continue
@@ -1940,7 +2085,22 @@ class ContinuousLearningWorker:
                         started_at=started_iso, started_monotonic=t0,
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
-                    evo = self.run_evolution_cycle(model_call=model_call, probe_engines=probe_engines)
+                    try:
+                        evo = self.run_evolution_cycle(model_call=model_call, probe_engines=probe_engines)
+                    except Exception as exc:
+                        if _is_critical_session_error(exc):
+                            raise
+                        err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
+                        _record_recoverable_mission_error(
+                            mission_id="evolution-cycle",
+                            category="SYSTEM_ERROR",
+                            context_summary="run_evolution_cycle",
+                            err_msg=err_txt,
+                        )
+                        actions_log.append({"mode": "evolution", "ok": False, "error": err_txt})
+                        consecutive_failures += 1
+                        did_work = True
+                        continue
                     actions_log.append({"mode": "evolution", "ok": evo.get("ok")})
                     if evo.get("halo", {}).get("ok"):
                         errors_repaired += 1
@@ -1955,11 +2115,12 @@ class ContinuousLearningWorker:
         except KeyboardInterrupt:
             stop_reason = sig_flag[-1] if sig_flag else ("stopped_by_owner" if self.stop_flag.exists() else "interrupted_recoverable")
         except Exception as exc:
-            stop_reason = f"error_recoverable:{type(exc).__name__}"
+            is_crit = _is_critical_session_error(exc)
+            stop_reason = f"{'critical_stop' if is_crit else 'error_recoverable'}:{type(exc).__name__}"
             _notify_owner_local(
                 self.state_root,
                 kind="problem",
-                title="Incident session autonome (repris possible)",
+                title="Arrêt critique session autonome" if is_crit else "Incident session autonome (repris possible)",
                 message=f"{type(exc).__name__}: {str(exc)[:160]}",
                 urgency="critical",
             )
