@@ -1712,6 +1712,12 @@ def _call_model(
         return out, prov, mdl, (1 if prov == "groq" else 0), meta
 
     selected_model = fallback_local
+    if (
+        selected_model == "nemotron-3.5-bolt:e4b"
+        and "ministral-3:8b" not in exclude_models
+        and provider_router.has_linux_local_models()
+    ):
+        selected_model = "ministral-3:8b"
     eng = ide_coordination.probe_local_engines()
     resident = selected_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
     req_profile = "large_module" if ("14b" in selected_model.lower() or "12b" in selected_model.lower()) else "module"
