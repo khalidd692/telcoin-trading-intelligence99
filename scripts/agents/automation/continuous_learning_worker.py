@@ -2517,7 +2517,13 @@ def _ollama_model_call(
     explicit = bool(chosen_model and chosen_model != "auto")
     low_p = prompt.lower()
     is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
-    is_code = (not is_json_discovery) and mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p
+    explicit_code_req = any(
+        tok in low_p
+        for tok in ("return only complete python code", "return only a complete python", "code python exécutable")
+    )
+    is_code = (not is_json_discovery) and (
+        explicit_code_req or (mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p)
+    )
     is_concise_council = (not is_json_discovery) and any(tag in low_p for tag in ("max 160 mots", "max 180 mots", "max 220 mots"))
     needs_deep_r1 = (
         (not is_json_discovery)
@@ -2604,6 +2610,8 @@ def _ollama_model_call(
                 out = body.rstrip()
             return _OllamaReply(out, cand)
         except Exception as exc:
+            if "thermal_headroom_unconfirmed" in str(exc) or "thermal_sensor_unavailable" in str(exc):
+                raise
             last_exc = exc
             continue
     if last_exc is not None:

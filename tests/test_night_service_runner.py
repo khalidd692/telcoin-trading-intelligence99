@@ -84,6 +84,56 @@ class NightServiceRunnerTests(unittest.TestCase):
             self.assertIn("THERMAL_COOLDOWN_DONE", log_txt)
             self.assertEqual(len(marker.read_text().splitlines()), 2)
 
+    def test_fail_closed_on_sensor_error_and_profile_lock_and_thermal_headroom(self):
+        import fcntl
+        from scripts.agents.automation import ollama_native
+        from scripts.agents.native.provider import ProviderError
+
+        # 1. _wait_for_thermal_headroom fails closed on sensor error and on unconfirmed hot timeout
+        with self.assertRaises(ProviderError):
+            ollama_native._wait_for_thermal_headroom(max_wait_s=0.1, temp_fn=lambda: (_ for _ in ()).throw(OSError("no sensor")))
+        with self.assertRaises(ProviderError):
+            ollama_native._wait_for_thermal_headroom(max_wait_s=0.1, temp_fn=lambda: (82.0, 75.0))
+
+        # 2. Watchdog fails closed on 3 consecutive sensor errors and calls unload_fn
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            unloaded = []
+            calls = iter([(55.0, 50.0)])
+
+            def flaky_temp():
+                try:
+                    return next(calls)
+                except StopIteration:
+                    raise RuntimeError("hwmon read failed")
+
+            rc = nsr.run_guarded_worker(
+                worker_cmd=[sys.executable, "-c", "import time; time.sleep(5)"],
+                temp_fn=flaky_temp,
+                ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock",
+                log_path=td_p / "router.log",
+                poll_interval_s=0.05,
+                unload_fn=lambda: unloaded.append(True),
+            )
+            self.assertEqual(rc, 3)
+            self.assertTrue(unloaded)
+            self.assertIn("THERMAL_SENSOR_ABORT", (td_p / "router.log").read_text(encoding="utf-8"))
+
+            # 3. Profile lock timeout returns 4 instead of blocking forever
+            lock_p = td_p / "busy.lock"
+            with lock_p.open("a", encoding="utf-8") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                rc_lock = nsr.run_guarded_worker(
+                    worker_cmd=[sys.executable, "-c", "print('never')"],
+                    temp_fn=lambda: (55.0, 50.0),
+                    ac_fn=lambda: True,
+                    lock_path=lock_p,
+                    log_path=td_p / "router.log",
+                    lock_wait_s=0.15,
+                )
+            self.assertEqual(rc_lock, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

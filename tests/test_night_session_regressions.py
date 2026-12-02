@@ -211,3 +211,47 @@ class OwnerLearningDispatchTests(unittest.TestCase):
         self.assertEqual(worker._recall_verified_methods("Define normalize_sample_rate(config)"), "")
         hint = worker._recall_verified_methods("Planifie ce DAG réel. DAG et prérequis : {}")
         self.assertIsInstance(hint, str)
+
+    def test_explicit_code_prompt_not_overridden_by_business_word_and_thermal_error_not_swallowed(self):
+        from scripts.agents.automation import provider_router as pr
+        from scripts.agents.native.provider import ProviderError
+
+        captured = {}
+
+        class FakeProvider:
+            last_metadata = {"done_reason": "stop"}
+
+            def __init__(self, **kwargs):
+                captured["model"] = kwargs["model"]
+
+            def complete(self, *, system, prompt, response_format=None):
+                captured["system"] = system
+                return "def f(x):\n    return float(x)\n"
+
+        with patch.object(worker.ollama_native, "OllamaNativeProvider", FakeProvider), \
+             patch.object(pr, "resolve_local_model_for_role", return_value=("nemotron-3.5-bolt:e4b", {})):
+            out = worker._ollama_model_call(
+                "tel99-dev",
+                "Return ONLY complete Python code. Reject overflow before applying business bounds.",
+                model="auto",
+            )
+        self.assertEqual(captured["model"], "ministral-3:8b")
+        self.assertIn("Return only clean", captured["system"])
+        self.assertEqual(getattr(out, "model", None), "ministral-3:8b")
+
+        calls = []
+
+        class ThermalFailProvider:
+            last_metadata = {}
+
+            def __init__(self, **kwargs):
+                calls.append(kwargs["model"])
+
+            def complete(self, *, system, prompt, response_format=None):
+                raise ProviderError("thermal_headroom_unconfirmed: CPU=86 GPU=79")
+
+        with patch.object(worker.ollama_native, "OllamaNativeProvider", ThermalFailProvider), \
+             patch.object(pr, "resolve_local_model_for_role", side_effect=[("nemotron-3.5-bolt:e4b", {}), ("mimo-v2.6:9b-q4_K_M", {})]):
+            with self.assertRaises(ProviderError):
+                worker._ollama_model_call("tel99-dev", "Return ONLY complete Python code.", model="auto")
+        self.assertEqual(len(calls), 1)

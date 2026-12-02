@@ -151,15 +151,19 @@ def compute_adaptive_budget(
     }
 
 
-def _wait_for_thermal_headroom(*, max_wait_s: float = 90.0) -> None:
-    """Pause cleanly before Ollama inference if host CPU/GPU sensors are hot (preserves 85C/80C guard)."""
+def _wait_for_thermal_headroom(*, max_wait_s: float = 90.0, temp_fn=None) -> None:
+    """Pause cleanly before Ollama inference if host CPU/GPU sensors are hot; fail closed if unconfirmed."""
     if os.environ.get("TEL99_DISABLE_THERMAL_PACING") == "1":
         return
-    try:
+    if temp_fn is None:
+        if not Path("/sys/class/hwmon").is_dir():
+            return
         from scripts.agents.automation import night_service_runner as nsr
-        cpu, gpu = nsr.read_temps()
-    except Exception:
-        return
+        temp_fn = nsr.read_temps
+    try:
+        cpu, gpu = temp_fn()
+    except Exception as exc:
+        raise ProviderError(f"thermal_sensor_unavailable: {type(exc).__name__}") from exc
     if cpu < 74.0 and gpu < 68.0:
         return
     limit = float(local_deterministic_tools.bounded_timeout(max_wait_s))
@@ -167,11 +171,12 @@ def _wait_for_thermal_headroom(*, max_wait_s: float = 90.0) -> None:
     while time.monotonic() < deadline:
         time.sleep(min(4.0, max(0.2, deadline - time.monotonic())))
         try:
-            cpu, gpu = nsr.read_temps()
-        except Exception:
-            return
+            cpu, gpu = temp_fn()
+        except Exception as exc:
+            raise ProviderError(f"thermal_sensor_unavailable: {type(exc).__name__}") from exc
         if cpu < 70.0 and gpu < 64.0:
             return
+    raise ProviderError(f"thermal_headroom_unconfirmed: CPU={cpu} GPU={gpu}")
 
 
 class OllamaNativeProvider:
@@ -228,7 +233,7 @@ class OllamaNativeProvider:
 
         self.last_metadata = {}
         if self.priority == "background":
-            _wait_for_thermal_headroom(max_wait_s=90.0)
+            _wait_for_thermal_headroom(max_wait_s=120.0)
         payload = {
             "model": self.model,
             "system": system,

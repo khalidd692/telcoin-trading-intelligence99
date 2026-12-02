@@ -68,6 +68,29 @@ def _log_line(message: str, log_path: Path = DEFAULT_LOG_PATH) -> None:
         fh.write(line + "\n")
 
 
+def _acquire_profile_lock_bounded(lock_fh, *, timeout_s: float = 60.0) -> bool:
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    while True:
+        try:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
+
+
+def _confirm_ollama_unloaded() -> None:
+    try:
+        from scripts.agents.automation import ide_coordination
+        eng = ide_coordination.probe_local_engines()
+        loaded = [m.get("name") for m in (eng.get("ollama") or {}).get("loaded_models") or [] if m.get("name")]
+        if loaded:
+            ide_coordination.unload_ollama_models(loaded)
+    except Exception:
+        pass
+
+
 def run_guarded_worker(
     *,
     worker_cmd: list[str],
@@ -79,16 +102,25 @@ def run_guarded_worker(
     max_thermal_resumes: int = 0,
     cooldown_wait_s: float = 180.0,
     session_budget_s: float | None = None,
+    lock_wait_s: float = 60.0,
+    unload_fn: Callable[[], None] = _confirm_ollama_unloaded,
 ) -> int:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    t_start = time.monotonic()
     with lock_path.open("a", encoding="utf-8") as lock_fh:
-        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        eff_lock_wait = min(lock_wait_s, session_budget_s / 4.0) if session_budget_s is not None else lock_wait_s
+        if not _acquire_profile_lock_bounded(lock_fh, timeout_s=eff_lock_wait):
+            _log_line("ABORT_PROFILE_LOCK_TIMEOUT", log_path)
+            return 4
 
-        t_start = time.monotonic()
         resumes_done = 0
 
         while True:
-            cpu, gpu = temp_fn()
+            try:
+                cpu, gpu = temp_fn()
+            except Exception as exc:
+                _log_line(f"ABORT_SENSOR_PRECHECK error={type(exc).__name__}", log_path)
+                return 3
             sector = ac_fn()
             if cpu >= CPU_MAX_C or gpu >= GPU_MAX_C:
                 _log_line(f"ABORT_THERMAL_PRECHECK CPU={cpu} GPU={gpu}", log_path)
@@ -112,17 +144,26 @@ def run_guarded_worker(
             proc = subprocess.Popen(cmd, env=env)
             stop_event = threading.Event()
             thermal_tripped = False
+            sensor_failed = False
 
             def _watchdog() -> None:
-                nonlocal thermal_tripped
+                nonlocal thermal_tripped, sensor_failed
                 warned = False
                 hot_streak = 0
+                err_streak = 0
                 while not stop_event.wait(poll_interval_s):
                     if proc.poll() is not None:
                         break
                     try:
                         c_cur, g_cur = temp_fn()
-                    except Exception:
+                        err_streak = 0
+                    except Exception as exc:
+                        err_streak += 1
+                        if err_streak >= 3:
+                            sensor_failed = True
+                            _log_line(f"THERMAL_SENSOR_ABORT error={type(exc).__name__} streak={err_streak} sending SIGTERM", log_path)
+                            proc.send_signal(signal.SIGTERM)
+                            break
                         continue
                     if c_cur >= CPU_MAX_C or g_cur >= GPU_MAX_C:
                         hot_streak += 1
@@ -145,25 +186,35 @@ def run_guarded_worker(
                 stop_event.set()
                 wd.join(timeout=2.0)
 
+            if sensor_failed:
+                unload_fn()
+                return 3
             if not thermal_tripped:
                 return int(rc)
 
+            # Ensure Ollama model is unloaded before cooling down / resuming
+            unload_fn()
+
             if resumes_done >= max_thermal_resumes:
                 return 3
-            if session_budget_s is not None and (time.monotonic() - t_start) >= session_budget_s - 90.0:
+            global_deadline = (t_start + session_budget_s - 60.0) if session_budget_s is not None else None
+            if global_deadline is not None and time.monotonic() >= global_deadline:
                 return 3
 
-            # Bounded cooldown pause until safe temperature before resuming from checkpoint
+            # Bounded cooldown pause strictly clamped by global session deadline
             resumes_done += 1
             _log_line(f"THERMAL_COOLDOWN_PAUSE resume={resumes_done}/{max_thermal_resumes}", log_path)
             cool_deadline = time.monotonic() + max(5.0, float(cooldown_wait_s))
+            if global_deadline is not None:
+                cool_deadline = min(cool_deadline, global_deadline)
             cooled = False
             while time.monotonic() < cool_deadline:
                 time.sleep(min(5.0, max(0.2, cool_deadline - time.monotonic())))
                 try:
                     c_cool, g_cool = temp_fn()
-                except Exception:
-                    break
+                except Exception as exc:
+                    _log_line(f"THERMAL_COOLDOWN_SENSOR_ERROR {type(exc).__name__}", log_path)
+                    return 3
                 if c_cool < 65.0 and g_cool < 60.0:
                     _log_line(f"THERMAL_COOLDOWN_DONE CPU={c_cool} GPU={g_cool} resuming", log_path)
                     cooled = True
