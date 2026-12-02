@@ -1,0 +1,156 @@
+import json
+import tempfile
+import time
+import signal
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.agents.automation import autonomous_project_runner as runner
+from scripts.agents.automation import continuous_learning_worker as worker
+from scripts.agents.automation import local_deterministic_tools as tools
+
+
+class NightSessionRegressions(unittest.TestCase):
+    def test_existing_plan_rejects_impossible_python_symbols(self):
+        plan = {"contracts": [{"id": "REQ-CORE", "target_file": "main.py"}],
+                "mission_meta": {"REQ-CORE": {"required_symbols": ["def", "hashlib.sha256"]}}}
+        result = runner.verify_plan_independent(plan, {})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("'def'" in issue for issue in result["issues"]))
+        self.assertEqual(runner._check_symbol_extension_coherence(
+            "main.py", ["def main()", "hashlib.sha256", "async def scan()"]), [])
+
+    def test_rejected_test_does_not_invalidate_accepted_server(self):
+        plan = {"server_entry": "main.py", "contracts": [
+            {"id": "SRV", "target_file": "main.py"},
+            {"id": "TEST", "target_file": "tests/test_core.py"},
+        ]}
+        implicated = runner._identify_implicated_missions(
+            plan, {"tests_ok": False, "server_e2e_ok": False, "server_probe": None},
+            statuses={"SRV": "ACCEPTED", "TEST": "REJECTED"},
+        )
+        self.assertEqual(implicated, ["TEST"])
+
+    def test_expired_budget_preserves_inflight_without_charging_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            item = w.enqueue_mission("Détecteur de doublons", domain="project_build")["item"]
+
+            def stop_project(**kwargs):
+                raise tools.SessionDeadlineReached()
+
+            with (patch.object(w, "can_run_background", return_value=(True, "ready")),
+                  patch.object(runner, "check_docker_sandbox_ready", return_value=(True, "")),
+                  patch.object(runner, "run_autonomous_project", side_effect=stop_project),
+                  patch.object(worker, "_notify_owner_local")):
+                report = w.run_autonomous_session(authorized_snapshot={}, max_initiatives=1)
+            self.assertEqual(report["stop_reason"], "time_budget_exhausted")
+            self.assertEqual(report["in_flight"]["id"], item["id"])
+            self.assertIsNone(report["productive_seconds"])
+            self.assertGreaterEqual(report["elapsed_seconds"], 0)
+            self.assertEqual(w.load_mission_queue()["items"][0]["status"], "PENDING")
+
+    def test_bounded_timeout_uses_remaining_budget(self):
+        with tools.session_deadline(time.monotonic() + 5):
+            self.assertEqual(tools.bounded_timeout(1), 1)
+            self.assertLessEqual(tools.bounded_timeout(120), 5)
+        with tools.session_deadline(time.monotonic() - 1):
+            with self.assertRaises(tools.SessionDeadlineReached):
+                tools.bounded_timeout(120)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer")
+    def test_deadline_unwinds_a_blocking_call_and_restores_alarm(self):
+        previous = signal.getsignal(signal.SIGALRM)
+        with self.assertRaises(tools.SessionDeadlineReached):
+            with tools.session_deadline(time.monotonic() + 0.05, enforce_wall_clock=True):
+                time.sleep(2)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+
+    def test_oldest_domain_is_selected_across_one_action_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            for name in ("research_business", "project_build", "learning_evolution"):
+                w.enqueue_mission(f"Mission contrôlée {name}", domain=name)
+
+            def brief(**kwargs):
+                item_id = kwargs["authorized_snapshot"]["scheduled_queue_id"]
+                w._mark_queue_item_status(item_id, "DONE")
+                return {"ok": True, "status": "DONE", "brief_id": item_id}
+
+            with (patch.object(w, "can_run_background", return_value=(True, "ready")),
+                  patch.object(w, "run_proactive_cycle", side_effect=brief) as briefs,
+                  patch.object(worker, "_notify_owner_local"),
+                  patch.object(runner, "check_docker_sandbox_ready", return_value=(True, "")),
+                  patch.object(runner, "run_autonomous_project", return_value={"ok": True})):
+                for _ in range(3):
+                    w.run_autonomous_session(authorized_snapshot={}, max_initiatives=1)
+            self.assertEqual(briefs.call_count, 2)
+            self.assertEqual({row["status"] for row in w.load_mission_queue()["items"]}, {"DONE"})
+
+    def test_legacy_daily_keys_are_normalized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(Path(tmp))
+            w.proactive_state_path.write_text('{"daily_executed_keys":["2026-12-01","2026-12-01"]}')
+            self.assertEqual(w.load_proactive_state()["daily_executed_keys"], ["2026-12-01"])
+
+    def test_owner_work_precedes_g6_and_interrupted_work_keeps_its_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            project = w.enqueue_mission("Détecteur local en lecture seule", domain="project_build", priority=1)["item"]
+            w.enqueue_mission("Audit précis des briefs", domain="research_business")
+            with (patch.object(w, "can_run_background", return_value=(True, "ready")),
+                  patch.object(w, "run_verified_g6_chain") as g6,
+                  patch.object(worker, "_notify_owner_local"),
+                  patch.object(runner, "check_docker_sandbox_ready", return_value=(True, "")),
+                  patch.object(runner, "run_autonomous_project",
+                               side_effect=[tools.SessionDeadlineReached(), {"ok": True}]) as build):
+                for _ in range(2):
+                    w.run_autonomous_session(authorized_snapshot={}, max_initiatives=1, model_call=lambda *_: "")
+            g6.assert_not_called()
+            self.assertEqual(build.call_count, 2)
+            self.assertEqual(w.load_mission_queue()["items"][0]["id"], project["id"])
+            self.assertEqual(w.load_mission_queue()["items"][0]["status"], "DONE")
+
+    def test_controlled_deadline_returns_running_file_to_ack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "controlled-deadline"
+            plan = {"summary": "A core and independent test", "missions": [
+                {"id": "m-core", "target_file": "core.py", "specialist": "tel99-dev",
+                 "objective": "Implement a tiny deterministic function.", "required_symbols": ["compute"],
+                 "dependencies": []},
+                {"id": "m-test", "target_file": "tests/test_core.py", "specialist": "tel99-verifier",
+                 "objective": "Test the function with independent assertions.", "dependencies": ["m-core"]},
+            ]}
+
+            def suspend(_):
+                raise tools.SessionDeadlineReached()
+
+            for _ in range(2):
+                with self.assertRaises(tools.SessionDeadlineReached):
+                    runner.run_autonomous_project(
+                        goal_text="Build a minimal Python module with unittest.",
+                        project_dir=project, plan_override=plan, custom_executor=suspend,
+                    )
+                ledger = project / "state" / "campaign-controlled-deadline" / "ledger" / "kilo-local" / "m-core.json"
+                state = json.loads(ledger.read_text())
+                self.assertEqual(state["status"], "ACK")
+                self.assertFalse(state.get("auto_recovery_count", 0))
+
+            plan_path = project / "artifacts" / "project_plan.json"
+            legacy = json.loads(plan_path.read_text())
+            legacy["mission_meta"]["m-core"]["required_symbols"] = ["def"]
+            plan_path.write_text(json.dumps(legacy))
+            blocked = runner.run_autonomous_project(
+                goal_text="Build a minimal Python module with unittest.",
+                project_dir=project, custom_executor=suspend,
+            )
+            self.assertTrue(blocked["requires_plan_revision"])
+            with patch.object(runner, "generate_plan_with_coordinator",
+                              side_effect=tools.SessionDeadlineReached()) as revise:
+                with self.assertRaises(tools.SessionDeadlineReached):
+                    runner.run_autonomous_project(
+                        goal_text="Build a minimal Python module with unittest.",
+                        project_dir=project, allow_plan_revision=True, custom_executor=suspend,
+                    )
+                revise.assert_called_once()

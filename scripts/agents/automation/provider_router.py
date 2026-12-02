@@ -41,6 +41,26 @@ BILLING_FREE_GATEWAY = "FREE_GATEWAY"
 BILLING_UNVERIFIED = "BILLING_UNVERIFIED"
 BILLING_NOT_INSTALLED = "NOT_INSTALLED"
 
+
+def radar_benchmark_candidates(state_root: Path) -> list[dict]:
+    """Expose the daily evaluation shortlist without touching the active routing inventory."""
+    from scripts.agents.automation import technology_watch
+
+    candidates = []
+    seen = set()
+    for report in technology_watch.recent_reports(state_root / "learning"):
+        for item in report["discoveries"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            if item.get("candidate_for_benchmark") is True:
+                candidates.append({
+                    "id": item["id"], "revision": item.get("revision"), "kind": item.get("kind"),
+                    "sources": item.get("sources"), "hardware": item.get("hardware"),
+                    "status": "benchmark_and_approval_required",
+                })
+    return candidates
+
 PAID_ENV_PREFIXES = ("OPENAI_", "ANTHROPIC_", "GOOGLE_", "GEMINI_", "CODEX_", "AZURE_", "GH_", "GITHUB_", "GROQ_", "OPENROUTER_")
 PAID_ENV_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD")
 
