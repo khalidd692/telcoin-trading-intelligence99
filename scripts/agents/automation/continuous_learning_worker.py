@@ -1819,9 +1819,10 @@ class ContinuousLearningWorker:
                     raise
                 reserved_eval_summary = {"ok": False, "attempted": 0, "error": f"{type(exc).__name__}: {str(exc)[:140]}"}
 
-            # Keep legacy unseen callable probes when sufficient budget remains
+            # Keep legacy unseen callable probes ONLY when ample budget remains (>= 300s),
+            # never discarding already-completed reserved_eval outcomes on deadline.
             try:
-                can_run_probes = local_deterministic_tools.bounded_timeout(60.0) >= 60.0
+                can_run_probes = local_deterministic_tools.bounded_timeout(300.0) >= 300.0
             except local_deterministic_tools.SessionDeadlineReached:
                 can_run_probes = False
             if can_run_probes:
@@ -1847,10 +1848,13 @@ class ContinuousLearningWorker:
                     task_mode="code",
                 )
                 for tid, obj, checker in unseen_specs:
-                    raw_base = _extract_python_code(model_call("tel99-dev", f"Task: {obj}\nOutput ONLY Python code."))
-                    ok_b, err_b = checker(raw_base)
-                    raw_cand = _extract_python_code(model_call("tel99-dev", f"{obj}\n\n{mem_ctx['context_text']}\nOutput ONLY Python code."))
-                    ok_c, err_c = checker(raw_cand)
+                    try:
+                        raw_base = _extract_python_code(model_call("tel99-dev", f"Task: {obj}\nOutput ONLY Python code."))
+                        ok_b, err_b = checker(raw_base)
+                        raw_cand = _extract_python_code(model_call("tel99-dev", f"{obj}\n\n{mem_ctx['context_text']}\nOutput ONLY Python code."))
+                        ok_c, err_c = checker(raw_cand)
+                    except local_deterministic_tools.SessionDeadlineReached:
+                        break
                     unseen_results.append({"task_id": tid, "baseline_ok": ok_b, "challenger_ok": ok_c, "base_err": err_b, "cand_err": err_c})
                     paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=base_id, success=ok_b, evidence=err_b))
                     paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=cand_id, success=ok_c, evidence=err_c))
