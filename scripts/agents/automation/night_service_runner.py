@@ -22,6 +22,10 @@ import threading
 import time
 from typing import Callable
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 
 BASE_DIR = Path.home() / "TEL99-LINUX"
 DEFAULT_STATE_ROOT = BASE_DIR / "state"
@@ -80,26 +84,42 @@ def _acquire_profile_lock_bounded(lock_fh, *, timeout_s: float = 60.0) -> bool:
             time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
 
 
-def _confirm_ollama_unloaded() -> bool:
+def _confirm_ollama_unloaded(*, retries: int = 4, delay_s: float = 1.5) -> bool:
     """Unload resident Ollama models and verify fail-closed that no model or CAS lease remains active."""
     try:
         from scripts.agents.automation import ide_coordination
-        eng = ide_coordination.probe_local_engines()
-        ollama = eng.get("ollama") or {}
-        if not ollama.get("reachable"):
-            return False
-        loaded = [m.get("name") for m in ollama.get("loaded_models") or [] if isinstance(m, dict) and m.get("name")]
-        if loaded:
-            ide_coordination.unload_ollama_models(loaded)
-            eng = ide_coordination.probe_local_engines()
-            ollama = eng.get("ollama") or {}
-        if not ollama.get("reachable"):
-            return False
-        remaining = [m.get("name") for m in ollama.get("loaded_models") or [] if isinstance(m, dict) and m.get("name")]
-        leases = int(eng.get("active_inference_leases_count") or 0)
-        return (not remaining) and leases == 0
     except Exception:
         return False
+
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            eng = ide_coordination.probe_local_engines()
+            ollama = eng.get("ollama") or {}
+            if not ollama.get("reachable"):
+                return False
+            loaded = [
+                m.get("name") for m in ollama.get("loaded_models") or []
+                if isinstance(m, dict) and m.get("name")
+            ]
+            if loaded:
+                ide_coordination.unload_ollama_models(loaded)
+                eng = ide_coordination.probe_local_engines()
+                ollama = eng.get("ollama") or {}
+                if not ollama.get("reachable"):
+                    return False
+            remaining = [
+                m.get("name") for m in ollama.get("loaded_models") or []
+                if isinstance(m, dict) and m.get("name")
+            ]
+            leases = int(eng.get("active_inference_leases_count") or 0)
+            if (not remaining) and leases == 0:
+                return True
+        except Exception:
+            return False
+        if attempt + 1 < attempts:
+            time.sleep(max(0.05, float(delay_s)))
+    return False
 
 
 def run_guarded_worker(

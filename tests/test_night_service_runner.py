@@ -129,18 +129,33 @@ class NightServiceRunnerTests(unittest.TestCase):
             ide_coordination, "probe_local_engines",
             return_value={"ollama": {"reachable": True, "loaded_models": []}, "active_inference_leases_count": 1},
         ):
-            self.assertFalse(nsr._confirm_ollama_unloaded())
+            self.assertFalse(nsr._confirm_ollama_unloaded(retries=2, delay_s=0.05))
 
         # 3. Model still loaded after unload -> False
         with mock.patch.object(
             ide_coordination, "probe_local_engines",
             return_value={"ollama": {"reachable": True, "loaded_models": [{"name": "stuck:8b"}]}, "active_inference_leases_count": 0},
         ), mock.patch.object(ide_coordination, "unload_ollama_models", return_value=[]):
-            self.assertFalse(nsr._confirm_ollama_unloaded())
+            self.assertFalse(nsr._confirm_ollama_unloaded(retries=2, delay_s=0.05))
 
         # 4. Probe exception -> False
         with mock.patch.object(ide_coordination, "probe_local_engines", side_effect=OSError("down")):
-            self.assertFalse(nsr._confirm_ollama_unloaded())
+            self.assertFalse(nsr._confirm_ollama_unloaded(retries=1, delay_s=0.05))
+
+    def test_standalone_script_invocation_has_repo_root_on_sys_path(self):
+        import subprocess
+        script = Path(nsr.__file__).resolve()
+        res = subprocess.run(
+            [sys.executable, "-B", "-c",
+             f"import importlib.util, sys; "
+             f"spec=importlib.util.spec_from_file_location('nsr_sa', {str(script)!r}); "
+             f"mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+             f"from scripts.agents.automation import ide_coordination; print('OK')"],
+            cwd=str(script.parent),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("OK", res.stdout)
 
     def test_fail_closed_on_sensor_error_and_profile_lock_and_thermal_headroom(self):
         import fcntl
