@@ -11,8 +11,9 @@ without calling `sudo` or modifying adaptive energy profiles/sudoers. Preserves:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
+import json
 import os
 from pathlib import Path
 import signal
@@ -37,6 +38,12 @@ CPU_WARN_C = 78.0
 GPU_WARN_C = 73.0
 CPU_MAX_C = 85.0
 GPU_MAX_C = 80.0
+
+ADAPTIVE_READY_CPU_MAX_C = 74.0
+ADAPTIVE_READY_GPU_MAX_C = 70.0
+ADAPTIVE_MIN_FREE_RAM_MIB = 2800.0
+ADAPTIVE_NORMAL_COOLDOWN_S = 180
+ADAPTIVE_BACKOFF_SCHEDULE_S = (300, 600, 1200, 1800, 3600)
 
 
 def read_hwmon_temp(driver: str, label: str, *, hwmon_root: Path = Path("/sys/class/hwmon")) -> float:
@@ -122,6 +129,99 @@ def _confirm_ollama_unloaded(*, retries: int = 4, delay_s: float = 1.5) -> bool:
     return False
 
 
+def _load_adaptive_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_adaptive_state(path: Path, payload: dict) -> None:
+    try:
+        from scripts.agents.automation import local_deterministic_tools
+        local_deterministic_tools.write_json_atomic_locked(path, payload)
+    except Exception:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+def _backoff_delay_seconds(consecutive_blocks: int) -> int:
+    idx = min(max(1, int(consecutive_blocks)) - 1, len(ADAPTIVE_BACKOFF_SCHEDULE_S) - 1)
+    return int(ADAPTIVE_BACKOFF_SCHEDULE_S[idx])
+
+
+def check_adaptive_readiness(
+    *,
+    state_root: Path = DEFAULT_STATE_ROOT,
+    temp_fn: Callable[[], tuple[float, float]] = read_temps,
+    ac_fn: Callable[[], bool] = read_ac_online,
+    probe_fn: Callable[[], dict] | None = None,
+    unload_fn: Callable[[], bool] = _confirm_ollama_unloaded,
+    min_free_ram_mib: float = ADAPTIVE_MIN_FREE_RAM_MIB,
+) -> tuple[bool, str, dict]:
+    """Verify RAM, temperatures, AC power, Ollama lease, and owner availability before launching a session."""
+    learning_dir = state_root / "learning"
+    if (learning_dir / "STOP_AUTONOMY").exists():
+        return False, "stopped_by_owner", {}
+    if (learning_dir / "PAUSE_AUTONOMY").exists():
+        return False, "paused_by_owner", {}
+    try:
+        from scripts.agents.automation import ide_coordination
+        shared_root = ide_coordination.default_coordination_state_root()
+        if (
+            ide_coordination.owner_interactive_priority_active(state_root)
+            or (shared_root != state_root and ide_coordination.owner_interactive_priority_active(shared_root))
+        ):
+            return False, "yielded_to_owner_priority", {}
+    except Exception as exc:
+        return False, f"coordination_error:{type(exc).__name__}", {}
+
+    try:
+        if not ac_fn():
+            return False, "battery_power_deferred", {"ac": False}
+    except Exception as exc:
+        return False, f"ac_sensor_error:{type(exc).__name__}", {}
+
+    try:
+        cpu, gpu = temp_fn()
+    except Exception as exc:
+        return False, f"thermal_sensor_error:{type(exc).__name__}", {}
+    if cpu >= ADAPTIVE_READY_CPU_MAX_C or gpu >= ADAPTIVE_READY_GPU_MAX_C:
+        return False, f"thermal_not_cooled_cpu{cpu:.1f}_gpu{gpu:.1f}", {"cpu": cpu, "gpu": gpu}
+
+    try:
+        from scripts.agents.automation import ide_coordination
+        probe = probe_fn if probe_fn is not None else ide_coordination.probe_local_engines
+        eng = probe()
+    except Exception as exc:
+        return False, f"engine_probe_error:{type(exc).__name__}", {"cpu": cpu, "gpu": gpu}
+
+    leases = int(eng.get("active_inference_leases_count") or 0)
+    if leases > 0:
+        return False, f"ollama_lease_busy_{leases}", {"cpu": cpu, "gpu": gpu, "leases": leases}
+    ollama = eng.get("ollama") or {}
+    if not ollama.get("reachable"):
+        return False, "ollama_unreachable", {"cpu": cpu, "gpu": gpu}
+    loaded = [m.get("name") for m in ollama.get("loaded_models") or [] if isinstance(m, dict) and m.get("name")]
+    if loaded:
+        # No lease active: safely reclaim RAM from any leftover resident model, then re-probe
+        if unload_fn():
+            try:
+                eng = probe()
+            except Exception:
+                pass
+        else:
+            return False, "ollama_residual_model_unload_failed", {"cpu": cpu, "gpu": gpu, "loaded": loaded}
+
+    avail = eng.get("available_memory_mib")
+    if isinstance(avail, (int, float)) and avail < min_free_ram_mib:
+        return False, f"ram_low_{avail:.0f}mib_lt_{min_free_ram_mib:.0f}mib", {"cpu": cpu, "gpu": gpu, "ram_mib": avail}
+    return True, "ready", {"cpu": cpu, "gpu": gpu, "ram_mib": avail, "leases": 0}
+
+
 def run_guarded_worker(
     *,
     worker_cmd: list[str],
@@ -135,13 +235,57 @@ def run_guarded_worker(
     session_budget_s: float | None = None,
     lock_wait_s: float = 60.0,
     unload_fn: Callable[[], bool] = _confirm_ollama_unloaded,
+    adaptive_state_path: Path | None = None,
+    readiness_fn: Callable[[], tuple[bool, str, dict]] | None = None,
+    now_fn: Callable[[], float] = time.time,
+    summary_path: Path | None = None,
 ) -> int:
+    def _record_adaptive(blocks: int, delay_s: int, outcome: str, reason: str) -> None:
+        if adaptive_state_path is None:
+            return
+        now_ts = float(now_fn())
+        nxt = now_ts + max(0, int(delay_s))
+        _save_adaptive_state(adaptive_state_path, {
+            "consecutive_blocks": int(blocks),
+            "last_outcome": outcome,
+            "last_reason": reason,
+            "backoff_seconds": int(delay_s),
+            "updated_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+            "next_allowed_at": nxt,
+            "next_allowed_iso": datetime.fromtimestamp(nxt, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+        })
+
+    if adaptive_state_path is not None:
+        prev = _load_adaptive_state(adaptive_state_path)
+        prev_blocks = max(0, int(prev.get("consecutive_blocks") or 0))
+        next_allowed = float(prev.get("next_allowed_at") or 0.0)
+        now_ts = float(now_fn())
+        if next_allowed > now_ts:
+            rem = int(round(next_allowed - now_ts))
+            _log_line(
+                f"ADAPTIVE_BACKOFF_WAIT remaining={rem}s blocks={prev_blocks} reason={prev.get('last_reason') or 'backoff'}",
+                log_path,
+            )
+            return 0
+        if readiness_fn is not None:
+            ready, r_reason, _r_info = readiness_fn()
+            if not ready:
+                blocks = prev_blocks + 1
+                delay_s = _backoff_delay_seconds(blocks)
+                _record_adaptive(blocks, delay_s, "DEFERRED", r_reason)
+                _log_line(f"ADAPTIVE_DEFERRED reason={r_reason} blocks={blocks} backoff_s={delay_s}", log_path)
+                return 0
+
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     t_start = time.monotonic()
     with lock_path.open("a", encoding="utf-8") as lock_fh:
         eff_lock_wait = min(lock_wait_s, session_budget_s / 4.0) if session_budget_s is not None else lock_wait_s
         if not _acquire_profile_lock_bounded(lock_fh, timeout_s=eff_lock_wait):
             _log_line("ABORT_PROFILE_LOCK_TIMEOUT", log_path)
+            if adaptive_state_path is not None:
+                prev_blocks = max(0, int(_load_adaptive_state(adaptive_state_path).get("consecutive_blocks") or 0))
+                blocks = prev_blocks + 1
+                _record_adaptive(blocks, _backoff_delay_seconds(blocks), "BLOCKED", "profile_lock_busy")
             return 4
 
         resumes_done = 0
@@ -220,16 +364,71 @@ def run_guarded_worker(
 
             if sensor_failed:
                 unload_fn()
+                if adaptive_state_path is not None:
+                    prev_blocks = max(0, int(_load_adaptive_state(adaptive_state_path).get("consecutive_blocks") or 0))
+                    blocks = prev_blocks + 1
+                    _record_adaptive(blocks, _backoff_delay_seconds(blocks), "BLOCKED", "thermal_sensor_abort")
                 return 3
             if not thermal_tripped:
-                return int(rc)
+                rc_int = int(rc)
+                if adaptive_state_path is not None:
+                    # Reclaim RAM after session ends and decide normal short cooldown vs progressive backoff
+                    unload_fn()
+                    prev_blocks = max(0, int(_load_adaptive_state(adaptive_state_path).get("consecutive_blocks") or 0))
+                    stop_reason = ""
+                    initiatives = 0
+                    if summary_path is not None and summary_path.is_file():
+                        try:
+                            summ = json.loads(summary_path.read_text(encoding="utf-8"))
+                            stop_reason = str(summ.get("stop_reason") or "")
+                            initiatives = int(summ.get("initiatives_executed") or 0)
+                        except (OSError, ValueError, TypeError):
+                            pass
+                    blocked_stops = {
+                        "circuit_breaker_consecutive_failures",
+                        "yielded_to_owner_priority",
+                        "stopped_by_owner",
+                        "paused_by_owner",
+                        "yielded_to_active_inference_lease",
+                        "no_more_useful_tasks",
+                    }
+                    is_blocked = (
+                        rc_int != 0
+                        or stop_reason in blocked_stops
+                        or stop_reason.startswith("critical_stop:")
+                        or stop_reason.startswith("error_recoverable:")
+                        or (initiatives == 0 and stop_reason.startswith("ram_guard_"))
+                    )
+                    if is_blocked:
+                        blocks = prev_blocks + 1
+                        delay_s = _backoff_delay_seconds(blocks)
+                        _record_adaptive(blocks, delay_s, "BLOCKED", stop_reason or f"exit_{rc_int}")
+                        _log_line(
+                            f"ADAPTIVE_POST_BACKOFF rc={rc_int} stop_reason={stop_reason or 'none'} blocks={blocks} backoff_s={delay_s}",
+                            log_path,
+                        )
+                    else:
+                        _record_adaptive(0, ADAPTIVE_NORMAL_COOLDOWN_S, "READY", stop_reason or "session_completed")
+                        _log_line(
+                            f"ADAPTIVE_POST_READY rc={rc_int} initiatives={initiatives} stop_reason={stop_reason or 'ok'} cooldown_s={ADAPTIVE_NORMAL_COOLDOWN_S}",
+                            log_path,
+                        )
+                return rc_int
 
             # Ensure Ollama model is confirmed unloaded & no CAS lease active before cooling down / resuming
             if not bool(unload_fn()):
                 _log_line("THERMAL_UNLOAD_UNCONFIRMED stopping fail-closed", log_path)
+                if adaptive_state_path is not None:
+                    prev_blocks = max(0, int(_load_adaptive_state(adaptive_state_path).get("consecutive_blocks") or 0))
+                    blocks = prev_blocks + 1
+                    _record_adaptive(blocks, _backoff_delay_seconds(blocks), "BLOCKED", "thermal_unload_unconfirmed")
                 return 3
 
             if resumes_done >= max_thermal_resumes:
+                if adaptive_state_path is not None:
+                    prev_blocks = max(0, int(_load_adaptive_state(adaptive_state_path).get("consecutive_blocks") or 0))
+                    blocks = prev_blocks + 1
+                    _record_adaptive(blocks, _backoff_delay_seconds(blocks), "BLOCKED", "thermal_resumes_exhausted")
                 return 3
             global_deadline = (t_start + session_budget_s - 60.0) if session_budget_s is not None else None
             if global_deadline is not None and time.monotonic() >= global_deadline:
@@ -265,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-root", type=Path, default=DEFAULT_STATE_ROOT)
     ap.add_argument("--trigger", default="systemd_user_timer")
     ap.add_argument("--radar-input", type=Path, default=None)
+    ap.add_argument("--adaptive", action="store_true", help="Enable adaptive readiness check and progressive backoff.")
     args = ap.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[3]
@@ -279,11 +479,15 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.radar_input is not None:
         cmd.extend(["--radar-input", str(args.radar_input)])
+    adaptive_on = bool(args.adaptive or os.environ.get("TEL99_ADAPTIVE_CADENCE", "").strip() == "1")
     return run_guarded_worker(
         worker_cmd=cmd,
         max_thermal_resumes=3,
         cooldown_wait_s=180.0,
         session_budget_s=float(args.minutes) * 60.0,
+        adaptive_state_path=(args.state_root / "learning" / "adaptive_cadence_state.json") if adaptive_on else None,
+        readiness_fn=(lambda: check_adaptive_readiness(state_root=args.state_root)) if adaptive_on else None,
+        summary_path=(args.state_root / "learning" / "session_summary.json") if adaptive_on else None,
     )
 
 

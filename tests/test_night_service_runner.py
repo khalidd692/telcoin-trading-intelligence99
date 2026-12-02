@@ -161,6 +161,131 @@ class NightServiceRunnerTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("OK", res.stdout)
 
+    def test_adaptive_readiness_checks_ram_temps_lease_ac_and_owner_flags(self):
+        from unittest import mock
+        from scripts.agents.automation import ide_coordination
+
+        with tempfile.TemporaryDirectory() as td:
+            state_root = Path(td)
+            (state_root / "learning").mkdir(parents=True, exist_ok=True)
+            ok_probe = lambda: {
+                "available_memory_mib": 6000,
+                "active_inference_leases_count": 0,
+                "ollama": {"reachable": True, "loaded_models": []},
+            }
+            with mock.patch.object(ide_coordination, "owner_interactive_priority_active", return_value=False):
+                # Ready when all checks pass
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True, probe_fn=ok_probe,
+                )
+                self.assertTrue(ok)
+                self.assertEqual(reason, "ready")
+
+                # Deferred on low RAM
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                    probe_fn=lambda: {**ok_probe(), "available_memory_mib": 1900},
+                )
+                self.assertFalse(ok)
+                self.assertIn("ram_low", reason)
+
+                # Deferred on hot temperature
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (76.0, 60.0), ac_fn=lambda: True, probe_fn=ok_probe,
+                )
+                self.assertFalse(ok)
+                self.assertIn("thermal_not_cooled", reason)
+
+                # Deferred on active Ollama CAS lease
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                    probe_fn=lambda: {**ok_probe(), "active_inference_leases_count": 1},
+                )
+                self.assertFalse(ok)
+                self.assertIn("ollama_lease_busy", reason)
+
+                # Deferred on battery power
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: False, probe_fn=ok_probe,
+                )
+                self.assertFalse(ok)
+                self.assertEqual(reason, "battery_power_deferred")
+
+                # Owner STOP_AUTONOMY respected
+                (state_root / "learning" / "STOP_AUTONOMY").write_text("stop", encoding="utf-8")
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True, probe_fn=ok_probe,
+                )
+                self.assertFalse(ok)
+                self.assertEqual(reason, "stopped_by_owner")
+
+    def test_adaptive_progressive_backoff_and_recovery_reset(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            state_p = td_p / "adaptive_cadence_state.json"
+            log_p = td_p / "router.log"
+            marker = td_p / "ran.txt"
+            clock = [1000.0]
+
+            cmd = [
+                sys.executable, "-c",
+                f"from pathlib import Path; p=Path({str(marker)!r}); "
+                "p.write_text((p.read_text() if p.exists() else '') + 'run\\n')",
+            ]
+
+            # Block #1 -> 300s backoff, worker not spawned
+            rc1 = nsr.run_guarded_worker(
+                worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock", log_path=log_p,
+                adaptive_state_path=state_p, readiness_fn=lambda: (False, "ram_low_2000mib", {}),
+                now_fn=lambda: clock[0], unload_fn=lambda: True,
+            )
+            self.assertEqual(rc1, 0)
+            self.assertFalse(marker.exists())
+            st1 = json.loads(state_p.read_text(encoding="utf-8"))
+            self.assertEqual(st1["consecutive_blocks"], 1)
+            self.assertEqual(st1["backoff_seconds"], 300)
+
+            # Call during backoff window (100s later) -> skips cleanly without incrementing blocks
+            clock[0] += 100.0
+            rc_wait = nsr.run_guarded_worker(
+                worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock", log_path=log_p,
+                adaptive_state_path=state_p, readiness_fn=lambda: (False, "ram_low_2000mib", {}),
+                now_fn=lambda: clock[0], unload_fn=lambda: True,
+            )
+            self.assertEqual(rc_wait, 0)
+            self.assertIn("ADAPTIVE_BACKOFF_WAIT", log_p.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(state_p.read_text(encoding="utf-8"))["consecutive_blocks"], 1)
+
+            # Block #2 after backoff expires -> escalates to 600s
+            clock[0] += 250.0
+            nsr.run_guarded_worker(
+                worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock", log_path=log_p,
+                adaptive_state_path=state_p, readiness_fn=lambda: (False, "ollama_lease_busy_1", {}),
+                now_fn=lambda: clock[0], unload_fn=lambda: True,
+            )
+            st2 = json.loads(state_p.read_text(encoding="utf-8"))
+            self.assertEqual(st2["consecutive_blocks"], 2)
+            self.assertEqual(st2["backoff_seconds"], 600)
+
+            # Ready after backoff expires -> runs worker and resets consecutive_blocks to 0 (180s cooldown)
+            clock[0] += 650.0
+            rc_ok = nsr.run_guarded_worker(
+                worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock", log_path=log_p,
+                adaptive_state_path=state_p, readiness_fn=lambda: (True, "ready", {}),
+                now_fn=lambda: clock[0], unload_fn=lambda: True,
+            )
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue(marker.exists())
+            st3 = json.loads(state_p.read_text(encoding="utf-8"))
+            self.assertEqual(st3["consecutive_blocks"], 0)
+            self.assertEqual(st3["backoff_seconds"], nsr.ADAPTIVE_NORMAL_COOLDOWN_S)
+
     def test_fail_closed_on_sensor_error_and_profile_lock_and_thermal_headroom(self):
         import fcntl
         from scripts.agents.automation import ollama_native
