@@ -579,7 +579,7 @@ def _normalize_linux_role(role: str | None) -> str:
     return r
 
 
-def route_local_agent(task, *, role="general", quota_remaining, exclude=(), measured_quality=None):
+def route_local_agent(task, *, role="general", quota_remaining, exclude=(), measured_quality=None, inventory=None):
     """Use the existing deterministic router on verified, approved local inventory.
 
     This is selection only, not a tool runner or execution permission. Quota,
@@ -589,7 +589,7 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
     from scripts.agents.intelligence import router
 
     norm_role = _normalize_linux_role(role)
-    inventory = _probe_ollama()
+    inventory = _probe_ollama() if inventory is None else inventory
     allowed = frozenset(_LINUX_AGENT_MODELS) - frozenset(exclude)
     verified = []
     if inventory.get("available"):
@@ -661,6 +661,7 @@ def resolve_local_model_for_role(
     exclude: tuple[str, ...] | list[str] = (),
     measured_quality: dict | None = None,
     fallback_model: str = "gemma4:e4b-tel99-8k",
+    inventory: dict | None = None,
 ) -> tuple[str, dict | None]:
     """Select an eligible local Ollama served model for ``role`` via the central router.
 
@@ -701,6 +702,7 @@ def resolve_local_model_for_role(
         quota_remaining=1,
         exclude=tuple(sorted(excl_ids)),
         measured_quality=measured_quality,
+        inventory=inventory,
     )
     served = route_info.get("served_model")
     if served:

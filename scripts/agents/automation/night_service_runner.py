@@ -102,6 +102,7 @@ def run_guarded_worker(
         def _watchdog() -> None:
             nonlocal thermal_tripped
             warned = False
+            hot_streak = 0
             while not stop_event.wait(poll_interval_s):
                 if proc.poll() is not None:
                     break
@@ -110,10 +111,14 @@ def run_guarded_worker(
                 except Exception:
                     continue
                 if c_cur >= CPU_MAX_C or g_cur >= GPU_MAX_C:
-                    thermal_tripped = True
-                    _log_line(f"THERMAL_ABORT CPU={c_cur} GPU={g_cur} sending SIGTERM", log_path)
-                    proc.send_signal(signal.SIGTERM)
-                    break
+                    hot_streak += 1
+                    if hot_streak >= 3:
+                        thermal_tripped = True
+                        _log_line(f"THERMAL_ABORT CPU={c_cur} GPU={g_cur} streak={hot_streak} sending SIGTERM", log_path)
+                        proc.send_signal(signal.SIGTERM)
+                        break
+                else:
+                    hot_streak = 0
                 if not warned and (c_cur >= CPU_WARN_C or g_cur >= GPU_WARN_C or not ac_fn()):
                     warned = True
                     _log_line(f"THERMAL_OR_AC_WARN CPU={c_cur} GPU={g_cur}", log_path)

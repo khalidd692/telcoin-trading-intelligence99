@@ -450,7 +450,10 @@ class UltimateAuditRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "ok_mod.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
-            with mock.patch.object(runner, "check_docker_sandbox_ready", return_value=(False, "local Docker is unavailable")):
+            with (
+                mock.patch.object(runner, "check_docker_sandbox_ready", return_value=(False, "local Docker is unavailable")),
+                mock.patch.object(runner, "check_bwrap_sandbox_ready", return_value=(False, "local Bubblewrap is unavailable")),
+            ):
                 v = runner.verify_delivered_file(root, "ok_mod.py", require_sandbox=True)
                 self.assertFalse(v["ok"])
                 self.assertFalse(v["sandbox_used"])

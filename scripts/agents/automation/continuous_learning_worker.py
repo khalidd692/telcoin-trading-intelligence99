@@ -19,6 +19,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,7 @@ if str(ROOT) not in sys.path:
 from scripts.agents.automation import (
     evolution_lab,
     ide_coordination,
+    learning_missions,
     learning_loop,
     local_deterministic_tools,
     metacognition,
@@ -1311,7 +1313,10 @@ class ContinuousLearningWorker:
         delivered_fps = set(ps.get("delivered_fingerprints") or [])
         prefs = self.load_preferences()
         weights = prefs.get("domain_weights") or {}
-        raw_candidates = self._observe_authorized_signals(authorized_snapshot)
+        raw_candidates = [
+            candidate for candidate in self._observe_authorized_signals(authorized_snapshot)
+            if candidate["id"] not in learning_missions.MISSION_IDS
+        ]
         required_id = authorized_snapshot.get("scheduled_queue_id")
         for item in raw_candidates:
             item_id = item["id"]
@@ -1420,7 +1425,9 @@ class ContinuousLearningWorker:
                    + "\n".join(learning_evidence) + "\n" if learning_evidence else "")
                 + "Produis une proposition structurée concise en français (max 220 mots) avec : "
                 "1) faits/observations, 2) 3 options ou pistes chiffrées avec hypothèses explicites, "
-                "3) premier livrable concret réversible hors production."
+                "3) premier livrable concret réversible hors production. "
+                "Pour une étude commerciale, donne les sources réellement observées, étiquette tout chiffre non mesuré "
+                "comme hypothèse, et définis échantillon, coût complet et seuil d’arrêt du pilote."
             )
             analyst_raw, _ = ollama_native.parse_and_validate_thinking(model_call(analyst_role, p_analyst))
             analyst_out = _sanitize_text(analyst_raw)
@@ -1443,9 +1450,10 @@ class ContinuousLearningWorker:
                     "[Demande du Coordinateur] La réponse précédente était incomplète ou tronquée. "
                     "Donne directement la critique structurée finale complète (sans bloc <think> incomplet)."
                 )
-                chal_clean2, _ = ollama_native.parse_and_validate_thinking(model_call(challenger_role, p_fix))
-                if len(chal_clean2.strip()) > len(challenger_out.strip()):
-                    challenger_out = _sanitize_text(chal_clean2)
+                chal_clean2, retry_metadata = ollama_native.parse_and_validate_thinking(model_call(challenger_role, p_fix))
+                if retry_metadata.get("thinking_incomplete") or len(chal_clean2.strip()) < 80:
+                    raise RuntimeError("incomplete_or_truncated_reply:critique")
+                challenger_out = _sanitize_text(chal_clean2)
             council_contributions[challenger_role] = challenger_out
 
             p_coord = (
@@ -1792,6 +1800,13 @@ class ContinuousLearningWorker:
         tmp.replace(self.idle_report_path)
         return out
 
+    def _notify_radar(self, verdict: str, item_id: str, key: str) -> None:
+        _notify_owner_local(
+            self.state_root, kind="technology_watch", title=f"AI Radar · {verdict}",
+            message=item_id, urgency="critical" if verdict == "ALERTE" else "normal",
+            dedupe_key=key,
+        )
+
     def run_autonomous_session(
         self,
         *,
@@ -1803,6 +1818,8 @@ class ContinuousLearningWorker:
         probe_engines: bool = True,
         build_queued_projects: bool = True,
         radar_source: Path | None = None,
+        radar_collector=None,
+        stop_at: float | None = None,
     ) -> dict[str, Any]:
         """Bounded multi-initiative autonomous session (no rigid 1/day ceiling, respects owner & hardware guards)."""
         from scripts.agents.automation.local_codex import Blocked, exclusive
@@ -1813,26 +1830,31 @@ class ContinuousLearningWorker:
                     authorized_snapshot=authorized_snapshot, max_minutes=max_minutes,
                     max_initiatives=max_initiatives, trigger=trigger, model_call=model_call,
                     probe_engines=probe_engines, build_queued_projects=build_queued_projects,
-                    radar_source=radar_source,
+                    radar_source=radar_source, radar_collector=radar_collector, stop_at=stop_at,
                 )
         except Blocked:
             return {"ok": False, "stop_reason": "autonomous_session_lock_busy"}
 
     def _run_autonomous_session(
         self, *, authorized_snapshot, max_minutes, max_initiatives,
-        trigger, model_call, probe_engines, build_queued_projects, radar_source,
+        trigger, model_call, probe_engines, build_queued_projects, radar_source, radar_collector, stop_at,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         started_iso = _now_iso()
-        budget_s = max(30.0, min(7200.0, float(max_minutes) * 60.0))
+        budget_s = float(max_minutes) * 60.0
+        if not math.isfinite(budget_s) or budget_s <= 0:
+            raise ValueError("session budget must be positive and finite")
+        stop_at = min(t0 + min(7200.0, budget_s), stop_at if stop_at is not None else math.inf)
         cap_init = max(1, min(12, int(max_initiatives)))
         actions_log: list[dict[str, Any]] = []
         files_produced: list[str] = []
         errors_repaired = 0
+        accepted_decode_times: list[float] = []
         lessons_learned: list[str] = []
         consecutive_failures = 0
         g6_attempted_in_session = False
         refill_attempted = False
+        evolution_attempted = set()
         radar_result = None
         stop_reason = "completed_backlog"
         sig_flag: list[str] = []
@@ -1841,6 +1863,7 @@ class ContinuousLearningWorker:
         observed_phases: dict[str, dict[str, Any]] = {}
         checkpoint_path = self.learning_dir / "session_checkpoint.json"
         last_scheduled: dict[str, float] = {}
+        last_role_scheduled: dict[str, float] = {}
         resume_pending = None
         try:
             checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
@@ -1851,6 +1874,10 @@ class ContinuousLearningWorker:
                 name: stamp for name, stamp in (checkpoint.get("last_scheduled") or {}).items()
                 if isinstance(name, str) and type(stamp) in (float, int)
             }
+            last_role_scheduled = {
+                name: stamp for name, stamp in (checkpoint.get("last_role_scheduled") or {}).items()
+                if isinstance(name, str) and type(stamp) in (float, int)
+            }
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -1858,7 +1885,8 @@ class ContinuousLearningWorker:
             local_deterministic_tools.write_json_atomic_locked(checkpoint_path, {
                 "started_at": started_iso, "updated_at": _now_iso(),
                 "in_flight": in_flight, "resume_pending": resume_pending, "actions": actions_log,
-                "last_scheduled": last_scheduled, "observed_phases": observed_phases,
+                "last_scheduled": last_scheduled, "last_role_scheduled": last_role_scheduled,
+                "observed_phases": observed_phases,
                 "files_produced": files_produced, "technology_watch": radar_result,
             })
 
@@ -1876,7 +1904,11 @@ class ContinuousLearningWorker:
             if item is not None:
                 domain = str(item.get("domain") or "general_projects")
                 in_flight.update(id=item["id"], domain=domain)
-                last_scheduled[domain] = time.time()
+                started = time.time()
+                last_scheduled[domain] = started
+                for role in item.get("roles") or ():
+                    if isinstance(role, str):
+                        last_role_scheduled[role] = started
                 if resume_pending and resume_pending.get("id") == item["id"]:
                     resume_pending = None
             _checkpoint()
@@ -1959,7 +1991,8 @@ class ContinuousLearningWorker:
                 "trigger": trigger,
                 "stop_reason": final_stop_reason,
                 "elapsed_seconds": dur,
-                "productive_seconds": None,
+                "productive_seconds": round(sum(accepted_decode_times), 3) if accepted_decode_times else None,
+                "productive_scope": "Ollama decoding of complete accepted project artifacts in this invocation (lower bound)",
                 "observed_phases": observed_phases,
                 "technology_watch": radar_result,
                 "in_flight": in_flight,
@@ -1979,7 +2012,8 @@ class ContinuousLearningWorker:
                 f"- **Déclencheur** : `{trigger}`",
                 f"- **Arrêt** : `{final_stop_reason}`",
                 f"- **Temps écoulé** : {dur} s",
-                "- **Temps productif** : non établi",
+                (f"- **Décodage des productions vérifiées** : {summ['productive_seconds']} s mesurées (borne basse)"
+                 if accepted_decode_times else "- **Décodage des productions vérifiées** : aucune mesure disponible"),
                 f"- **Initiatives / actions** : {len(actions_log)}",
                 f"- **Erreurs réparées** : {errors_repaired}",
                 f"- **Leçons apprises** : {', '.join(summ['lessons_learned']) or 'aucune nouvelle'}",
@@ -1991,7 +2025,7 @@ class ContinuousLearningWorker:
             return summ
 
         budget_context = local_deterministic_tools.session_deadline(
-            t0 + budget_s, observer=_observe_phase, enforce_wall_clock=True,
+            stop_at, observer=_observe_phase, enforce_wall_clock=True,
             guard=lambda: self.can_run_background(probe_engines=False),
         )
         budget_context.__enter__()
@@ -2023,29 +2057,20 @@ class ContinuousLearningWorker:
                     break
 
                 if radar_result is None:
-                    source = radar_source or (self.learning_dir / "radar-input.json")
-                    today = datetime.now(timezone.utc).date()
-                    existing = (self.learning_dir / "radar" / f"{today.isoformat()}.json").is_file()
-                    def notify_radar(verdict, item_id, key):
-                        _notify_owner_local(
-                            self.state_root, kind="technology_watch", title=f"AI Radar · {verdict}",
-                            message=item_id, urgency="critical" if verdict == "ALERTE" else "normal",
-                            dedupe_key=key,
+                    try:
+                        radar_result = technology_watch.run_daily(
+                            self.learning_dir, day=datetime.now(timezone.utc).date(), source=radar_source,
+                            collector=radar_collector, notify=self._notify_radar,
                         )
-
-                    if not source.exists() and radar_source is None and not existing:
-                        radar_result = {"ok": False, "status": "collector_input_missing"}
-                        technology_watch.retry_alerts(self.learning_dir, notify_radar)
-                    else:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                        radar_result = {"ok": False, "status": "collector_failed", "error": type(exc).__name__}
+                    if radar_result.get("ok"):
                         try:
-                            radar_result = technology_watch.ingest_daily(
-                                self.learning_dir, source, day=today,
-                                notify=notify_radar,
-                            )
-                        except (OSError, ValueError, TypeError, KeyError) as exc:
-                            radar_result = {"ok": False, "status": "collector_input_rejected", "error": type(exc).__name__}
-                        if radar_result.get("deliverable_rel_path"):
-                            files_produced.append(radar_result["deliverable_rel_path"])
+                            technology_watch.export_benchmark_candidates(self.state_root)
+                        except (OSError, ValueError) as exc:
+                            radar_result["benchmark_export_error"] = type(exc).__name__
+                    if radar_result.get("deliverable_rel_path"):
+                        files_produced.append(radar_result["deliverable_rel_path"])
                     _checkpoint()
 
                 did_work = False
@@ -2054,6 +2079,10 @@ class ContinuousLearningWorker:
                 eligible = [x for x in pending_all if build_queued_projects or x.get("domain") != "project_build"]
                 eligible.extend(x for x in q_items if (build_queued_projects or x.get("domain") != "project_build")
                                 and x.get("status") == "BLOCKED" and int(x.get("repair_cycles") or 0) < 2)
+                eligible.extend(x for x in q_items if x.get("status") == "AWAITING_EVIDENCE"
+                                and x["id"] in learning_missions.MISSION_IDS)
+                eligible = [x for x in eligible if x["id"] not in evolution_attempted
+                            and (model_call is not None or x["id"] not in learning_missions.MISSION_IDS)]
                 owner_ready = any(x.get("source") == "owner" for x in eligible)
 
                 # G6 uses an idle slot while the owner has no executable queue item.
@@ -2101,7 +2130,38 @@ class ContinuousLearningWorker:
                     last_scheduled.get(x.get("domain"), 0.0),
                     x.get("status") == "BLOCKED",
                     -float(x.get("priority") or 0.0),
+                    min((last_role_scheduled.get(role, 0.0) for role in x.get("roles") or ()
+                         if isinstance(role, str)), default=0.0),
                 ), default=None)
+                if selected and selected["id"] in learning_missions.MISSION_IDS:
+                    mission_id = selected["id"]
+                    evolution_attempted.add(mission_id)
+                    _begin_action("learning_evolution", selected)
+                    try:
+                        evidence = learning_missions.execute(self.state_root, selected, model_call)
+                    except Exception as exc:
+                        if _is_critical_session_error(exc):
+                            raise
+                        evidence = {"ok": False, "status": "FAILED_EXECUTION", "reason": type(exc).__name__}
+                        _record_recoverable_mission_error(
+                            mission_id=mission_id, category="VERIFICATION_ERROR",
+                            context_summary="learning_evolution", err_msg=str(exc),
+                        )
+                    if evidence["ok"]:
+                        self._mark_queue_item_status(mission_id, "DONE")
+                    if evidence.get("deliverable_rel_path"):
+                        files_produced.append(evidence["deliverable_rel_path"])
+                    _record_action({"mode": "learning_evolution", "id": mission_id, "ok": evidence["ok"],
+                                    "status": evidence["status"], "reason": evidence.get("reason")})
+                    if evidence["ok"] or evidence["status"] != "DEFERRED":
+                        _notify_owner_local(
+                            self.state_root, kind="learning_evolution",
+                            title=f"Mission d’évolution · {evidence['status']}",
+                            message=mission_id,
+                            dedupe_key=f"learning:{mission_id}:{evidence['status']}",
+                        )
+                    continue
+
                 pending_proj = selected if selected and selected.get("domain") == "project_build" else None
                 prefer_project_now = pending_proj is not None
 
@@ -2188,19 +2248,19 @@ class ContinuousLearningWorker:
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
                     use_bwrap = (not runner.check_docker_sandbox_ready()[0]) and runner.check_bwrap_sandbox_ready()[0]
-                    if use_bwrap:
-                        os.environ["TEL99_BWRAP_SANDBOX"] = "1"
                     proj_err_txt = ""
                     try:
-                        res_proj = runner.run_autonomous_project(
-                            goal_text=str(pending_proj.get("objective") or pending_proj.get("title")),
-                            project_dir=pdir,
-                            resume_rejected=(pending_proj.get("status") == "BLOCKED"),
-                            require_sandbox=True,
-                            max_replan_rounds=2,
-                            preserve_accepted=True,
-                            shared_memory_dir=self.memory_root,
-                        )
+                        with runner.project_bwrap_backend(use_bwrap):
+                            res_proj = runner.run_autonomous_project(
+                                goal_text=str(pending_proj.get("objective") or pending_proj.get("title")),
+                                project_dir=pdir,
+                                resume_rejected=(pending_proj.get("status") == "BLOCKED"),
+                                require_sandbox=True,
+                                max_replan_rounds=2,
+                                preserve_accepted=True,
+                                repair_invalid_plan=True,
+                                shared_memory_dir=self.memory_root,
+                            )
                     except Exception as exc:
                         if _is_critical_session_error(exc):
                             raise
@@ -2248,6 +2308,10 @@ class ContinuousLearningWorker:
                         files_produced.extend(f"projects/{mid}/{d['file']}" for d in res_proj.get("deliverables") or []
                                               if d.get("file") and d.get("status") == "ACCEPTED")
                         lessons_learned.extend(res_proj.get("promoted_lesson_ids") or [])
+                        for mission in (res_proj.get("missions") or {}).values():
+                            measured = mission.get("accepted_decode_seconds")
+                            if type(measured) in (float, int) and math.isfinite(measured) and measured >= 0:
+                                accepted_decode_times.append(measured)
                         errors_repaired += sum(bool(m.get("repaired")) for m in (res_proj.get("missions") or {}).values()
                                                if m.get("status") == "ACCEPTED")
                     _notify_owner_local(
@@ -2386,6 +2450,13 @@ def _verify_callable_contract(
     return True, "ok"
 
 
+class _OllamaReply(str):
+    def __new__(cls, text: str, model: str):
+        reply = super().__new__(cls, text)
+        reply.model = model
+        return reply
+
+
 def _ollama_model_call(
     role: str,
     prompt: str,
@@ -2422,7 +2493,8 @@ def _ollama_model_call(
     elif is_concise_council:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
-            "Réponds directement de façon factuelle et synthétique en français, sans code Python non sollicité ni fuite de secret."
+            "Réponds directement de façon factuelle et synthétique en français, sans code Python non sollicité ni fuite de secret. "
+            "Termine par une ligne contenant uniquement FIN_CONTRIBUTION."
         )
         max_tok = 520
     else:
@@ -2463,7 +2535,12 @@ def _ollama_model_call(
             meta = dict(provider.last_metadata or {})
             if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():
                 raise RuntimeError(f"incomplete_or_truncated_reply:{meta.get('done_reason')}")
-            return out
+            if is_concise_council:
+                body, separator, terminal = out.rstrip().rpartition("\n")
+                if not separator or terminal.strip() != "FIN_CONTRIBUTION" or not body.strip():
+                    raise RuntimeError("incomplete_or_truncated_reply:missing_terminal_marker")
+                out = body.rstrip()
+            return _OllamaReply(out, cand)
         except Exception as exc:
             last_exc = exc
             continue
@@ -2477,7 +2554,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", type=Path, default=ide_coordination.default_coordination_state_root())
     parser.add_argument(
         "--action",
-        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live"),
+        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live", "run-radar"),
         default="status",
     )
     parser.add_argument("--trigger", default="scheduled_idle")
@@ -2487,7 +2564,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", default="")
     parser.add_argument("--domain", default="general_projects")
     parser.add_argument("--objective", default="")
-    parser.add_argument("--minutes", type=int, default=60)
+    parser.add_argument("--minutes", type=float, default=60)
     parser.add_argument("--max-initiatives", type=int, default=6)
     parser.add_argument("--radar-input", type=Path, help="Local reviewed JSON export from the authorized public-source collector.")
     parser.add_argument("--multi", action="store_true", help="Allow multiple distinct proactive initiatives in the same UTC day.")
@@ -2539,14 +2616,42 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+    if args.action == "run-radar":
+        with local_deterministic_tools.session_deadline(time.monotonic() + 40, enforce_wall_clock=True):
+            result = technology_watch.run_daily(
+                worker.learning_dir, day=datetime.now(timezone.utc).date(), source=args.radar_input,
+                collector=technology_watch.collect_release_batch, notify=worker._notify_radar,
+            )
+            if result.get("ok"):
+                technology_watch.export_benchmark_candidates(worker.state_root)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("ok") else 1
     if args.action == "run-session-live":
         from scripts.agents.automation import publish_status_report as psr
-        snap = psr.build_status_report(state_root=args.state_root, probe_live=not args.no_llm)
+
+        if not math.isfinite(args.minutes) or not 0 < args.minutes <= 120:
+            parser.error("--minutes must be within (0, 120]")
+        deadline = time.monotonic() + args.minutes * 60.0
+        service_deadline = os.environ.get("TEL99_SESSION_DEADLINE_MONOTONIC")
+        if service_deadline is not None:
+            external_limit = float(service_deadline)
+            if not math.isfinite(external_limit):
+                parser.error("invalid TEL99_SESSION_DEADLINE_MONOTONIC")
+            deadline = min(deadline, external_limit)
+        try:
+            with local_deterministic_tools.session_deadline(deadline, enforce_wall_clock=True):
+                local_deterministic_tools.bounded_timeout(1.0)
+                snap = psr.build_status_report(state_root=args.state_root, probe_live=not args.no_llm)
+        except local_deterministic_tools.SessionDeadlineReached:
+            print(json.dumps({"ok": True, "stop_reason": "time_budget_exhausted_during_preflight"}))
+            return 0
         res = worker.run_autonomous_session(
             authorized_snapshot=snap,
             max_minutes=args.minutes,
             max_initiatives=args.max_initiatives,
             radar_source=args.radar_input,
+            radar_collector=None if args.no_llm else technology_watch.collect_release_batch,
+            stop_at=deadline,
             trigger=args.trigger,
             model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
             probe_engines=not args.no_llm,

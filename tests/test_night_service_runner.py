@@ -37,6 +37,21 @@ class NightServiceRunnerTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("MODE=ia_nosudo", (td_p / "router.log").read_text(encoding="utf-8"))
 
+    def test_watchdog_aborts_on_sustained_overheat(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            calls = iter([(60.0, 50.0), (86.0, 70.0), (86.5, 71.0), (87.0, 72.0), (87.0, 72.0)])
+            rc = nsr.run_guarded_worker(
+                worker_cmd=[sys.executable, "-c", "import time; time.sleep(5)"],
+                temp_fn=lambda: next(calls, (87.0, 72.0)),
+                ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock",
+                log_path=td_p / "router.log",
+                poll_interval_s=0.05,
+            )
+            self.assertEqual(rc, 3)
+            self.assertIn("THERMAL_ABORT", (td_p / "router.log").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

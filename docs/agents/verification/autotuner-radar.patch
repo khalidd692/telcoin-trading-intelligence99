@@ -1,0 +1,70 @@
+--- a/cli.py
++++ b/cli.py
+@@ -13,6 +13,7 @@
+ from dataclasses import dataclass, replace
+ from functools import lru_cache
+ from itertools import zip_longest
++from pathlib import Path
+ 
+ import runtime
+ from router_bridge import route_role
+@@ -537,11 +538,34 @@
+     return 2
+ 
+ 
++def radar_shortlist(state_root):
++    path = state_root / "learning" / "radar" / "benchmark_candidates.json"
++    if path.is_symlink() or not path.is_file():
++        return {"status": "unavailable", "candidates": []}
++    with path.open("rb") as stream:
++        raw = stream.read(128 * 1024 + 1)
++    if len(raw) > 128 * 1024:
++        raise ValueError("Export AI Radar trop volumineux")
++    document = json.loads(raw)
++    if not isinstance(document, dict) or document.get("schema_version") != 1:
++        raise ValueError("Schéma AI Radar incompatible")
++    candidates = document.get("candidates")
++    if not isinstance(candidates, list) or not all(
++        isinstance(row, dict) and row.get("status") == "benchmark_and_approval_required"
++        for row in candidates
++    ):
++        raise ValueError("Liste AI Radar invalide")
++    return {"status": "pending_evaluation", "candidates": candidates}
++
++
+ def argument_parser():
+     parser = argparse.ArgumentParser(description=__doc__)
+     sub = parser.add_subparsers(dest="action", required=True)
+     sub.add_parser("probe")
+-    sub.add_parser("report")
++    summary = sub.add_parser("report")
++    summary.add_argument("--radar-state", type=Path, default=BASE / "state")
++    radar = sub.add_parser("radar")
++    radar.add_argument("--radar-state", type=Path, default=BASE / "state")
+     route = sub.add_parser("route")
+     route.add_argument("role", choices=ROLES)
+     route.add_argument("--context", type=int, default=4096)
+@@ -576,6 +600,9 @@
+         signal.signal(signum, stop)
+     args = argument_parser().parse_args()
+     try:
++        if args.action == "radar":
++            emit(radar_shortlist(args.radar_state))
++            return 0
+         if args.action == "probe":
+             facts = runtime.probe()
+             if not facts["blocks"]:
+@@ -598,7 +625,12 @@
+                 facts = {"inventory": identify(models)}
+                 cases, suite = load_suite()
+                 prepare_state(data, facts, cases, suite)
+-                emit(report(active_state(data, facts, suite)))
++                summary = report(active_state(data, facts, suite))
++                try:
++                    summary["radar"] = radar_shortlist(args.radar_state)
++                except (OSError, ValueError):
++                    summary["radar"] = {"status": "unavailable", "candidates": []}
++                emit(summary)
+                 return 0
+             if not 1 <= args.context <= 8192:
+                 raise ValueError("Contexte attendu entre 1 et 8192 jetons")

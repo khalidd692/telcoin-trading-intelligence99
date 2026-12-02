@@ -152,7 +152,9 @@ class HybridFreeCloudTests(unittest.TestCase):
             self.assertTrue(adapter.last_metadata["fallback_used"])
             self.assertEqual(adapter.last_metadata["provider_used"], "ollama")
             self.assertEqual(adapter.last_metadata["cost_usd"], 0.0)
-            self.assertFalse(ledger2.can_call("groq")[0])
+            self.assertFalse(ledger2.can_call(adapter.budget_scope)[0])
+            self.assertTrue(ledger2.can_call("groq")[0])
+            self.assertEqual(ledger2.status(adapter.budget_scope)["rate_limit_hits"], 1)
 
     def test_openrouter_probe_rejects_paid_models_and_keeps_only_zero_cost_free(self):
         fake_catalog = json.dumps({
