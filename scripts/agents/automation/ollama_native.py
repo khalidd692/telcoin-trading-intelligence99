@@ -317,7 +317,7 @@ class OllamaNativeProvider:
         except OSError as exc:
             if isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower():
                 raise ResourceUnavailableError("Ollama request timed out") from exc
-            raise ProviderError("Ollama native API unavailable") from exc
+            raise ProviderError(f"Ollama native API unavailable ({type(exc).__name__}: {str(exc)[:100]})") from exc
         finally:
             if self.use_coordination_lease and not acquired:
                 local_deterministic_tools.observe_session_phase("ollama_lease_wait", lease_started)

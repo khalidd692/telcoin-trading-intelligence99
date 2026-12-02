@@ -454,3 +454,146 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
             att_rows2 = json.loads((project2 / "artifacts" / "attempts" / "unit-tests.json").read_text(encoding="utf-8"))["attempts"]
             self.assertTrue(att_rows2[-1]["repeated"])
             self.assertIn("REPEATED_ATTEMPT:", att_rows2[-1]["error"])
+
+    def test_measurement_integrity_transport_errors_and_cc_min_sample(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+
+            # 1. Transport error must NEVER count as real learning or comparable pair, yet must advance cursor
+            def transport_boom(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                raise RuntimeError("Ollama native API unavailable (ConnectionRefusedError)")
+
+            with patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(ie, "run_case", side_effect=transport_boom):
+                evo_err = w.run_evolution_cycle(
+                    model_call=lambda r, p: worker._OllamaReply("x", "ministral-3:8b"),
+                    probe_engines=False,
+                )
+            self.assertFalse(evo_err["real_learning_verified"]["counted_as_learning"])
+            self.assertFalse(evo_err["comparable_pair"])
+            self.assertGreaterEqual(evo_err["transport_errors"], 1)
+            self.assertEqual(evo_err["champion_challenger"]["action"], "NOT_EVALUATED")
+            st = w.load_state()
+            self.assertEqual(st["reserved_eval_cursor"]["slot_index"], 1)
+            self.assertEqual(st["reserved_eval_cursor"]["total_pairs"], 0)
+
+            # 2. Fewer than 3 comparable pairs -> HOLD_INSUFFICIENT_SAMPLE
+            def stub_gain(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "ministral-3:8b", "ok": bool(method_context),
+                    "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
+                    "failed_checks": [] if method_context else ["oracle"],
+                    "seconds": 0.05, "response_sha256": "b" * 64,
+                }
+
+            with patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(ie, "run_case", side_effect=stub_gain):
+                evo1 = w.run_evolution_cycle(
+                    model_call=lambda r, p: worker._OllamaReply("x", "ministral-3:8b"),
+                    pinned_model_call=lambda r, p, model="ministral-3:8b": worker._OllamaReply("x", model),
+                    probe_engines=False,
+                )
+            self.assertTrue(evo1["real_learning_verified"]["counted_as_learning"])
+            self.assertTrue(evo1["learning_verified"])
+            self.assertEqual(evo1["champion_challenger"]["action"], "HOLD_INSUFFICIENT_SAMPLE")
+            self.assertEqual(evo1["champion_challenger"]["min_required"], 3)
+
+            # 3. Reach 3 comparable pairs for same (family, method_version) -> Champion-Challenger evaluates cohort
+            fam = evo1["real_learning_verified"]["reserved_eval"]["family"]
+            ver = evo1["real_learning_verified"]["reserved_eval"]["method_version"]
+            with patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(ie, "run_case", side_effect=stub_gain):
+                w.run_reserved_intellectual_slot(
+                    model_call=lambda r, p: worker._OllamaReply("x", "ministral-3:8b"),
+                    pinned_model_call=lambda r, p, model="ministral-3:8b": worker._OllamaReply("x", model),
+                    override_family=fam, method_version_override=ver, advance_cursor=False,
+                )
+                w.run_reserved_intellectual_slot(
+                    model_call=lambda r, p: worker._OllamaReply("x", "ministral-3:8b"),
+                    pinned_model_call=lambda r, p, model="ministral-3:8b": worker._OllamaReply("x", model),
+                    override_family=fam, method_version_override=ver, advance_cursor=False,
+                )
+                evo3 = w.run_evolution_cycle(model_call=None, probe_engines=False)
+            self.assertGreaterEqual(evo3["champion_challenger"]["comparable_pairs"], 3)
+            self.assertNotIn(evo3["champion_challenger"]["action"], ("NOT_EVALUATED", "HOLD_INSUFFICIENT_SAMPLE"))
+
+    def test_pedagogical_cycle_retention_schedule_and_immutable_daily_rollup(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            calls_roles = []
+
+            def fake_call(role, prompt, model="ministral-3:8b"):
+                calls_roles.append(role)
+                return worker._OllamaReply(
+                    "Contrat: vérifier types et bornes. Étapes: valider, exécuter, prouver. Piège: bool sous-type de int.",
+                    model,
+                )
+
+            def stub_gain(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "ministral-3:8b", "ok": bool(method_context),
+                    "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
+                    "failed_checks": [] if method_context else ["oracle"],
+                    "seconds": 0.05, "response_sha256": "c" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_gain):
+                res = w.run_pedagogical_learning_cycle(
+                    model_call=lambda r, p: fake_call(r, p),
+                    pinned_model_call=fake_call,
+                    role="tel99-mobile",
+                    family="evidence",
+                )
+            self.assertTrue(res["comparable_pair"])
+            self.assertTrue(res["observed_gain"])
+            self.assertTrue(res["acquisition_verified"])
+            self.assertTrue(res["promoted_memory_id"])
+            self.assertEqual(len(res["retention_scheduled"]), 2)
+            # Independent critic role must differ from target role
+            self.assertEqual(res["pedagogical_cycle"]["role"], "tel99-mobile")
+            self.assertNotEqual(res["pedagogical_cycle"]["critic_role"], "tel99-mobile")
+            # Mark J+1 retention check as due and execute it
+            sched_path = Path(tmp) / "learning" / "retention_schedule.json"
+            sched = json.loads(sched_path.read_text(encoding="utf-8"))
+            sched["items"][0]["due_at_ts"] = 1.0
+            sched_path.write_text(json.dumps(sched), encoding="utf-8")
+            with patch.object(ie, "run_case", side_effect=stub_gain):
+                ret_res = w._run_due_retention_check(
+                    model_call=lambda r, p: fake_call(r, p),
+                    pinned_model_call=fake_call,
+                )
+            self.assertIsNotNone(ret_res)
+            self.assertEqual(ret_res["retention_check"]["status"], "PASSED")
+
+    def test_ast_node_symbol_rejection_and_selective_upstream_reopen(self):
+        # 1. AST node class names must be rejected on .py contracts
+        bad = runner._check_symbol_extension_coherence("src/log_analyzer.py", ["FunctionDef", "ClassDef", "def"])
+        self.assertEqual(len(bad), 3)
+        good = runner._check_symbol_extension_coherence("src/log_analyzer.py", ["LogAnalyzer", "parse_line"])
+        self.assertEqual(good, [])
+
+        # 2. Selective upstream reopen identifies ACCEPTED app/main.py on AttributeError traceback
+        contracts = [
+            {"id": "core-app", "target_file": "app/main.py"},
+            {"id": "unit-tests", "target_file": "tests/test_app.py"},
+        ]
+        statuses = {"core-app": "ACCEPTED", "unit-tests": "REJECTED"}
+        post_ver = {
+            "tests_ok": False,
+            "tests_output": (
+                'Traceback (most recent call last):\n'
+                '  File "/workspace/tests/test_app.py", line 12, in test_classify\n'
+                '    c.classify("invoice")\n'
+                '  File "/workspace/app/main.py", line 25, in classify\n'
+                "    for r in self.rules:\n"
+                "AttributeError: 'DocumentClassifier' object has no attribute 'rules'\n"
+            ),
+        }
+        up = runner._find_behavioral_upstream_implicated(contracts, post_ver, statuses)
+        self.assertEqual(up, ["core-app"])

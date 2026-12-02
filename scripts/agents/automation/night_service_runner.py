@@ -14,6 +14,7 @@ import argparse
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -65,10 +66,22 @@ def read_temps(*, hwmon_root: Path = Path("/sys/class/hwmon")) -> tuple[float, f
     )
 
 
-def read_ac_online(ac_path: Path = AC_ONLINE_PATH) -> bool:
-    if not ac_path.is_file():
-        return True
-    return ac_path.read_text(encoding="utf-8", errors="ignore").strip() == "1"
+def read_ac_online(ac_path: Path = AC_ONLINE_PATH, *, power_supply_root: Path = Path("/sys/class/power_supply")) -> bool:
+    """Return True ONLY when a real Mains/AC power sensor confirms online=1 (fail-closed if missing/unreadable)."""
+    if ac_path.is_file():
+        try:
+            return ac_path.read_text(encoding="utf-8", errors="ignore").strip() == "1"
+        except OSError:
+            return False
+    if ac_path == AC_ONLINE_PATH and power_supply_root.is_dir():
+        for ps in sorted(power_supply_root.iterdir()):
+            try:
+                if (ps / "type").is_file() and (ps / "type").read_text(encoding="utf-8", errors="ignore").strip() == "Mains":
+                    if (ps / "online").is_file():
+                        return (ps / "online").read_text(encoding="utf-8", errors="ignore").strip() == "1"
+            except OSError:
+                continue
+    return False
 
 
 def _log_line(message: str, log_path: Path = DEFAULT_LOG_PATH) -> None:
@@ -205,19 +218,29 @@ def check_adaptive_readiness(
     ollama = eng.get("ollama") or {}
     if not ollama.get("reachable"):
         return False, "ollama_unreachable", {"cpu": cpu, "gpu": gpu}
-    loaded = [m.get("name") for m in ollama.get("loaded_models") or [] if isinstance(m, dict) and m.get("name")]
+    loaded = [
+        (m.get("name") if isinstance(m, dict) else str(m))
+        for m in ollama.get("loaded_models") or []
+        if (isinstance(m, dict) and m.get("name")) or (isinstance(m, str) and m.strip())
+    ]
     if loaded:
-        # No lease active: safely reclaim RAM from any leftover resident model, then re-probe
-        if unload_fn():
-            try:
-                eng = probe()
-            except Exception:
-                pass
-        else:
+        # No lease active: safely reclaim RAM from any leftover resident model, then re-probe fail-closed
+        if not unload_fn():
             return False, "ollama_residual_model_unload_failed", {"cpu": cpu, "gpu": gpu, "loaded": loaded}
+        try:
+            eng = probe()
+        except Exception as exc:
+            return False, f"engine_reprobe_error:{type(exc).__name__}", {"cpu": cpu, "gpu": gpu}
+        ollama_after = eng.get("ollama") or {}
+        if not ollama_after.get("reachable"):
+            return False, "ollama_unreachable_after_unload", {"cpu": cpu, "gpu": gpu}
+        if int(eng.get("active_inference_leases_count") or 0) > 0:
+            return False, "ollama_lease_busy_after_unload", {"cpu": cpu, "gpu": gpu}
 
     avail = eng.get("available_memory_mib")
-    if isinstance(avail, (int, float)) and avail < min_free_ram_mib:
+    if not isinstance(avail, (int, float)) or isinstance(avail, bool) or not math.isfinite(avail):
+        return False, "ram_metric_unavailable", {"cpu": cpu, "gpu": gpu, "ram_mib": avail}
+    if avail < min_free_ram_mib:
         return False, f"ram_low_{avail:.0f}mib_lt_{min_free_ram_mib:.0f}mib", {"cpu": cpu, "gpu": gpu, "ram_mib": avail}
     return True, "ready", {"cpu": cpu, "gpu": gpu, "ram_mib": avail, "leases": 0}
 

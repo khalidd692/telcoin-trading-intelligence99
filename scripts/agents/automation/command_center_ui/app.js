@@ -153,9 +153,9 @@
       card.append(mk("div", "muted", a.tagline || a.description || ""));
       const lr = a.linux_revalidated;
       const le = a.learning_evolution;
-      const linuxStr = lr && lr.tasks_evaluated ? `Linux: ${lr.tasks_passed}/${lr.tasks_evaluated}` : (a.v3_local ? `V3 loc: ${a.v3_local.passed}/${a.v3_local.total}` : "Linux: n/a");
+      const linuxStr = lr && lr.tasks_evaluated ? `Preuves Linux: ${lr.tasks_passed}/${lr.tasks_evaluated}` : "Preuves Linux: N/A";
       const evoStr = le ? `Évo: ${le.verified_contributions ?? 0}/${le.observations ?? 0}` : "";
-      const lvl = `${a.proven_level_label || "Niveau 0"} · ${a.skill_ready ? "Skill actif" : "Sans skill"}`;
+      const lvl = `Passeport (hist.): ${a.proven_level_label || "N/A"} · ${a.skill_ready ? "Skill actif" : "Sans skill"}`;
       card.append(mk("div", "muted", [lvl, linuxStr, evoStr].filter(Boolean).join(" · ")));
       const actions = mk("div", "row-inline");
       const talkBtn = mk("button", "btn primary sm", a.is_commander ? "Ouvrir Mode Commandant" : "Discuter");
@@ -699,20 +699,22 @@
         : [mk("div", "muted", "Aucun bail CAS bloquant en cours.")])
     );
 
-    // Skills, Academy & Learning tab (real Linux data first!)
+    // Skills, Academy & Learning tab (real Linux proofs only — zero smoke-test/transport inflation)
     const em = sup.evolution_missions || {};
     const rev = sup.reserved_evals || {};
+    const ped = sup.pedagogical_cycles || {};
+    const ret = sup.retention_schedule || {};
     const acad = sup.academy_curriculum || {};
     const mq2 = (sup.mission_queue && sup.mission_queue.by_status) || {};
     const memAll = cc.memory_entries || [];
     const memVerCount = memAll.filter((m) => m.verified).length;
     const certKpis = [
-      ["Missions évolution (connues)", em.total ? `${em.verified}/${em.total} (${Math.round((em.verified / em.total) * 1000) / 10}%)` : "—"],
-      ["Épreuves réservées inédites", `${rev.total_pairs ?? 0} paire(s) · gains: ${rev.observed_gains ?? 0}`],
+      ["Missions évolution (connues)", em.total ? `${em.verified}/${em.total} (${Math.round((em.verified / em.total) * 1000) / 10}%)` : "N/A"],
+      ["Épreuves réservées comparables", `${rev.comparable_pairs ?? 0}/${rev.total_attempts ?? 0} · gains: ${rev.observed_gains ?? 0} · régr.: ${rev.regressions ?? 0} · err.: ${rev.transport_errors ?? 0}`],
+      ["Boucle pédagogique & rétention", `${ped.acquisitions_verified ?? 0}/${ped.total ?? 0} acq. · J+1/J+7: ${ret.pending ?? 0} planif. / ${ret.passed ?? 0} OK`],
       ["Agent Academy (12 rôles)", `${(acad.curriculum || []).length || 12} rôles · ${acad.calibration_exercises_count ?? 2} calib. / ${acad.reserved_cases_count ?? 13} réservés`],
       ["File missions", `${mq2.DONE ?? 0} DONE · ${mq2.PENDING ?? 0} PENDING · ${(mq2.BLOCKED ?? 0) + (mq2.BLOCKED_SKIPPED ?? 0)} BLOCKED`],
-      ["Mémoire vérifiée", `${memVerCount}/${memAll.length} entrées récentes`],
-      ["Skills vérifiés", String((cc.skills || []).length)],
+      ["Mémoire vérifiée", `${memVerCount}/${memAll.length} entrées · ${(cc.skills || []).length} skills`],
     ];
     $("certKpis").replaceChildren(
       ...certKpis.map(([k, v]) => {
@@ -728,7 +730,7 @@
       const realLrn = evoRep.real_learning_verified || {};
       const ccRes = evoRep.champion_challenger || {};
       const rows = [
-        mk("div", "muted", `Dernier cycle évolution : ${evoRep.executed_at || "—"} (${evoRep.duration_seconds ?? "?"} s) · Champion-Challenger : ${ccRes.action || "NOT_EVALUATED"} · Smoke tests exclus de l'apprentissage : ${realLrn.smoke_tests_excluded !== false ? "OUI" : "NON"}`),
+        mk("div", "muted", `Dernier cycle évolution : ${evoRep.executed_at || "N/A"} (${evoRep.duration_seconds ?? "?"} s) · Champion-Challenger : ${ccRes.action || "NOT_EVALUATED"} (paires=${ccRes.comparable_pairs ?? 0}/${ccRes.min_required ?? 3}) · Smoke tests exclus : ${realLrn.smoke_tests_excluded !== false ? "OUI" : "NON"}`),
       ];
       (em.items || []).forEach((it) => {
         rows.push(mk("div", statusClass(it.status), `${it.mission_id} · ${it.status}${it.observed_gain ? " · GAIN OBSERVÉ" : ""} · rôles=${(it.roles || []).join(", ") || "—"} · modèles=${(it.models || []).join(", ") || "—"}`));
@@ -738,9 +740,12 @@
 
     if ($("reservedEvalsBox")) {
       const rNodes = (rev.recent || []).map((r) => {
-        const cOk = r.control && r.control.ok ? "OK" : "KO";
-        const aOk = r.assisted && r.assisted.ok ? "OK" : "KO";
-        return mk("div", r.observed_gain ? "status-ok" : "muted", `[${r.at || "?"}] ${r.role} · ${r.family} (${r.case_id}) · modèle apparié=${Boolean(r.paired_model)} · A=${cOk} / B=${aOk}${r.observed_gain ? " · GAIN" : ""}`);
+        const cOk = r.control && r.control.ok ? "OK" : ((r.control && r.control.status) || "KO");
+        const aOk = r.assisted && r.assisted.ok ? "OK" : ((r.assisted && r.assisted.status) || "KO");
+        const isComp = Boolean(r.comparable_pair !== undefined ? r.comparable_pair : (r.paired_model && !(r.transport_errors > 0)));
+        const tag = !isComp ? "NON COMPARABLE (transport/partiel)" : (r.observed_gain ? "GAIN" : (r.regression ? "RÉGRESSION" : "COMPARABLE"));
+        const cls = !isComp ? "status-warn" : (r.observed_gain ? "status-ok" : (r.regression ? "status-err" : "muted"));
+        return mk("div", cls, `[${r.at || "?"}] ${r.role} · ${r.family} (${r.case_id}) · ${tag} · A=${cOk} / B=${aOk}`);
       });
       $("reservedEvalsBox").replaceChildren(...(rNodes.length ? rNodes : [mk("div", "muted", "Aucune épreuve réservée exécutée pour le moment.")]));
     }

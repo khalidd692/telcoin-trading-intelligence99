@@ -1721,23 +1721,72 @@ class CommandCenterService:
             "items": evo_items,
         }
 
-        # Reserved unseen evaluations (reserved_eval_receipts.jsonl)
+        # Reserved unseen evaluations (reserved_eval_receipts.jsonl) — strict proof separation
         reserved_rows: list[dict[str, Any]] = []
         res_ev_path = learning_dir / "reserved_eval_receipts.jsonl"
         if res_ev_path.is_file():
             try:
-                for line in res_ev_path.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]:
+                for line in res_ev_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]:
                     if line.strip():
                         obj = json.loads(line)
                         if isinstance(obj, dict):
                             reserved_rows.append(obj)
             except (OSError, ValueError):
                 pass
+
+        def _row_transport_errors(r: dict[str, Any]) -> int:
+            if "transport_errors" in r:
+                return int(r.get("transport_errors") or 0)
+            c_st = str((r.get("control") or {}).get("status") or "")
+            a_st = str((r.get("assisted") or {}).get("status") or "")
+            return int(c_st == "TRANSPORT_ERROR") + int(a_st == "TRANSPORT_ERROR")
+
+        def _row_is_comparable(r: dict[str, Any]) -> bool:
+            if "comparable_pair" in r:
+                return bool(r.get("comparable_pair")) and _row_transport_errors(r) == 0
+            return bool(r.get("paired_model")) and _row_transport_errors(r) == 0 and bool((r.get("control") or {}).get("model")) and bool((r.get("assisted") or {}).get("model"))
+
+        comparable_rows = [r for r in reserved_rows if _row_is_comparable(r)]
         reserved_evals = {
-            "total_pairs": len(reserved_rows),
-            "paired_models": sum(1 for r in reserved_rows if r.get("paired_model")),
-            "observed_gains": sum(1 for r in reserved_rows if r.get("observed_gain")),
+            "total_attempts": len(reserved_rows),
+            "total_pairs": len(comparable_rows),
+            "comparable_pairs": len(comparable_rows),
+            "paired_models": sum(1 for r in comparable_rows if r.get("paired_model")),
+            "transport_errors": sum(_row_transport_errors(r) for r in reserved_rows),
+            "observed_gains": sum(1 for r in comparable_rows if r.get("observed_gain")),
+            "regressions": sum(1 for r in comparable_rows if r.get("regression") or ((r.get("control") or {}).get("ok") and not (r.get("assisted") or {}).get("ok"))),
+            "roles_evaluated_comparable": sorted({str(r.get("role")) for r in comparable_rows if r.get("role")}),
             "recent": list(reversed(reserved_rows[-10:])),
+        }
+
+        # Pedagogical learning cycles (pedagogical_cycles.jsonl)
+        ped_rows: list[dict[str, Any]] = []
+        ped_path = learning_dir / "pedagogical_cycles.jsonl"
+        if ped_path.is_file():
+            try:
+                for line in ped_path.read_text(encoding="utf-8", errors="replace").splitlines()[-50:]:
+                    if line.strip():
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            ped_rows.append(obj)
+            except (OSError, ValueError):
+                pass
+        pedagogical_cycles = {
+            "total": len(ped_rows),
+            "acquisitions_verified": sum(1 for r in ped_rows if r.get("acquisition_verified")),
+            "observed_gains": sum(1 for r in ped_rows if r.get("comparable_pair") and r.get("observed_gain")),
+            "recent": list(reversed(ped_rows[-8:])),
+        }
+
+        # Retention schedule J+1 / J+7 (retention_schedule.json)
+        ret_raw = _read_json_safe(learning_dir / "retention_schedule.json") or {}
+        ret_items = ret_raw.get("items") if isinstance(ret_raw, dict) and isinstance(ret_raw.get("items"), list) else []
+        retention_schedule = {
+            "total": len(ret_items),
+            "pending": sum(1 for x in ret_items if isinstance(x, dict) and x.get("status") in ("PENDING", "SCHEDULED")),
+            "passed": sum(1 for x in ret_items if isinstance(x, dict) and x.get("status") == "PASSED"),
+            "failed": sum(1 for x in ret_items if isinstance(x, dict) and x.get("status") == "FAILED"),
+            "items": list(reversed(ret_items[-10:])),
         }
 
         # Mission queue summary & blockers
@@ -1851,8 +1900,14 @@ class CommandCenterService:
                 },
                 "evolution_missions": evolution_missions,
                 "reserved_evals": reserved_evals,
+                "pedagogical_cycles": pedagogical_cycles,
+                "retention_schedule": retention_schedule,
                 "evolution_report": {
                     "ok": evolution_report.get("ok"),
+                    "smoke_ok": evolution_report.get("smoke_ok"),
+                    "learning_verified": evolution_report.get("learning_verified"),
+                    "comparable_pair": evolution_report.get("comparable_pair"),
+                    "transport_errors": evolution_report.get("transport_errors"),
                     "executed_at": evolution_report.get("executed_at"),
                     "duration_seconds": evolution_report.get("duration_seconds"),
                     "smoke_checks_only": evolution_report.get("smoke_checks_only"),

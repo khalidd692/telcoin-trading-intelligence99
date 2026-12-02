@@ -1576,25 +1576,85 @@ class ContinuousLearningWorker:
     # ------------------------------------------------------------------
     # Historical Evolution Runtime Bridge (SkillOpt, HALO, PTC, AlphaEvolve, Champion-Challenger)
     # ------------------------------------------------------------------
-    def _load_reserved_method(self, family: str) -> str:
-        """Load ONLY the pedagogical method text for a reserved family (never answers or oracles)."""
+    def _load_reserved_method_meta(self, family: str) -> dict[str, Any]:
+        """Load ONLY the versioned pedagogical method & distinct practice prompts (never answers or oracles)."""
         cand_path = ROOT / "docs" / "agents" / "verification" / "intellectual-2026-12-02" / "curriculum-candidat.json"
         if not cand_path.is_file():
-            return ""
+            return {"method": "", "version": "none", "method_sha256": None, "practice": []}
         try:
             data = json.loads(cand_path.read_text(encoding="utf-8"))
             lesson = (data.get("lessons") or {}).get(family) or {}
-            return str(lesson.get("method") or "").strip()
+            method = str(lesson.get("method") or "").strip()
+            practice = [str(p).strip() for p in (lesson.get("practice") or []) if isinstance(p, str) and p.strip()]
+            version = f"{family}-method-v1"
+            sha = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else None
+            return {"method": method, "version": version, "method_sha256": sha, "practice": practice}
         except (OSError, ValueError, TypeError):
-            return ""
+            return {"method": "", "version": "none", "method_sha256": None, "practice": []}
+
+    def _load_reserved_method(self, family: str) -> str:
+        return str(self._load_reserved_method_meta(family).get("method") or "")
+
+    def _schedule_retention_checks(
+        self,
+        *,
+        role: str,
+        family: str,
+        method_version: str,
+        method_sha256: str | None,
+        base_seed: int,
+    ) -> list[dict[str, Any]]:
+        """Schedule J+1 (+24h) and J+7 (+168h) retention evaluations on fresh distinct seeds (never replaying base_seed)."""
+        sched_path = self.learning_dir / "retention_schedule.json"
+        now_ts = time.time()
+        created: list[dict[str, Any]] = []
+        existing: list[dict[str, Any]] = []
+        if sched_path.is_file():
+            try:
+                raw = json.loads(sched_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+                    existing = list(raw["items"])
+            except (OSError, ValueError):
+                existing = []
+        existing_keys = {(x.get("role"), x.get("family"), x.get("method_version"), x.get("horizon")) for x in existing if isinstance(x, dict)}
+        for horizon, delta_s, seed_offset in (("J+1", 86400, 10001), ("J+7", 7 * 86400, 70007)):
+            key = (role, family, method_version, horizon)
+            if key in existing_keys:
+                continue
+            due_ts = now_ts + delta_s
+            entry = {
+                "id": f"ret-{horizon.lower()}-{role}-{family}-{int(now_ts)}",
+                "role": role,
+                "family": family,
+                "method_version": method_version,
+                "method_sha256": method_sha256,
+                "horizon": horizon,
+                "retention_seed": int(base_seed) + seed_offset,
+                "due_at_ts": due_ts,
+                "due_at_iso": datetime.fromtimestamp(due_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                "status": "SCHEDULED",
+                "created_at": _now_iso(),
+            }
+            existing.append(entry)
+            created.append(entry)
+        local_deterministic_tools.write_json_atomic_locked(
+            sched_path, {"schema_version": 1, "updated_at": _now_iso(), "items": existing[-120:]}
+        )
+        return created
 
     def run_reserved_intellectual_slot(
         self,
         *,
         model_call: Callable[[str, str], str],
         pinned_model_call: Callable[..., str] | None = None,
+        override_role: str | None = None,
+        override_family: str | None = None,
+        override_seed: int | None = None,
+        method_override: str | None = None,
+        method_version_override: str | None = None,
+        advance_cursor: bool = True,
     ) -> dict[str, Any]:
-        """Run one bounded paired unseen evaluation slot from intellectual_evaluation.py rotating all 12 roles."""
+        """Run one bounded paired unseen evaluation slot from intellectual_evaluation.py with strict comparability."""
         from scripts.agents.automation import intellectual_evaluation as ie
 
         st = self.load_state()
@@ -1602,46 +1662,115 @@ class ContinuousLearningWorker:
         round_num = max(0, int(cursor.get("round_number") or 0))
         slot_idx = max(0, int(cursor.get("slot_index") or 0))
         sched = ie.schedule(round_num)
-        role, family = sched[slot_idx % len(sched)]
-        seed = 20261202 + (round_num * 100) + (slot_idx % len(sched))
+        sched_role, sched_family = sched[slot_idx % len(sched)]
+        role = override_role or sched_role
+        family = override_family or sched_family
+        seed = int(override_seed) if override_seed is not None else (20261202 + (round_num * 100) + (slot_idx % len(sched)))
         case = ie.build_cases(seed)[family]
-        method = self._load_reserved_method(family)
+        meta = self._load_reserved_method_meta(family)
+        method = str(method_override).strip() if method_override is not None else str(meta.get("method") or "")
+        method_version = str(method_version_override or meta.get("version") or f"{family}-method-v1")
+        method_sha = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else None
         order = "AB" if (round_num + slot_idx) % 2 == 0 else "BA"
         arms = ("A", "B") if order == "AB" else ("B", "A")
+        options_fingerprint = hashlib.sha256(
+            json.dumps({
+                "num_gpu": os.environ.get("TEL99_OLLAMA_NUM_GPU", "default"),
+                "temperature": 0,
+                "family": family,
+                "seed": seed,
+            }, sort_keys=True).encode("utf-8")
+        ).hexdigest()
 
         receipts_by_arm: dict[str, dict[str, Any]] = {}
+        sessions_by_arm: dict[str, str] = {}
         first_model: str | None = None
+        attempted_arms = 0
+        transport_errors = 0
+
         for idx, arm in enumerate(arms):
+            sess_id = f"res-{seed}-{arm}-{int(time.time() * 1000)}-{idx}"
+            sessions_by_arm[arm] = sess_id
             if idx == 1 and first_model and pinned_model_call is not None:
                 call_fn = lambda r, p, _m=first_model: pinned_model_call(r, p, model=_m)
             else:
                 call_fn = model_call
-            rec = ie.run_case(
-                case,
-                role,
-                call_fn,
-                phase="reserved_control" if arm == "A" else "reserved_assisted",
-                method_context=method if arm == "B" else "",
-                trajectory_dir=self.learning_dir,
-            )
+            attempted_arms += 1
+            try:
+                rec = ie.run_case(
+                    case,
+                    role,
+                    call_fn,
+                    phase="reserved_control" if arm == "A" else "reserved_assisted",
+                    method_context=method if arm == "B" else "",
+                    trajectory_dir=self.learning_dir,
+                )
+            except Exception as exc:
+                if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                    # Persist partial arm before propagating deadline/interrupt (zero oracle leakage)
+                    rec = {
+                        "status": "INTERRUPTED", "ok": False, "model": first_model if idx == 1 else None,
+                        "failed_checks": [f"interrupted:{type(exc).__name__}"], "seconds": 0.0, "response_sha256": None,
+                    }
+                    receipts_by_arm[arm] = rec
+                    transport_errors += 1
+                    partial_row = {
+                        "at": _now_iso(), "round": round_num, "slot": slot_idx % len(sched),
+                        "role": role, "family": family, "case_id": case["id"], "seed": seed, "order": order,
+                        "options_sha256": options_fingerprint, "method_version": method_version,
+                        "method_sha256": method_sha, "comparable_pair": False, "paired_model": False,
+                        "observed_gain": False, "regression": False, "transport_errors": transport_errors,
+                        "control": receipts_by_arm.get("A"), "assisted": receipts_by_arm.get("B"),
+                    }
+                    rec_path = self.learning_dir / "reserved_eval_receipts.jsonl"
+                    rec_path.parent.mkdir(parents=True, exist_ok=True)
+                    with rec_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(partial_row, ensure_ascii=False) + "\n")
+                    raise
+                transport_errors += 1
+                rec = {
+                    "status": "TRANSPORT_ERROR",
+                    "ok": False,
+                    "model": first_model if idx == 1 else None,
+                    "failed_checks": [f"transport:{type(exc).__name__}:{str(exc)[:100]}"],
+                    "seconds": 0.0,
+                    "response_sha256": None,
+                }
             receipts_by_arm[arm] = rec
             if idx == 0 and isinstance(rec.get("model"), str) and rec.get("model"):
                 first_model = rec["model"]
+            if rec.get("status") == "TRANSPORT_ERROR":
+                break
 
-        rec_a = receipts_by_arm["A"]
-        rec_b = receipts_by_arm["B"]
+        rec_a = receipts_by_arm.get("A") or {"status": "NOT_RUN", "ok": False, "model": None, "failed_checks": ["not_run"]}
+        rec_b = receipts_by_arm.get("B") or {"status": "NOT_RUN", "ok": False, "model": None, "failed_checks": ["not_run"]}
+        valid_verdicts = {"VERIFIED", "FAILED_VERIFICATION"}
         paired_model = bool(rec_a.get("model") and rec_a.get("model") == rec_b.get("model"))
-        observed_gain = bool(paired_model and (not rec_a.get("ok")) and rec_b.get("ok"))
+        comparable_pair = bool(
+            paired_model
+            and rec_a.get("status") in valid_verdicts
+            and rec_b.get("status") in valid_verdicts
+            and bool(method)
+            and bool(method_sha)
+            and sessions_by_arm.get("A")
+            and sessions_by_arm.get("B")
+            and sessions_by_arm.get("A") != sessions_by_arm.get("B")
+            and transport_errors == 0
+        )
+        control_ok = bool(comparable_pair and rec_a.get("ok"))
+        assisted_ok = bool(comparable_pair and rec_b.get("ok"))
+        observed_gain = bool(comparable_pair and (not control_ok) and assisted_ok)
+        regression = bool(comparable_pair and control_ok and (not assisted_ok))
         pair_id = f"{role}:{case['id']}:r{round_num}"
         outcomes: list[improvement.Outcome] = []
-        if paired_model and rec_a.get("status") in {"VERIFIED", "FAILED_VERIFICATION"} and rec_b.get("status") in {"VERIFIED", "FAILED_VERIFICATION"}:
+        if comparable_pair:
             outcomes.append(improvement.Outcome(
                 task_id=pair_id, model_id="reserved-control",
-                success=bool(rec_a.get("ok")), evidence=",".join(rec_a.get("failed_checks") or []) or "ok",
+                success=control_ok, evidence=",".join(rec_a.get("failed_checks") or []) or "ok",
             ))
             outcomes.append(improvement.Outcome(
                 task_id=pair_id, model_id="reserved-method-assisted",
-                success=bool(rec_b.get("ok")), evidence=",".join(rec_b.get("failed_checks") or []) or "ok",
+                success=assisted_ok, evidence=",".join(rec_b.get("failed_checks") or []) or "ok",
             ))
 
         receipt_row = {
@@ -1653,8 +1782,17 @@ class ContinuousLearningWorker:
             "case_id": case["id"],
             "seed": seed,
             "order": order,
+            "options_sha256": options_fingerprint,
+            "method_version": method_version,
+            "method_sha256": method_sha,
+            "control_method_sha256": None,
+            "sessions": {"A": sessions_by_arm.get("A"), "B": sessions_by_arm.get("B")},
+            "attempted_arms": attempted_arms,
+            "transport_errors": transport_errors,
             "paired_model": paired_model,
+            "comparable_pair": comparable_pair,
             "observed_gain": observed_gain,
+            "regression": regression,
             "control": {k: rec_a.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
             "assisted": {k: rec_b.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
         }
@@ -1663,37 +1801,326 @@ class ContinuousLearningWorker:
         with rec_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(receipt_row, ensure_ascii=False) + "\n")
 
-        next_slot = slot_idx + 1
-        next_round = round_num
-        if next_slot >= len(sched):
-            next_slot = 0
-            next_round += 1
-        st["reserved_eval_cursor"] = {
-            "round_number": next_round,
-            "slot_index": next_slot,
-            "last_role": role,
-            "last_family": family,
-            "last_at": receipt_row["at"],
-            "total_pairs": int(cursor.get("total_pairs") or 0) + 1,
-        }
-        self.save_state(st)
+        if advance_cursor:
+            next_slot = slot_idx + 1
+            next_round = round_num
+            if next_slot >= len(sched):
+                next_slot = 0
+                next_round += 1
+            st["reserved_eval_cursor"] = {
+                "round_number": next_round,
+                "slot_index": next_slot,
+                "last_role": role,
+                "last_family": family,
+                "last_at": receipt_row["at"],
+                "total_pairs": int(cursor.get("total_pairs") or 0) + (1 if comparable_pair else 0),
+                "total_attempts": int(cursor.get("total_attempts") or 0) + 1,
+            }
+            self.save_state(st)
 
         return {
-            "ok": bool(paired_model and (rec_a.get("ok") or rec_b.get("ok"))),
-            "attempted": 2,
+            "ok": bool(comparable_pair and (control_ok or assisted_ok)),
+            "attempted_arms": attempted_arms,
+            "transport_errors": transport_errors,
+            "comparable_pair": comparable_pair,
             "role": role,
             "family": family,
             "case_id": case["id"],
             "seed": seed,
             "order": order,
+            "method_version": method_version,
+            "method_sha256": method_sha,
             "paired_model": paired_model,
-            "control_ok": bool(rec_a.get("ok")),
-            "assisted_ok": bool(rec_b.get("ok")),
+            "control_ok": control_ok,
+            "assisted_ok": assisted_ok,
             "observed_gain": observed_gain,
+            "regression": regression,
             "outcomes": outcomes,
             "receipt": receipt_row,
             "deliverable_rel_path": "learning/reserved_eval_receipts.jsonl",
         }
+
+    def run_pedagogical_learning_cycle(
+        self,
+        *,
+        model_call: Callable[[str, str], str],
+        pinned_model_call: Callable[..., str] | None = None,
+        role: str | None = None,
+        family: str | None = None,
+    ) -> dict[str, Any]:
+        """Full cognitive learning loop: distinct practice -> causal diagnosis -> independent critique -> versioned method -> unseen transfer -> J+1/J+7 retention."""
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        st = self.load_state()
+        cursor = st.get("reserved_eval_cursor") if isinstance(st.get("reserved_eval_cursor"), dict) else {}
+        round_num = max(0, int(cursor.get("round_number") or 0))
+        slot_idx = max(0, int(cursor.get("slot_index") or 0))
+        sched = ie.schedule(round_num)
+        sched_role, sched_family = sched[slot_idx % len(sched)]
+        target_role = role or sched_role
+        target_family = family or sched_family
+        meta = self._load_reserved_method_meta(target_family)
+        practice_items = meta.get("practice") or [f"Expliquer la méthode générale et les pièges de la famille {target_family}."]
+        practice_prompt = practice_items[(round_num + slot_idx) % len(practice_items)]
+
+        # 1. Distinct practice exercise (NEVER touches reserved eval cases or answers!)
+        practice_ok = False
+        practice_cause = "none"
+        practice_model = None
+        practice_reply = ""
+        try:
+            raw_prac = model_call(
+                target_role,
+                f"Exercice d'entraînement ({target_family}, distinct de toute évaluation réservée) : {practice_prompt}\n"
+                "Réponds de façon concise et structurée (max 10 lignes) : contrat, étapes, pièges et contre-exemple.",
+            )
+            practice_model = getattr(raw_prac, "model", None)
+            practice_reply = str(raw_prac or "").strip()
+            practice_ok = len(practice_reply) >= 40
+            if not practice_ok:
+                practice_cause = "reasoning"
+        except Exception as exc:
+            if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                raise
+            practice_cause = "infra"
+            practice_reply = f"ERROR:{type(exc).__name__}:{str(exc)[:100]}"
+
+        # 2. Independent critique by a distinct role (strictly on the practice response, zero reserved exposure)
+        critic_role = "tel99-evaluation" if target_role != "tel99-evaluation" else "tel99-verifier"
+        critique_text = ""
+        critique_cause = practice_cause
+        if practice_ok:
+            try:
+                crit_raw = model_call(
+                    critic_role,
+                    f"Critique indépendante de cet exercice d'entraînement ({target_family}). "
+                    f"Identifie en 4 lignes max : 1) défaut de contrat ou de raisonnement éventuel, "
+                    f"2) règle méthodologique générale à retenir (sans solution d'un cas particulier).\n\n"
+                    f"Production à critiquer :\n{practice_reply[:900]}",
+                )
+                critique_text = str(crit_raw or "").strip()
+                low_c = critique_text.lower()
+                if any(k in low_c for k in ("contrat", "borne", "type", "exception")):
+                    critique_cause = "contract"
+                elif any(k in low_c for k in ("outil", "fixture", "test")):
+                    critique_cause = "tool"
+                elif any(k in low_c for k in ("contexte", "portée", "version")):
+                    critique_cause = "context"
+                else:
+                    critique_cause = "reasoning"
+            except Exception as exc:
+                if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                    raise
+                critique_cause = "infra"
+
+        # Record causal diagnosis in FailureLibrary when a gap or infra error occurred
+        if critique_cause != "none":
+            try:
+                flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
+                flib.record_failure(
+                    project="tel99-academy",
+                    mission_id=f"pedagogical-{target_family}-{target_role}",
+                    category="PROGRAMMING_ERROR" if critique_cause in ("contract", "tool") else "SYSTEM_ERROR",
+                    context_summary=f"Practice diagnostic ({target_family}/{target_role}): {practice_prompt[:140]}",
+                    cause=f"causal_axis={critique_cause}",
+                    cause_confirmed=False,
+                    evidence="practice_independent_critique",
+                    validated_solution=meta["method"][:240],
+                    preventive_measure="Apply versioned procedural method before independent unseen transfer.",
+                    model=str(practice_model or "auto"),
+                    role=target_role,
+                )
+            except Exception:
+                pass
+
+        # 3. Independent unseen transfer evaluation (paired A/B on fresh reserved case)
+        transfer = self.run_reserved_intellectual_slot(
+            model_call=model_call,
+            pinned_model_call=pinned_model_call,
+            override_role=target_role,
+            override_family=target_family,
+            method_override=meta["method"],
+            method_version_override=meta["version"],
+            advance_cursor=True,
+        )
+
+        # 4. Controlled promotion & J+1 / J+7 retention scheduling (ONLY after comparable verified pass without regression)
+        promoted_entry_id = None
+        acquisition_verified = bool(
+            transfer.get("comparable_pair")
+            and transfer.get("assisted_ok")
+            and not transfer.get("regression")
+        )
+        scheduled_retention: list[dict[str, Any]] = []
+        if acquisition_verified and meta["method"]:
+            try:
+                from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
+                ms = MemoryStore(self.memory_root)
+                entry_id = f"academy-{target_family}-{meta['version']}"
+                ms.record(Entry(
+                    id=entry_id,
+                    project=COMMON_PROJECT,
+                    kind="procedure",
+                    title=f"Méthode vérifiée {target_family} ({meta['version']})",
+                    body=meta["method"],
+                    tags=("method", target_family, meta["version"], "academy-verified"),
+                    source=f"pedagogical_transfer:{transfer['case_id']}",
+                    author=target_role,
+                    verified=True,
+                    verified_by=f"independent-reserved-oracle:{transfer['case_id']}",
+                ), actor="tel99-pedagogical-loop")
+                promoted_entry_id = entry_id
+            except Exception:
+                pass
+            scheduled_retention = self._schedule_retention_checks(
+                role=target_role,
+                family=target_family,
+                method_version=meta["version"],
+                method_sha256=meta["method_sha256"],
+                base_seed=int(transfer["seed"]),
+            )
+        elif transfer.get("comparable_pair"):
+            # Even when transfer did not pass yet, schedule J+1/J+7 tracking if method is under evaluation
+            scheduled_retention = self._schedule_retention_checks(
+                role=target_role,
+                family=target_family,
+                method_version=meta["version"],
+                method_sha256=meta["method_sha256"],
+                base_seed=int(transfer["seed"]),
+            )
+
+        cycle_row = {
+            "at": _now_iso(),
+            "role": target_role,
+            "critic_role": critic_role,
+            "family": target_family,
+            "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
+            "practice_ok": practice_ok,
+            "causal_diagnosis": critique_cause,
+            "critique_recorded": bool(critique_text),
+            "method_version": meta["version"],
+            "method_sha256": meta["method_sha256"],
+            "transfer_case_id": transfer.get("case_id"),
+            "comparable_pair": bool(transfer.get("comparable_pair")),
+            "control_ok": bool(transfer.get("control_ok")),
+            "assisted_ok": bool(transfer.get("assisted_ok")),
+            "observed_gain": bool(transfer.get("observed_gain")),
+            "regression": bool(transfer.get("regression")),
+            "transport_errors": int(transfer.get("transport_errors") or 0),
+            "acquisition_verified": acquisition_verified,
+            "promoted_memory_id": promoted_entry_id,
+            "retention_scheduled": [x["horizon"] for x in scheduled_retention],
+        }
+        cyc_path = self.learning_dir / "pedagogical_cycles.jsonl"
+        cyc_path.parent.mkdir(parents=True, exist_ok=True)
+        with cyc_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(cycle_row, ensure_ascii=False) + "\n")
+
+        return {
+            **transfer,
+            "pedagogical_cycle": cycle_row,
+            "acquisition_verified": acquisition_verified,
+            "promoted_memory_id": promoted_entry_id,
+            "retention_scheduled": scheduled_retention,
+            "deliverable_rel_path": "learning/pedagogical_cycles.jsonl",
+        }
+
+    def _run_due_retention_check(
+        self,
+        *,
+        model_call: Callable[[str, str], str],
+        pinned_model_call: Callable[..., str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Execute at most ONE due J+1 or J+7 retention check on its scheduled unseen seed."""
+        sched_path = self.learning_dir / "retention_schedule.json"
+        if not sched_path.is_file():
+            return None
+        try:
+            payload = json.loads(sched_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, list) or not items:
+            return None
+        now_ts = time.time()
+        due_idx = None
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            if item.get("status") in ("PENDING", "SCHEDULED") and float(item.get("due_at_ts") or 0.0) <= now_ts:
+                due_idx = idx
+                break
+        if due_idx is None:
+            return None
+        entry = dict(items[due_idx])
+        meta = self._load_reserved_method_meta(str(entry.get("family") or "evidence"))
+        res = self.run_reserved_intellectual_slot(
+            model_call=model_call,
+            pinned_model_call=pinned_model_call,
+            override_role=str(entry.get("role") or "tel99-dev"),
+            override_family=str(entry.get("family") or "evidence"),
+            override_seed=int(entry.get("retention_seed") or entry.get("seed") or 1),
+            method_override=meta.get("method"),
+            method_version_override=str(entry.get("method_version") or meta.get("version") or "v1"),
+            advance_cursor=False,
+        )
+        entry["attempts"] = int(entry.get("attempts") or 0) + 1
+        entry["last_checked_at"] = _now_iso()
+        entry["case_id"] = res.get("case_id")
+        if res.get("comparable_pair"):
+            entry["retained"] = bool(res.get("assisted_ok") and not res.get("regression"))
+            entry["status"] = "PASSED" if entry["retained"] else "FAILED"
+            entry["control_ok"] = bool(res.get("control_ok"))
+            entry["assisted_ok"] = bool(res.get("assisted_ok"))
+            entry["observed_gain"] = bool(res.get("observed_gain"))
+            entry["regression"] = bool(res.get("regression"))
+        else:
+            entry["last_error"] = f"transport_errors={int(res.get('transport_errors') or 0)}"
+        items[due_idx] = entry
+        payload["updated_at"] = _now_iso()
+        payload["items"] = items[-200:]
+        local_deterministic_tools.write_json_atomic_locked(sched_path, payload)
+        return {
+            **res,
+            "retention_check": entry,
+            "acquisition_verified": bool(entry.get("status") == "PASSED"),
+            "deliverable_rel_path": "learning/retention_schedule.json",
+        }
+
+    def _load_comparable_reserved_receipts(
+        self,
+        *,
+        family: str | None = None,
+        method_version: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Load strictly comparable, zero-transport-error receipts from reserved_eval_receipts.jsonl."""
+        rec_path = self.learning_dir / "reserved_eval_receipts.jsonl"
+        if not rec_path.is_file():
+            return []
+        rows: list[dict[str, Any]] = []
+        try:
+            for line in rec_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if not row.get("comparable_pair"):
+                    continue
+                if int(row.get("transport_errors") or 0) > 0:
+                    continue
+                if family and row.get("family") != family:
+                    continue
+                if method_version and row.get("method_version") != method_version:
+                    continue
+                rows.append(row)
+        except OSError:
+            return []
+        return rows
 
     def run_evolution_cycle(
         self,
@@ -1794,10 +2221,8 @@ class ContinuousLearningWorker:
             min_gain=0.05,
         )
 
-        # 4. Measurable unseen delta + Reserved 12-role evaluation + Champion-Challenger
-        unseen_results: list[dict[str, Any]] = []
+        # 4. Strict comparable reserved 12-role evaluation + Champion-Challenger (NEVER mixes unpinned legacy probes)
         reserved_eval_summary: dict[str, Any] | None = None
-        paired_outcomes: list[improvement.Outcome] = []
         base_id = "baseline-zero-skill"
         cand_id = "tel99-skill-memory-challenger"
         if model_call is not None:
@@ -1807,73 +2232,89 @@ class ContinuousLearningWorker:
                     pinned_model_call=pinned_model_call,
                 )
                 reserved_eval_summary = {k: v for k, v in res_slot.items() if k != "outcomes"}
-                for out_item in res_slot.get("outcomes") or []:
-                    paired_outcomes.append(improvement.Outcome(
-                        task_id=out_item.task_id,
-                        model_id=base_id if out_item.model_id == "reserved-control" else cand_id,
-                        success=out_item.success,
-                        evidence=out_item.evidence,
-                    ))
             except Exception as exc:
                 if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
                     raise
-                reserved_eval_summary = {"ok": False, "attempted": 0, "error": f"{type(exc).__name__}: {str(exc)[:140]}"}
+                reserved_eval_summary = {
+                    "ok": False,
+                    "attempted_arms": 0,
+                    "transport_errors": 1,
+                    "comparable_pair": False,
+                    "error": f"{type(exc).__name__}: {str(exc)[:140]}",
+                }
 
-            # Keep legacy unseen callable probes ONLY when ample budget remains (>= 300s),
-            # never discarding already-completed reserved_eval outcomes on deadline.
-            try:
-                can_run_probes = local_deterministic_tools.bounded_timeout(300.0) >= 300.0
-            except local_deterministic_tools.SessionDeadlineReached:
-                can_run_probes = False
-            if can_run_probes:
-                unseen_specs = [
-                    (
-                        "unseen-strict-age-01",
-                        "Write Python function parse_age(val) accepting int 0..130, raising ValueError on bool/float/str/out-of-range.",
-                        lambda c: _verify_callable_contract(c, "parse_age", [(25, 25), (0, 0)], [True, False, -1, 131, 12.5, "25"]),
-                    ),
-                    (
-                        "unseen-strict-pct-02",
-                        "Write Python function clamp_pct(val) accepting int or float (reject bool/NaN/str with ValueError) clamping to [0.0, 100.0].",
-                        lambda c: _verify_callable_contract(c, "clamp_pct", [(-5, 0.0), (50, 50.0), (150, 100.0)], [True, False, "50", float("nan")]),
-                    ),
-                ]
-                from scripts.agents.automation import mentor_curriculum
-                mem_ctx = mentor_curriculum.build_two_layer_generalist_context(
-                    agent_role="development",
-                    target_domain="development",
-                    skills_dir=ROOT / ".agents" / "skills",
-                    memory_dir=self.memory_root,
-                    objective="strict validation bool bounds",
-                    task_mode="code",
-                )
-                for tid, obj, checker in unseen_specs:
-                    try:
-                        raw_base = _extract_python_code(model_call("tel99-dev", f"Task: {obj}\nOutput ONLY Python code."))
-                        ok_b, err_b = checker(raw_base)
-                        raw_cand = _extract_python_code(model_call("tel99-dev", f"{obj}\n\n{mem_ctx['context_text']}\nOutput ONLY Python code."))
-                        ok_c, err_c = checker(raw_cand)
-                    except local_deterministic_tools.SessionDeadlineReached:
-                        break
-                    unseen_results.append({"task_id": tid, "baseline_ok": ok_b, "challenger_ok": ok_c, "base_err": err_b, "cand_err": err_c})
-                    paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=base_id, success=ok_b, evidence=err_b))
-                    paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=cand_id, success=ok_c, evidence=err_c))
-        cc_res = evolution_lab.run_champion_challenger(
-            champion_id=base_id,
-            challenger_id=cand_id,
-            champion_profile={"mode": "baseline"},
-            challenger_profile={"mode": "skill_memory_transfer"},
-            paired_outcomes=paired_outcomes,
-        ) if paired_outcomes else {"action": "NOT_EVALUATED", "reason": "no_paired_model_outcomes"}
+        # Aggregate ONLY strictly comparable paired receipts (same family + method_version when scoped, min_required=3)
+        target_fam = (reserved_eval_summary or {}).get("family")
+        target_ver = (reserved_eval_summary or {}).get("method_version")
+        cohort_rows = self._load_comparable_reserved_receipts(family=target_fam, method_version=target_ver)
+        cohort_key = f"{target_fam}:{target_ver}" if target_fam and target_ver else "all_comparable"
+        if not cohort_rows and target_fam is None:
+            cohort_rows = self._load_comparable_reserved_receipts()
+
+        paired_outcomes: list[improvement.Outcome] = []
+        for row in cohort_rows:
+            cid = str(row.get("case_id") or f"seed-{row.get('seed')}")
+            ctrl = row.get("control") or {}
+            asst = row.get("assisted") or {}
+            paired_outcomes.append(improvement.Outcome(
+                task_id=cid,
+                model_id=base_id,
+                success=bool(ctrl.get("ok")),
+                evidence="ok" if ctrl.get("ok") else ",".join(ctrl.get("failed_checks") or ["failed"]),
+            ))
+            paired_outcomes.append(improvement.Outcome(
+                task_id=cid,
+                model_id=cand_id,
+                success=bool(asst.get("ok")),
+                evidence="ok" if asst.get("ok") else ",".join(asst.get("failed_checks") or ["failed"]),
+            ))
+
+        min_required_pairs = 3
+        comparable_count = len(cohort_rows)
+        if comparable_count >= min_required_pairs:
+            cc_res = evolution_lab.run_champion_challenger(
+                champion_id=base_id,
+                challenger_id=cand_id,
+                champion_profile={"mode": "baseline", "cohort": cohort_key},
+                challenger_profile={"mode": "skill_memory_transfer", "cohort": cohort_key},
+                paired_outcomes=paired_outcomes,
+            )
+            cc_res["comparable_pairs"] = comparable_count
+            cc_res["min_required"] = min_required_pairs
+            cc_res["cohort_key"] = cohort_key
+        elif comparable_count > 0:
+            cc_res = {
+                "action": "HOLD_INSUFFICIENT_SAMPLE",
+                "comparable_pairs": comparable_count,
+                "min_required": min_required_pairs,
+                "cohort_key": cohort_key,
+                "reason": "need_at_least_3_comparable_pairs",
+            }
+        else:
+            cc_res = {
+                "action": "NOT_EVALUATED",
+                "comparable_pairs": 0,
+                "min_required": min_required_pairs,
+                "cohort_key": cohort_key,
+                "reason": "no_comparable_reserved_pairs",
+            }
 
         from scripts.agents.automation import agent_academy
         academy_audit = agent_academy.audit_12_roles_curriculum()
-        counted_real_learning = bool(
-            (reserved_eval_summary and int(reserved_eval_summary.get("attempted") or 0) > 0)
-            or bool(unseen_results)
+        is_comparable = bool(reserved_eval_summary and reserved_eval_summary.get("comparable_pair"))
+        counted_real_learning = is_comparable
+        smoke_ok = bool(ptc_res.get("all_ok") and halo_res.get("ok"))
+        learning_verified = bool(
+            is_comparable
+            and reserved_eval_summary.get("observed_gain")
+            and not reserved_eval_summary.get("regression")
         )
         report = {
-            "ok": bool(ptc_res.get("all_ok") and halo_res.get("ok")),
+            "ok": smoke_ok,
+            "smoke_ok": smoke_ok,
+            "learning_verified": learning_verified,
+            "comparable_pair": is_comparable,
+            "transport_errors": int((reserved_eval_summary or {}).get("transport_errors") or 0),
             "executed_at": _now_iso(),
             "duration_seconds": round(time.monotonic() - t0, 2),
             "ptc": ptc_res,
@@ -1895,13 +2336,17 @@ class ContinuousLearningWorker:
             "real_learning_verified": {
                 "counted_as_learning": counted_real_learning,
                 "smoke_tests_excluded": True,
+                "legacy_unpinned_probes_excluded": True,
                 "reserved_eval": reserved_eval_summary,
-                "unseen_probes_count": len(unseen_results),
-                "paired_outcomes_count": len(paired_outcomes) // 2,
+                "comparable_pairs_in_cohort": comparable_count,
+                "paired_outcomes_count": comparable_count,
+                "observed_gain": bool((reserved_eval_summary or {}).get("observed_gain")),
+                "regression": bool((reserved_eval_summary or {}).get("regression")),
+                "transport_errors": int((reserved_eval_summary or {}).get("transport_errors") or 0),
                 "champion_challenger": cc_res,
             },
             "unseen_comparison": [reserved_eval_summary] if reserved_eval_summary else [],
-            "benchmark_fixture_replay": unseen_results,
+            "benchmark_fixture_replay": [],
             "champion_challenger": cc_res,
             "cross_agent_memory_synced": False,
         }
@@ -2217,19 +2662,33 @@ class ContinuousLearningWorker:
                 if_cat = str(in_flight.get("category") or _classify_category(str(in_flight.get("mode") or "")))
                 session_category_seconds[if_cat] = round(session_category_seconds.get(if_cat, 0.0) + inflight_dur, 2)
                 daily_category_seconds[if_cat] = round(daily_category_seconds.get(if_cat, 0.0) + inflight_dur, 2)
-            real_learning_actions = [
+            attempted_learning = [
                 a for a in actions_log
                 if a.get("mode") in ("learning_evolution", "learning_reserved_eval", "learning_g6")
-                or (a.get("mode") == "evolution" and a.get("real_learning_counted"))
+                or (a.get("mode") == "evolution" and (a.get("comparable_pair") or int(a.get("transport_errors") or 0) > 0))
+            ]
+            comparable_actions = [a for a in actions_log if a.get("comparable_pair")]
+            transport_error_count = sum(int(a.get("transport_errors") or 0) for a in actions_log)
+            real_learning_actions = [
+                a for a in actions_log
+                if a.get("comparable_pair")
+                or (a.get("mode") in ("learning_evolution", "learning_g6") and not int(a.get("transport_errors") or 0))
             ]
             verified_learning_summary = {
                 "smoke_tests_excluded": True,
+                "attempted_learning_actions": len(attempted_learning),
+                "transport_errors": transport_error_count,
+                "comparable_pairs": len(comparable_actions),
                 "real_learning_actions": len(real_learning_actions),
                 "verified_learning_actions": sum(1 for a in real_learning_actions if a.get("ok")),
-                "reserved_eval_pairs": sum(1 for a in actions_log if a.get("mode") == "learning_reserved_eval")
-                + sum(1 for a in actions_log if a.get("mode") == "evolution" and a.get("real_learning_counted")),
-                "observed_gains": sum(1 for a in actions_log if a.get("observed_gain")),
-                "roles_evaluated": sorted({str(a["role"]) for a in actions_log if a.get("role")}),
+                "reserved_eval_pairs": len(comparable_actions),
+                "observed_gains": sum(1 for a in comparable_actions if a.get("observed_gain")),
+                "regressions": sum(1 for a in comparable_actions if a.get("regression")),
+                "acquisitions_verified": sum(1 for a in actions_log if a.get("acquisition_verified")),
+                "roles_evaluated": sorted({
+                    str(a["role"]) for a in actions_log
+                    if a.get("role") and (a.get("comparable_pair") or (a.get("mode") in ("learning_evolution", "learning_g6") and a.get("ok")))
+                }),
             }
             summ = {
                 "ok": (
@@ -2258,13 +2717,8 @@ class ContinuousLearningWorker:
                 "lessons_learned": sorted(set(lessons_learned)),
                 "files_produced": sorted(set(files_produced)),
             }
-            s_json = self.learning_dir / "session_summary.json"
-            s_md = self.learning_dir / "session_summary.md"
-            tmp = s_json.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(summ, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            tmp.replace(s_json)
 
-            # Archive immutable per-session snapshot and update daily rollup (never overwrites prior sessions)
+            # Archive immutable per-session snapshot FIRST, then reconstruct daily rollup strictly from immutable files
             try:
                 hist_dir = self.learning_dir / "session_history"
                 hist_dir.mkdir(parents=True, exist_ok=True)
@@ -2276,40 +2730,95 @@ class ContinuousLearningWorker:
                     suffix += 1
                 local_deterministic_tools.write_json_atomic_locked(sess_path, summ)
 
-                daily_path = hist_dir / f"daily-{today_key}.json"
-                daily_prev: dict[str, Any] = {}
-                if daily_path.is_file():
+                today_compact = today_key.replace("-", "")
+                reconstructed_cats: dict[str, float] = {k: 0.0 for k in daily_targets}
+                reconstructed_sessions: list[dict[str, Any]] = []
+                roles_today: set[str] = set()
+                files_today: set[str] = set()
+                lessons_today: set[str] = set()
+                comparable_today = 0
+                gains_today = 0
+                regressions_today = 0
+                transport_errors_today = 0
+                acquisitions_today = 0
+                total_elapsed_today = 0.0
+
+                for sp in sorted(hist_dir.glob(f"session-{today_compact}-*.json")):
                     try:
-                        daily_prev = json.loads(daily_path.read_text(encoding="utf-8"))
+                        sdata = json.loads(sp.read_text(encoding="utf-8"))
                     except (OSError, ValueError):
-                        daily_prev = {}
-                prev_sessions = list(daily_prev.get("sessions") or [])
-                prev_sessions.append({
-                    "file": sess_path.name,
-                    "started_at": started_iso,
-                    "session_at": summ["session_at"],
-                    "stop_reason": final_stop_reason,
-                    "elapsed_seconds": dur,
-                    "initiatives_executed": len(actions_log),
-                    "time_by_category_seconds": summ["time_by_category_seconds"],
-                    "verified_learning_summary": verified_learning_summary,
-                })
+                        continue
+                    if not isinstance(sdata, dict):
+                        continue
+                    s_cats = sdata.get("time_by_category_seconds") or {}
+                    for cat in daily_targets:
+                        val = s_cats.get(cat)
+                        if type(val) in (float, int) and math.isfinite(val) and val >= 0:
+                            reconstructed_cats[cat] = round(reconstructed_cats[cat] + float(val), 2)
+                    s_el = float(sdata.get("elapsed_seconds") or 0.0)
+                    if math.isfinite(s_el) and s_el >= 0:
+                        total_elapsed_today += s_el
+                    vls = sdata.get("verified_learning_summary") or {}
+                    roles_today.update(str(r) for r in (vls.get("roles_evaluated") or []) if r)
+                    files_today.update(str(f) for f in (sdata.get("files_produced") or []) if f)
+                    lessons_today.update(str(l) for l in (sdata.get("lessons_learned") or []) if l)
+                    comparable_today += int(vls.get("comparable_pairs") if "comparable_pairs" in vls else (vls.get("reserved_eval_pairs") or 0))
+                    gains_today += int(vls.get("observed_gains") or 0)
+                    regressions_today += int(vls.get("regressions") or 0)
+                    transport_errors_today += int(vls.get("transport_errors") or 0)
+                    acquisitions_today += int(vls.get("acquisitions_verified") or 0)
+                    reconstructed_sessions.append({
+                        "file": sp.name,
+                        "started_at": sdata.get("started_at"),
+                        "session_at": sdata.get("session_at"),
+                        "stop_reason": sdata.get("stop_reason"),
+                        "elapsed_seconds": sdata.get("elapsed_seconds"),
+                        "initiatives_executed": sdata.get("initiatives_executed"),
+                        "time_by_category_seconds": s_cats,
+                        "verified_learning_summary": vls,
+                    })
+
+                tot_cat = sum(reconstructed_cats.values())
+                reconstructed_shares = (
+                    {k: round(reconstructed_cats[k] / tot_cat, 4) for k in daily_targets}
+                    if tot_cat > 0.0 else {k: 0.0 for k in daily_targets}
+                )
+                for cat in daily_targets:
+                    daily_category_seconds[cat] = reconstructed_cats[cat]
+                summ["daily_time_by_category_seconds"] = dict(reconstructed_cats)
+                summ["daily_category_shares"] = dict(reconstructed_shares)
+                local_deterministic_tools.write_json_atomic_locked(sess_path, summ)
+
+                daily_path = hist_dir / f"daily-{today_key}.json"
                 daily_rollup = {
                     "date": today_key,
                     "updated_at": summ["session_at"],
-                    "sessions_count": len(prev_sessions),
-                    "total_elapsed_seconds": round(sum(float(s.get("elapsed_seconds") or 0.0) for s in prev_sessions), 2),
-                    "daily_time_by_category_seconds": summ["daily_time_by_category_seconds"],
-                    "daily_category_shares": summ["daily_category_shares"],
+                    "reconstructed_from_immutable_sessions": True,
+                    "sessions_count": len(reconstructed_sessions),
+                    "total_elapsed_seconds": round(total_elapsed_today, 2),
+                    "daily_time_by_category_seconds": reconstructed_cats,
+                    "daily_category_shares": reconstructed_shares,
                     "daily_category_targets": dict(daily_targets),
-                    "roles_evaluated_today": sorted(set(daily_prev.get("roles_evaluated_today") or []) | set(verified_learning_summary["roles_evaluated"])),
-                    "files_produced_today": sorted(set(daily_prev.get("files_produced_today") or []) | set(summ["files_produced"])),
-                    "lessons_learned_today": sorted(set(daily_prev.get("lessons_learned_today") or []) | set(summ["lessons_learned"])),
-                    "sessions": prev_sessions,
+                    "comparable_pairs_today": comparable_today,
+                    "observed_gains_today": gains_today,
+                    "regressions_today": regressions_today,
+                    "transport_errors_today": transport_errors_today,
+                    "acquisitions_verified_today": acquisitions_today,
+                    "roles_evaluated_today": sorted(roles_today),
+                    "files_produced_today": sorted(files_today),
+                    "lessons_learned_today": sorted(lessons_today),
+                    "sessions": reconstructed_sessions,
                 }
                 local_deterministic_tools.write_json_atomic_locked(daily_path, daily_rollup)
+                _checkpoint()
             except (OSError, ValueError):
                 pass
+
+            s_json = self.learning_dir / "session_summary.json"
+            s_md = self.learning_dir / "session_summary.md"
+            tmp = s_json.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(summ, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp.replace(s_json)
 
             shares = summ["daily_category_shares"]
             md_lines = [
@@ -2322,7 +2831,7 @@ class ContinuousLearningWorker:
                 f"- **Initiatives / actions** : {len(actions_log)}",
                 f"- **Erreurs réparées** : {errors_repaired}",
                 f"- **Leçons apprises** : {', '.join(summ['lessons_learned']) or 'aucune nouvelle'}",
-                f"- **Apprentissage réel vérifié (hors smoke tests/audits)** : {verified_learning_summary['verified_learning_actions']}/{verified_learning_summary['real_learning_actions']} action(s), {verified_learning_summary['reserved_eval_pairs']} paire(s) réservée(s), gains={verified_learning_summary['observed_gains']}",
+                f"- **Apprentissage réel vérifié (hors smoke tests/audits)** : {verified_learning_summary['comparable_pairs']} paire(s) comparable(s), gains={verified_learning_summary['observed_gains']}, régressions={verified_learning_summary['regressions']}, erreurs_transport={verified_learning_summary['transport_errors']}, acquisitions={verified_learning_summary['acquisitions_verified']}",
                 "",
                 "## Répartition temporelle du jour (cible 40/30/15/10/5)",
                 *[
@@ -2460,33 +2969,52 @@ class ContinuousLearningWorker:
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
                     try:
-                        res_eval = self.run_reserved_intellectual_slot(
+                        res_eval = self._run_due_retention_check(
                             model_call=model_call, pinned_model_call=pinned_model_call,
                         )
+                        if res_eval is None:
+                            res_eval = self.run_pedagogical_learning_cycle(
+                                model_call=model_call, pinned_model_call=pinned_model_call,
+                            )
                     except Exception as exc:
                         if _is_critical_session_error(exc):
                             raise
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                         _record_recoverable_mission_error(
                             mission_id="learning-reserved-eval", category="VERIFICATION_ERROR",
-                            context_summary="run_reserved_intellectual_slot", err_msg=err_txt,
+                            context_summary="run_pedagogical_learning_cycle", err_msg=err_txt,
                         )
-                        _record_action({"mode": "learning_reserved_eval", "ok": False, "error": err_txt})
+                        _record_action({
+                            "mode": "learning_reserved_eval",
+                            "ok": False,
+                            "comparable_pair": False,
+                            "transport_errors": 1,
+                            "error": err_txt,
+                        })
                         consecutive_failures += 1
                         did_work = True
                         continue
+                    is_comp = bool(res_eval.get("comparable_pair"))
                     _record_action({
                         "mode": "learning_reserved_eval",
                         "ok": bool(res_eval.get("ok")),
-                        "role": res_eval.get("role"),
+                        "role": res_eval.get("role") if is_comp else None,
+                        "attempted_role": res_eval.get("role"),
                         "family": res_eval.get("family"),
                         "case_id": res_eval.get("case_id"),
                         "paired_model": bool(res_eval.get("paired_model")),
+                        "comparable_pair": is_comp,
+                        "transport_errors": int(res_eval.get("transport_errors") or 0),
                         "observed_gain": bool(res_eval.get("observed_gain")),
+                        "regression": bool(res_eval.get("regression")),
+                        "acquisition_verified": bool(res_eval.get("acquisition_verified")),
+                        "retention_scheduled": [x.get("horizon") for x in (res_eval.get("retention_scheduled") or [])],
                     })
                     if res_eval.get("deliverable_rel_path"):
                         files_produced.append(str(res_eval["deliverable_rel_path"]))
-                    consecutive_failures = 0 if res_eval.get("paired_model") else (consecutive_failures + 1)
+                    if res_eval.get("promoted_memory_id"):
+                        lessons_learned.append(str(res_eval["promoted_memory_id"]))
+                    consecutive_failures = 0 if is_comp else (consecutive_failures + 1)
                     did_work = True
                     continue
 
@@ -2521,19 +3049,26 @@ class ContinuousLearningWorker:
                             mission_id="evolution-cycle", category="SYSTEM_ERROR",
                             context_summary="run_evolution_cycle", err_msg=err_txt,
                         )
-                        _record_action({"mode": "evolution", "ok": False, "error": err_txt})
+                        _record_action({"mode": "evolution", "ok": False, "comparable_pair": False, "transport_errors": 1, "error": err_txt})
                         consecutive_failures += 1
                         did_work = True
                         continue
                     real_lrn = evo.get("real_learning_verified") or {}
                     res_ev = real_lrn.get("reserved_eval") or {}
+                    evo_comp = bool(res_ev.get("comparable_pair"))
                     _record_action({
                         "mode": "evolution",
                         "ok": evo.get("ok"),
+                        "smoke_ok": evo.get("smoke_ok"),
+                        "learning_verified": bool(evo.get("learning_verified")),
                         "real_learning_counted": bool(real_lrn.get("counted_as_learning")),
-                        "role": res_ev.get("role"),
+                        "comparable_pair": evo_comp,
+                        "transport_errors": int(res_ev.get("transport_errors") or 0),
+                        "role": res_ev.get("role") if evo_comp else None,
+                        "attempted_role": res_ev.get("role"),
                         "family": res_ev.get("family"),
                         "observed_gain": bool(res_ev.get("observed_gain")),
+                        "regression": bool(res_ev.get("regression")),
                     })
                     files_produced.append("learning/evolution_report.json")
                     if res_ev.get("deliverable_rel_path"):
@@ -2786,19 +3321,26 @@ class ContinuousLearningWorker:
                             context_summary="run_evolution_cycle",
                             err_msg=err_txt,
                         )
-                        _record_action({"mode": "evolution", "ok": False, "error": err_txt})
+                        _record_action({"mode": "evolution", "ok": False, "comparable_pair": False, "transport_errors": 1, "error": err_txt})
                         consecutive_failures += 1
                         did_work = True
                         continue
                     real_lrn = evo.get("real_learning_verified") or {}
                     res_ev = real_lrn.get("reserved_eval") or {}
+                    evo_comp = bool(res_ev.get("comparable_pair"))
                     _record_action({
                         "mode": "evolution",
                         "ok": evo.get("ok"),
+                        "smoke_ok": evo.get("smoke_ok"),
+                        "learning_verified": bool(evo.get("learning_verified")),
                         "real_learning_counted": bool(real_lrn.get("counted_as_learning")),
-                        "role": res_ev.get("role"),
+                        "comparable_pair": evo_comp,
+                        "transport_errors": int(res_ev.get("transport_errors") or 0),
+                        "role": res_ev.get("role") if evo_comp else None,
+                        "attempted_role": res_ev.get("role"),
                         "family": res_ev.get("family"),
                         "observed_gain": bool(res_ev.get("observed_gain")),
+                        "regression": bool(res_ev.get("regression")),
                     })
                     files_produced.append("learning/evolution_report.json")
                     if res_ev.get("deliverable_rel_path"):
@@ -2989,9 +3531,11 @@ def _ollama_model_call(
         chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=route_exclude)
         # Exploit installed local models by proven strength & thermal endurance:
         # - ministral-3:8b: native non-CoT instruction follower (fast ~22-35s, stays <78C, reliable RFC 8259 JSON & Python)
+        # - mimo-v2.6:9b-q4_K_M triggers Ollama HTTP 500 under CPU-only (TEL99_OLLAMA_NUM_GPU=0) and emits non-Python prose on code tasks
+        cpu_only = str(os.environ.get("TEL99_OLLAMA_NUM_GPU", "")).strip() == "0"
         if is_json_discovery and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
             chosen_model = "ministral-3:8b"
-        elif is_code and chosen_model == "nemotron-3.5-bolt:e4b":
+        elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
             chosen_model = "ministral-3:8b"
     method_hint = _recall_verified_methods(prompt) if (is_json_discovery or is_code) else ""
     if is_json_discovery:

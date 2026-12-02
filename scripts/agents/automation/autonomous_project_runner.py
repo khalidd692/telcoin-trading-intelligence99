@@ -733,8 +733,14 @@ def build_requirements_manifest(
     }
 
 
+_PYTHON_AST_NODE_NAMES: frozenset[str] = frozenset(
+    name for name, obj in vars(ast).items()
+    if isinstance(obj, type) and issubclass(obj, ast.AST) and name != "AST"
+)
+
+
 def _check_symbol_extension_coherence(target_file: str, required_symbols: list[str]) -> list[str]:
-    """Reject incoherent contracts (e.g. Python class/def symbols required on a `.json` file)."""
+    """Reject incoherent contracts (e.g. Python class/def symbols required on a `.json` file or AST node class names)."""
     ext = Path(target_file).suffix.lower()
     issues: list[str] = []
     for sym in required_symbols:
@@ -746,7 +752,7 @@ def _check_symbol_extension_coherence(target_file: str, required_symbols: list[s
                 issues.append(f"incoherent symbol {s!r} for JSON data file {target_file!r}")
         elif ext == ".py":
             parts = _normalize_required_python_symbol(s).split(".")
-            if any(not part.isidentifier() or keyword.iskeyword(part) for part in parts):
+            if any(not part.isidentifier() or keyword.iskeyword(part) or part in _PYTHON_AST_NODE_NAMES for part in parts):
                 issues.append(f"incoherent AST symbol {s!r} for Python file {target_file!r}")
         elif ext == ".css":
             if s.startswith(("def ", "class ", "import ", "<html", "<!doctype")):
@@ -2360,6 +2366,35 @@ def _update_manifest_with_results(
     return manifest, all_mandatory_ok
 
 
+def _find_behavioral_upstream_implicated(
+    contracts: list[dict[str, Any]],
+    post_ver: dict[str, Any],
+    statuses: dict[str, str],
+) -> list[str]:
+    """Identify an ACCEPTED upstream `.py` module directly implicated by a behavioral test traceback."""
+    if post_ver.get("tests_ok"):
+        return []
+    out = str(post_ver.get("tests_output") or "")
+    behavioral_errors = (
+        "AttributeError", "TypeError", "KeyError", "ValueError",
+        "ZeroDivisionError", "IndexError", "NameError", "AssertionError",
+    )
+    if not any(err in out for err in behavioral_errors):
+        return []
+    # Match traceback frames pointing directly into a non-test upstream module
+    tb_files = [m.replace("\\", "/") for m in re.findall(r'File "([^"]+\.py)"', out)]
+    implicated: list[str] = []
+    for c in contracts:
+        tf = str(c.get("target_file") or "").replace("\\", "/")
+        if not tf.endswith(".py") or tf.startswith("tests/"):
+            continue
+        if statuses.get(c["id"]) != "ACCEPTED":
+            continue
+        if any(f.endswith("/" + tf) or f == tf for f in tb_files):
+            implicated.append(c["id"])
+    return implicated[:1]
+
+
 def _identify_implicated_missions(
     plan: dict[str, Any],
     post_ver: dict[str, Any],
@@ -3249,6 +3284,7 @@ def run_autonomous_project(
                 _run_window(window)
 
         replan_rounds_used = 0
+        upstream_reopens_used = 0
         replan_history: list[dict[str, Any]] = []
         _run_batched_queue()
 
@@ -3282,15 +3318,22 @@ def run_autonomous_project(
                 for c in contracts:
                     if c["target_file"].endswith(".py") and c["id"] not in implicated:
                         implicated.append(c["id"])
+            selective_upstream: list[str] = []
             if preserve_accepted:
                 implicated = [mid for mid in implicated if statuses.get(mid) != "ACCEPTED"]
+                # Bounded selective upstream reopen (max 1/run) when a real behavioral traceback implicates an ACCEPTED module
+                if upstream_reopens_used < 1 and not tests_ok:
+                    selective_upstream = _find_behavioral_upstream_implicated(contracts, post_ver, statuses)
+                    for up_mid in selective_upstream:
+                        if up_mid not in implicated:
+                            implicated.insert(0, up_mid)
             # Do not relaunch identical waves for missions that already hit terminal repetition/timeout/upstream caps
             terminal_markers = ("REPEATED_ATTEMPT:", "MISSION_TIMEOUT_CAP:", "UPSTREAM_OR_REPEATED_FAILURE:", "MISSION_BUDGET_CAP:")
             non_terminal_implicated: list[str] = []
             for mid in implicated:
                 att_file = attempts_dir / f"{mid}.json"
                 is_terminal = False
-                if att_file.is_file():
+                if att_file.is_file() and mid not in selective_upstream:
                     try:
                         att_rows = json.loads(att_file.read_text(encoding="utf-8", errors="replace")).get("attempts") or []
                         if att_rows:
@@ -3305,6 +3348,8 @@ def run_autonomous_project(
             if not implicated:
                 break
             replan_rounds_used += 1
+            if any(m in selective_upstream for m in implicated):
+                upstream_reopens_used += 1
             failed_req_summary = "; ".join(
                 f"{r['id']}({r.get('source_text', '')[:55]} | ev={r.get('evidence', [])[:2]} | tokens={r.get('behavior_tokens', [])[:8]})"
                 for r in failed_reqs[:4]
@@ -3321,6 +3366,7 @@ def run_autonomous_project(
             replan_history.append({
                 "round": replan_rounds_used,
                 "implicated_missions": implicated,
+                "selective_upstream_reopen": [m for m in selective_upstream if m in implicated],
                 "failed_requirements": [r["id"] for r in failed_reqs],
                 "reason": int_err[:400],
                 "at": _now_iso(),

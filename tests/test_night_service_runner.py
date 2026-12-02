@@ -336,6 +336,55 @@ class NightServiceRunnerTests(unittest.TestCase):
                 )
             self.assertEqual(rc_lock, 4)
 
+    def test_fail_closed_ac_missing_ram_unavailable_and_reprobe_error(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            state_root = Path(td)
+            (state_root / "learning").mkdir(parents=True, exist_ok=True)
+            empty_ps = state_root / "empty_power_supply"
+            empty_ps.mkdir(parents=True, exist_ok=True)
+
+            # 1. read_ac_online fails closed when no Mains sensor exists
+            orig_path = nsr.Path
+            with patch.object(nsr, "Path", side_effect=lambda p: empty_ps if str(p) == "/sys/class/power_supply" else orig_path(p)):
+                self.assertFalse(nsr.read_ac_online(ac_path=state_root / "missing_online"))
+
+            # 2. check_adaptive_readiness fails closed on missing RAM metric
+            ok_probe = {
+                "available_memory_mib": None,
+                "active_inference_leases_count": 0,
+                "ollama": {"reachable": True, "loaded_models": []},
+            }
+            from scripts.agents.automation import ide_coordination
+            with patch.object(ide_coordination, "owner_interactive_priority_active", return_value=False):
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                    probe_fn=lambda: dict(ok_probe),
+                )
+                self.assertFalse(ok)
+                self.assertEqual(reason, "ram_metric_unavailable")
+
+                # 3. check_adaptive_readiness fails closed when reprobe after unload raises
+                calls = {"n": 0}
+
+                def flaky_probe():
+                    calls["n"] += 1
+                    if calls["n"] == 1:
+                        return {
+                            "available_memory_mib": 9000,
+                            "active_inference_leases_count": 0,
+                            "ollama": {"reachable": True, "loaded_models": ["ministral-3:8b"]},
+                        }
+                    raise RuntimeError("reprobe socket reset")
+
+                ok2, reason2, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
+                    probe_fn=flaky_probe, unload_fn=lambda: True,
+                )
+                self.assertFalse(ok2)
+                self.assertIn("engine_reprobe_error:", reason2)
+
 
 if __name__ == "__main__":
     unittest.main()
