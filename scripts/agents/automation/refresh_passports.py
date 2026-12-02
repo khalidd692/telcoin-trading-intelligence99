@@ -301,10 +301,28 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
     g6_proven = bool(cl_state.get("g6_chain_proven") or cl_state.get("transfer_verified"))
     by_name = {spec.name: role for role, spec in team_config.role_catalog().items()}
 
+    learning_results: dict[str, list[dict[str, Any]]] = {}
+    for path in sorted((learning_dir / "mission_evidence").glob("init-q-????????.json")):
+        if path.is_symlink():
+            continue
+        evidence = _load(path)
+        if evidence.get("mission_id") != path.stem:
+            continue
+        for contribution in evidence.get("contributions") or []:
+            if not isinstance(contribution, dict) or not contribution.get("model"):
+                continue
+            name = contribution.get("role")
+            role = by_name.get(name, str(name).removeprefix("tel99-").replace("-", "_"))
+            learning_results.setdefault(role, []).append({
+                "mission_id": path.stem, "model": contribution["model"],
+                "mode": contribution.get("mode"), "ok": contribution.get("ok") is True,
+            })
+
     role_evidence: dict[str, dict[str, Any]] = {}
     linux_reval_by_role: dict[str, dict[str, Any]] = {}
     for role in team_config.role_catalog():
-        r_rows = [r for r in traj_rows if by_name.get(str(r.get("role")), str(r.get("role"))) == role]
+        r_rows = [r for r in traj_rows if r.get("project") != "learning-missions"
+                  and by_name.get(str(r.get("role")), str(r.get("role"))) == role]
         tot = len(r_rows)
         pas = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS")
         fp = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and not r.get("repairs"))
@@ -353,6 +371,12 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
             **linux_reval_by_role[role],
             "revalidated_level": linux_lvl,
             "revalidated_level_label": row.get("proven_level_label"),
+        }
+        results = learning_results.get(role, [])
+        row["learning_evolution"] = {
+            "observations": len(results),
+            "verified_contributions": sum(result["ok"] for result in results),
+            "results": results,
         }
         if hist_lvl > 0:
             row["historical_provenance"] = {

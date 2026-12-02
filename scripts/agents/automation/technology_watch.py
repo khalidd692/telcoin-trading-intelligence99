@@ -141,6 +141,8 @@ def _read_report(path: Path) -> dict:
             not isinstance(item.get(field), str) for field in ("id", "revision", "fingerprint", "title", "summary", "hardware", "verdict")
         ) or not isinstance(item.get("sources"), list) or not item["sources"]:
             raise ValueError("invalid stored Radar discovery")
+        if any(_source(url) != url for url in item["sources"]):
+            raise ValueError("invalid stored Radar source")
     return report
 
 
@@ -196,7 +198,7 @@ def ingest_daily(learning_dir: Path, source: Path, *, day: date, notify) -> dict
                   "invalid_history_reports": invalid_history}
         memory = MemoryStore(learning_dir / "memory")
         for item in discoveries:
-            if item["evidence_type"] != "verified_fact" or not item["candidate_for_benchmark"]:
+            if item["evidence_type"] != "verified_fact":
                 continue
             eid = "radar-source-" + item["fingerprint"][:20]
             if memory.get(COMMON_PROJECT, eid) is None:
@@ -205,7 +207,8 @@ def ingest_daily(learning_dir: Path, source: Path, *, day: date, notify) -> dict
                         f"published {item['published_on']}. Local qualification pending.")
                 memory.record(Entry(
                     id=eid, project=COMMON_PROJECT, kind="fact", title=f"Radar source · {item['id']}",
-                    body=body, tags=("radar", item["kind"], "benchmark-pending"), source=item["sources"][0],
+                    body=body, tags=("radar", item["kind"], "benchmark-pending")
+                    if item["candidate_for_benchmark"] else ("radar", item["kind"]), source=item["sources"][0],
                     author="tel99-monitoring", verified=True, verified_by="reviewed-public-source-metadata",
                 ), actor="daily-technology-watch")
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=watch_dir, delete=False) as stream:
@@ -235,3 +238,110 @@ def recent_reports(learning_dir: Path, *, limit: int = 14):
 
 def latest(learning_dir: Path) -> dict | None:
     return next(recent_reports(learning_dir), None)
+
+
+# Public metadata only. Tags and repository identities are checked before
+# publishing. Release notes and other remote prose never enter the pipeline.
+RELEASE_REPOSITORIES = {
+    "ollama/ollama": "inference",
+    "ggml-org/llama.cpp": "inference",
+    "huggingface/transformers": "software",
+}
+
+
+def _github_metadata(endpoint: str):
+    from scripts.agents.automation.github_mission_source import gh_json
+    return gh_json(endpoint, timeout=tools.bounded_timeout(6.0))
+
+
+def collect_release_batch(day: date, *, fetch=_github_metadata) -> dict:
+    """Collect and cross-check public releases through the existing GitHub collector."""
+    rows = []
+    for repository, kind in RELEASE_REPOSITORIES.items():
+        release = fetch(f"repos/{repository}/releases/latest")
+        tag = release.get("tag_name")
+        if (release.get("draft") is not False or release.get("prerelease") is not False
+                or not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", tag)):
+            raise ValueError(f"unverified stable release for {repository}")
+        url = f"https://github.com/{repository}/releases/tag/{tag}"
+        if release.get("html_url") != url or type(release.get("id")) is not int:
+            raise ValueError(f"unverified release identity for {repository}")
+        published = date.fromisoformat(release["published_at"].split("T", 1)[0])
+        if published > day:
+            raise ValueError(f"future release timestamp for {repository}")
+        if published < day - timedelta(days=14):
+            continue
+        metadata = fetch(f"repos/{repository}")
+        if (metadata.get("full_name") != repository or metadata.get("private") is not False
+                or metadata.get("html_url") != f"https://github.com/{repository}"):
+            raise ValueError(f"unverified public repository {repository}")
+        spdx = (metadata.get("license") or {}).get("spdx_id")
+        licensed = spdx in {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"}
+        rows.append({
+            "id": repository.lower(), "revision": tag, "kind": kind, "title": f"{repository} {tag}",
+            "summary": f"Publication stable de {repository} signalée par GitHub le {published.isoformat()}.",
+            "author": repository.split("/", 1)[0],
+            "license": spdx if licensed else "Licence non qualifiée par le collecteur.",
+            "availability": "Release publique. Aucun binaire ou poids téléchargé.",
+            "terms": "Vérifier la licence du tag et des artefacts avant toute réutilisation.",
+            "quota": "Accès au code public. Aucun quota d’inférence qualifié.",
+            "cost": "Code disponible sans paiement de licence." if licensed else "Coût d’utilisation non qualifié.",
+            "evidence": f"GitHub Release {release['id']}, tag {tag}, dépôt public correspondant.",
+            "confidence_basis": "Publication et identité du dépôt vérifiées par deux réponses de l’API officielle.",
+            "hardware": "Compatibilité, mémoire, débit CPU/Vulkan et énergie TEL99 à mesurer.",
+            "benefits": "Le tag public permet de comparer cette version à la référence installée.",
+            "limits": "Aucun gain de performance ou de qualité locale attribué à cette publication.",
+            "risks": "Compatibilité et provenance des artefacts à valider avant exécution.",
+            "comparison": "Aucune mesure comparative locale disponible pour ce tag.",
+            "action": "Examiner le changement puis qualifier sur les ressources déjà autorisées.",
+            "reproducibility": "Conserver le tag, le profil matériel et les mesures de référence.",
+            "published_on": published.isoformat(), "updated_on": None,
+            "sources": [url, metadata["html_url"]],
+            "evidence_type": "verified_fact", "hardware_status": "unmeasured",
+            "zero_cost_verified": licensed,
+        })
+    return {"schema_version": 1, "reviewed_on": day.isoformat(), "discoveries": rows}
+
+
+def run_daily(learning_dir: Path, *, day: date, notify, source: Path | None = None, collector=None) -> dict:
+    """Use a reviewed export when present, otherwise collect on the live entry point."""
+    default_source = learning_dir / "radar-input.json"
+    existing = (learning_dir / "radar" / f"{day.isoformat()}.json").is_file()
+    if source is not None or existing:
+        return ingest_daily(learning_dir, source or default_source, day=day, notify=notify)
+    if default_source.exists() or default_source.is_symlink():
+        batch = _read_import(default_source)
+        if batch.get("reviewed_on") == day.isoformat() or collector is None:
+            return ingest_daily(learning_dir, default_source, day=day, notify=notify)
+    if collector is None:
+        retry_alerts(learning_dir, notify)
+        return {"ok": False, "status": "collector_input_missing"}
+
+    retry_alerts(learning_dir, notify)
+    batch = collector(day)
+    learning_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="radar-collect-", dir=learning_dir) as temporary:
+        transfer = Path(temporary) / "collected.json"
+        transfer.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+        return ingest_daily(learning_dir, transfer, day=day, notify=notify)
+
+
+def history_index(learning_dir: Path) -> list[dict]:
+    return [
+        {"day": row["day"], "discoveries": len(row["discoveries"]), "duplicates": row.get("duplicates", 0)}
+        for row in recent_reports(learning_dir)
+    ]
+
+
+def export_benchmark_candidates(state_root: Path) -> Path:
+    """Publish a read-only handoff for Smart Max. Only evaluated models enter its rankings."""
+    from scripts.agents.automation.provider_router import radar_benchmark_candidates
+
+    radar_dir = state_root / "learning" / "radar"
+    target = radar_dir / "benchmark_candidates.json"
+    if radar_dir.is_symlink() or target.with_suffix(".json.lock").is_symlink():
+        raise ValueError("Radar benchmark export must remain in the learning directory")
+    return tools.write_json_atomic_locked(target, {
+        "schema_version": 1,
+        "candidates": radar_benchmark_candidates(state_root),
+    })

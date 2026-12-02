@@ -696,8 +696,18 @@
     $("radarDailyStatus").textContent = watch
       ? `Veille du ${watch.day} · ${discoveries.length} découverte(s) · ${(r.benchmark_candidates || []).length} à évaluer`
       : "Aucun lot de veille vérifié disponible.";
-    $("radarDiscoveries").replaceChildren(...discoveries.map((item) =>
-      mk("li", "", `${item.verdict} · ${item.title} — ${item.summary} ${item.hardware}`)));
+    $("radarDiscoveries").replaceChildren(...discoveries.map((item) => {
+      const row = mk("li", "", `${item.verdict} · ${item.title} — ${item.summary} ${item.hardware}`);
+      (item.sources || []).forEach((source, i) => {
+        if (typeof source !== "string" || !source.startsWith("https://")) return;
+        const link = mk("a", "", `Source ${i + 1}`);
+        link.href = source;
+        link.rel = "noopener noreferrer";
+        link.target = "_blank";
+        row.append(" ", link);
+      });
+      return row;
+    }));
 
     renderMorningBrief();
   }

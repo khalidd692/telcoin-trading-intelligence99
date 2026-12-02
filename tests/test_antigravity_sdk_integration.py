@@ -103,9 +103,16 @@ class AntigravitySDKBackendUnitTests(unittest.TestCase):
             "claude": lambda: {"provider": "claude", "available": False, "billing_class": "BILLING_UNVERIFIED", "quota_status": "EXCLUDED_BY_POLICY", "models": []},
             "gemini": lambda: {"provider": "gemini", "available": False, "billing_class": "NOT_INSTALLED", "quota_status": "NOT_INSTALLED", "models": []},
             "kilo": lambda: {"provider": "kilo", "available": False, "billing_class": "FREE_GATEWAY", "quota_status": "EXCLUDED_BY_POLICY", "models": []},
+            **{
+                name: (lambda provider=name: {
+                    "provider": provider, "available": False, "models": [],
+                    "billing_class": "FREE_CLOUD_VERIFIED", "quota_status": "UNAVAILABLE",
+                })
+                for name in ("groq", "openrouter")
+            },
         })
         self.assertIn("sdk_backend", inv)
-        self.assertEqual(set(inv["providers"].keys()), {"ollama", "codex", "agy", "claude", "gemini", "kilo"})
+        self.assertEqual(set(inv["providers"]), {"ollama", "codex", "agy", "claude", "gemini", "kilo", "groq", "openrouter"})
         adapter = provider_router.build_adapter(
             {"provider": "ollama", "served_model": "gemma4:e4b-tel99-8k"},
             use_sdk_backend=True,

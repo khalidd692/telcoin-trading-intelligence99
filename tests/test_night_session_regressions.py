@@ -154,3 +154,28 @@ class NightSessionRegressions(unittest.TestCase):
                         project_dir=project, allow_plan_revision=True, custom_executor=suspend,
                     )
                 revise.assert_called_once()
+
+
+class OwnerLearningDispatchTests(unittest.TestCase):
+    def test_verified_evidence_dispatch_bypasses_proposal_and_replays_awaiting_item(self):
+        from scripts.agents.automation import learning_missions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            q = w.load_mission_queue()
+            q["items"] = [{"id": learning_missions.LOGIC, "domain": "learning_evolution",
+                           "status": "AWAITING_EVIDENCE", "source": "owner", "title": "DAG"}]
+            w.save_mission_queue(q)
+            with (patch.object(w, "can_run_background", return_value=(True, "ready")),
+                  patch.object(w, "run_proactive_cycle") as proposal,
+                  patch.object(worker, "_notify_owner_local"),
+                  patch.object(learning_missions, "execute", side_effect=[
+                      {"ok": False, "status": "DEFERRED"},
+                      {"ok": True, "status": "VERIFIED"},
+                  ])):
+                first = w.run_autonomous_session(authorized_snapshot={}, max_initiatives=1, model_call=lambda *_: "")
+                self.assertEqual(first["actions"][0]["status"], "DEFERRED")
+                self.assertEqual(w.load_mission_queue()["items"][0]["status"], "AWAITING_EVIDENCE")
+                w.run_autonomous_session(authorized_snapshot={}, max_initiatives=1, model_call=lambda *_: "")
+            proposal.assert_not_called()
+            self.assertEqual(w.load_mission_queue()["items"][0]["status"], "DONE")

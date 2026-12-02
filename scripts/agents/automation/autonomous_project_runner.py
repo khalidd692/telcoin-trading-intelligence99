@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 import hashlib
@@ -65,6 +67,7 @@ from scripts.agents.native.provider import ProviderError
 LOCAL_MODEL = "gemma4:e4b-tel99-8k"
 SKILLS_DIR = ROOT / ".agents" / "skills"
 _USE_BWRAP_SANDBOX = os.environ.get("TEL99_BWRAP_SANDBOX", "") == "1"
+_FORCED_BWRAP = ContextVar("project_bwrap", default=False)
 SHARED_MEM_DIR = (
     (ide_coordination.default_coordination_state_root() / "learning" / "memory")
     if sys.platform.startswith("linux")
@@ -417,6 +420,19 @@ def run_python_in_bwrap_sandbox(
             }
 
 
+@contextmanager
+def project_bwrap_backend(enabled: bool):
+    """Select the sandbox for one project invocation without changing process environment."""
+    if not enabled:
+        yield
+        return
+    token = _FORCED_BWRAP.set(True)
+    try:
+        yield
+    finally:
+        _FORCED_BWRAP.reset(token)
+
+
 def _exec_python_isolated(
     project_root: Path,
     python_args: list[str],
@@ -430,7 +446,7 @@ def _exec_python_isolated(
     if require_sandbox:
         started = time.monotonic()
         try:
-            if _USE_BWRAP_SANDBOX or os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
+            if _FORCED_BWRAP.get() or _USE_BWRAP_SANDBOX or os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
                 return run_python_in_bwrap_sandbox(project_root, python_args, timeout=timeout)
             return run_python_in_docker_sandbox(project_root, python_args, timeout=timeout, image=sandbox_image)
         finally:
@@ -2395,6 +2411,7 @@ def run_autonomous_project(
     explicit_specialist: str | None = None,
     resume_rejected: bool = False,
     allow_plan_revision: bool = False,
+    repair_invalid_plan: bool = False,
     require_sandbox: bool = True,
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE,
     max_replan_rounds: int = MAX_REPLAN_ROUNDS,
@@ -2504,8 +2521,8 @@ def run_autonomous_project(
                     "expected_goal_sha256": old_goal_sha,
                     "provided_goal_sha256": goal_sha,
                 }
-            invalid_sealed_plan = allow_plan_revision and not verify_plan_independent(old_plan, manifest)["ok"]
-            if allow_plan_revision and (goal_changed or scope_changed or invalid_sealed_plan):
+            invalid_sealed_plan = (allow_plan_revision or repair_invalid_plan) and not verify_plan_independent(old_plan, manifest)["ok"]
+            if (allow_plan_revision and (goal_changed or scope_changed)) or invalid_sealed_plan:
                 new_plan, coord_trace = generate_plan_with_coordinator(
                     goal_text=goal_text,
                     project_root=kit.root,
@@ -2562,7 +2579,10 @@ def run_autonomous_project(
         # Failures are diagnostic evidence. The delivery gate below owns memory promotion.
         flib = metacognition.FailureLibrary(kit.artifacts)
 
-        missions_report: dict[str, Any] = dict(prior_delivery.get("missions") or {})
+        missions_report: dict[str, Any] = {
+            mid: {**report, "accepted_decode_seconds": None}
+            for mid, report in (prior_delivery.get("missions") or {}).items()
+        }
         total_cloud_calls = int(coord_trace.get("cloud_calls") or 0)
         pending_memory_entries: list[Entry] = []
         integration_feedback: dict[str, str] = {}
@@ -2856,7 +2876,12 @@ def run_autonomous_project(
                     )
                     agents_called.add(spec_name)
                     total_cloud_calls += cc
+                    completion = _meta.get("native_metadata") or _meta
+                    if completion.get("done_reason") in {"length", "incomplete_think", "unload"} or completion.get("thinking_incomplete"):
+                        raise ValueError("truncated_output: provider did not finish the contribution")
                     code = _unwrap_deliverable_text(raw, ext)
+                    if not code.strip():
+                        raise ValueError("truncated_output: empty contribution")
                     fp = smart_repair.code_fingerprint(code)
                     repeated = smart_repair.detect_repeated_attempt(code, prior_hashes)
                     prior_hashes.append(fp)
@@ -2918,7 +2943,7 @@ def run_autonomous_project(
                     "seconds": round(time.monotonic() - t0, 2),
                     "generation": {
                         key: _meta[key] for key in (
-                            "done_reason", "eval_count", "load_duration_seconds",
+                            "done_reason", "continuations", "eval_count", "load_duration_seconds",
                             "prompt_eval_duration_seconds", "eval_duration_seconds",
                         ) if key in _meta
                     },
@@ -2983,7 +3008,7 @@ def run_autonomous_project(
                     meta_cat = "PERMISSION_ERROR"
                 elif "providererror" in err_low or "timed out" in err_low or "unavailable" in err_low or "busy" in err_low:
                     meta_cat = "ENGINE_ERROR"
-                elif "unbalanced" in err_low or "never closed" in err_low or "unterminated" in err_low:
+                elif any(marker in err_low for marker in ("truncated_output", "unbalanced", "never closed", "unterminated")):
                     meta_cat = "TRUNCATED_OUTPUT"
                 elif "repeated_attempt" in err_low:
                     meta_cat = "INEFFECTIVE_REPAIR"
@@ -3031,6 +3056,15 @@ def run_autonomous_project(
             artifact_text = target_path.read_text(encoding="utf-8", errors="replace") if target_path.is_file() else ""
             file_sha = hashlib.sha256(artifact_text.encode("utf-8")).hexdigest()
             prev_conf = (missions_report.get(mid) or {}).get("confidence_estimate")
+            last_attempt = attempts_log[-1] if attempts_log else {}
+            generation = last_attempt.get("generation") or {}
+            accepted_decode_seconds = (
+                generation.get("eval_duration_seconds")
+                if last_ver.get("ok") and last_attempt.get("provider") == "ollama"
+                and generation.get("done_reason") == "stop" and not generation.get("continuations")
+                and not any(check.startswith("smart_repair:") for check in last_ver.get("checks_passed", ()))
+                else None
+            )
             missions_report[mid] = {
                 "id": mid,
                 "target_file": target_rel,
@@ -3046,6 +3080,7 @@ def run_autonomous_project(
                 "error": last_ver.get("error"),
                 "duration_seconds": m_dur,
                 "confidence_estimate": prev_conf,
+                "accepted_decode_seconds": accepted_decode_seconds,
                 "attempts_log": attempts_log,
             }
             return {

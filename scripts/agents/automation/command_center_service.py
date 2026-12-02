@@ -263,9 +263,9 @@ def plan_dialogue_delegation(text: str, *, mode: str, team_mode: bool) -> int:
     return 0
 
 
-def get_enriched_team_catalog() -> list[dict[str, Any]]:
+def get_enriched_team_catalog(*, include_routes: bool = True) -> list[dict[str, Any]]:
     """Return all 12 official TEL99 agents with French metadata, real passport levels, and V3/V4 scores."""
-    overview = agent_cli.get_team_overview()
+    overview = agent_cli.get_team_overview(include_routes=include_routes)
     v3 = _read_json_safe(BENCH_STATE / "artifacts" / "unseen_v3_report.json") or {}
     v4 = _read_json_safe(BENCH_STATE / "artifacts" / "unseen_v4_report.json") or {}
     v3_loc_by_role = ((v3.get("local_after") or {}).get("by_role") or {}) if isinstance(v3, dict) else {}
@@ -339,7 +339,7 @@ def build_factual_team_grounding_block() -> str:
 
     Never invents unverified numbers (never claims 'Sécurité 100%'); marks uncompleted evaluations honestly.
     """
-    team = get_enriched_team_catalog()
+    team = get_enriched_team_catalog(include_routes=False)
     roster_lines = [
         f"- {a['label_fr']} (`{a['name']}`, rôle `{a['role']}`): {a['tagline']}"
         for a in team
@@ -1650,18 +1650,23 @@ class CommandCenterService:
         }
         from scripts.agents.automation import technology_watch
 
+        live = os.environ.get("TEL99_LIVE_PROBES") != "0"
+        radar_service = _probe_ai_radar_live(8780) if live else {
+            "online": False, "http_status": None, "url": "http://127.0.0.1:8780/", "probed": False,
+        }
         ai_radar = {
-            **_probe_ai_radar_live(8780),
+            **radar_service,
             "daily_watch": technology_watch.latest(self.state_root / "learning"),
+            "history": technology_watch.history_index(self.state_root / "learning"),
             "benchmark_candidates": provider_router.radar_benchmark_candidates(self.state_root),
         }
-        engines = ide_coordination.probe_local_engines()
+        engines = ide_coordination.probe_local_engines(state_root=self.state_root) if live else {}
         leases = ide_coordination.active_leases(self.state_root)
 
         return {
             "schema_version": 1,
             "generated_at": _now_iso(),
-            "team": get_enriched_team_catalog(),
+            "team": get_enriched_team_catalog(include_routes=live),
             "conversations": self.list_conversations(),
             "chat_jobs": self.list_jobs(limit=15),
             "projects": self.list_projects(),

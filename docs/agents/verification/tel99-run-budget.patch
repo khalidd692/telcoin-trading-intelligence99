@@ -1,0 +1,64 @@
+--- a/tel99-run
++++ b/tel99-run
+@@ -1,4 +1,6 @@
+ #!/usr/bin/python3
++import math
++import os
+ import sys
+ import time
+ import fcntl
+@@ -32,6 +34,11 @@
+ 
+ def set_boost(value):
+     if boost.read_text().strip() != str(value):
++        if os.environ.get("TEL99_SESSION_WRAPPER_BUDGET_SECONDS") is not None:
++            nnp = next((line.split()[-1] for line in Path("/proc/self/status").read_text().splitlines()
++                        if line.startswith("NoNewPrivs:")), None)
++            if nnp == "1":
++                raise RuntimeError("Profil IA requis avant le service NoNewPrivileges (turbo doit être à 0)")
+         subprocess.run(
+             ["sudo", "-n", "/usr/local/sbin/tel99-boost", str(value)],
+             check=True
+@@ -48,7 +55,10 @@
+     raise SystemExit("Usage : tel99-run auto|ia|performance commande")
+ 
+ name = Path(args[0]).name
+-inference = name in ("llama-cli", "llama-bench", "llama-server")
++inference = (
++    name in ("llama-cli", "llama-bench", "llama-server")
++    or os.environ.get("TEL99_SESSION_WRAPPER_BUDGET_SECONDS") is not None
++)
+ 
+ cpu_only = (
+     "none" in args
+@@ -59,8 +69,29 @@
+     )
+ )
+ 
++def acquire_profile(lock):
++    configured = os.environ.get("TEL99_SESSION_WRAPPER_BUDGET_SECONDS")
++    if configured is None:
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        return True
++    budget = float(configured)
++    if not math.isfinite(budget) or not 0 < budget <= 7200:
++        raise ValueError("Invalid TEL99 session budget")
++    deadline = time.monotonic() + budget
++    os.environ["TEL99_SESSION_DEADLINE_MONOTONIC"] = str(deadline)
++    while (remaining := deadline - time.monotonic()) > 0:
++        try:
++            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            return True
++        except BlockingIOError:
++            time.sleep(min(0.25, remaining))
++    return False
++
++
+ with (base / "profile.lock").open("a") as lock:
+-    fcntl.flock(lock, fcntl.LOCK_EX)
++    if not acquire_profile(lock):
++        log("Session differee : budget epuise en attente du profil")
++        sys.exit(0)
+ 
+     old = boost.read_text().strip()
+     p = None

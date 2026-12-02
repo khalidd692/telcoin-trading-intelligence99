@@ -67,9 +67,15 @@ def _resolve_passports_path() -> Path | None:
     return None
 
 
-def get_team_overview() -> dict[str, Any]:
+def get_team_overview(*, include_routes: bool = True) -> dict[str, Any]:
     """Return structured status of all 12 official TEL99 agents with verified passport levels."""
     specs = specialist_dispatch.list_specialists()
+    inventory = None
+    if include_routes and os.environ.get("TEL99_LINUX_LOCAL") != "0" and sys.platform.startswith("linux"):
+        inventory = provider_router._probe_ollama()
+    linux_routes = inventory is not None and (
+        os.environ.get("TEL99_LINUX_LOCAL") == "1" or provider_router.has_linux_local_models(inventory)
+    )
     passports_by_role: dict[str, dict[str, Any]] = {}
     p_path = _resolve_passports_path()
     if p_path is not None:
@@ -96,8 +102,8 @@ def get_team_overview() -> dict[str, Any]:
         linux_reval = p.get("linux_revalidated") or {}
         skill_name = f"tel99-role-{role.replace('_', '-')}"
         routed_model = (
-            provider_router.resolve_local_model_for_role(role)[0]
-            if _linux_local_enabled()
+            provider_router.resolve_local_model_for_role(role, inventory=inventory)[0]
+            if linux_routes
             else LOCAL_MODEL
         )
         agents.append({
