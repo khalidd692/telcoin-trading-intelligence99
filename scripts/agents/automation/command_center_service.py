@@ -264,7 +264,7 @@ def plan_dialogue_delegation(text: str, *, mode: str, team_mode: bool) -> int:
 
 
 def get_enriched_team_catalog(*, include_routes: bool = True) -> list[dict[str, Any]]:
-    """Return all 12 official TEL99 agents with French metadata, real passport levels, and V3/V4 scores."""
+    """Return all 12 official TEL99 agents with French metadata, real passport levels, and Linux/V3/V4 scores."""
     overview = agent_cli.get_team_overview(include_routes=include_routes)
     v3 = _read_json_safe(BENCH_STATE / "artifacts" / "unseen_v3_report.json") or {}
     v4 = _read_json_safe(BENCH_STATE / "artifacts" / "unseen_v4_report.json") or {}
@@ -272,6 +272,19 @@ def get_enriched_team_catalog(*, include_routes: bool = True) -> list[dict[str, 
     v3_hyb_by_role = ((v3.get("hybrid_after") or {}).get("by_role") or {}) if isinstance(v3, dict) else {}
     v4_loc_by_role = ((v4.get("local") or {}).get("by_role") or {}) if isinstance(v4, dict) else {}
     spec_map = team_config.role_catalog()
+
+    # Load real Linux passports (if present) for per-role revalidated metrics & evolution observations
+    passports_by_role: dict[str, dict[str, Any]] = {}
+    pp_path = agent_cli._resolve_passports_path()
+    if pp_path is not None:
+        pp_data = _read_json_safe(pp_path) or {}
+        if isinstance(pp_data, dict):
+            for entry in (pp_data.get("passports") or pp_data.get("agents") or []):
+                if isinstance(entry, dict):
+                    ident = entry.get("identity") or {}
+                    r = ident.get("role")
+                    if isinstance(r, str) and r:
+                        passports_by_role[r] = entry
 
     agents: list[dict[str, Any]] = []
     for row in overview.get("agents") or []:
@@ -282,6 +295,7 @@ def get_enriched_team_catalog(*, include_routes: bool = True) -> list[dict[str, 
             "avatar": role[:3].upper(),
         }
         spec = spec_map.get(role)
+        pp_entry = passports_by_role.get(role) or {}
         agents.append({
             **row,
             "label_fr": fr["label_fr"],
@@ -292,6 +306,9 @@ def get_enriched_team_catalog(*, include_routes: bool = True) -> list[dict[str, 
             "v3_local": v3_loc_by_role.get(role),
             "v3_hybrid": v3_hyb_by_role.get(role),
             "v4_local": v4_loc_by_role.get(role),
+            "linux_revalidated": pp_entry.get("linux_revalidated"),
+            "learning_evolution": pp_entry.get("learning_evolution"),
+            "passport_last_evaluated_at": pp_entry.get("last_evaluated_at"),
         })
     return agents
 
@@ -1313,13 +1330,19 @@ class CommandCenterService:
         data = _read_json_safe(self.registry_path)
         items = list(data.get("projects") or []) if isinstance(data, dict) else []
         known_paths = {str(Path(it["path"]).resolve()).lower() for it in items if isinstance(it, dict) and it.get("path")}
-        # Auto-discover well-known Desktop projects without overwriting user entries
-        for default_dir in (
+        # Auto-discover well-known Desktop projects + Linux autonomous projects without overwriting user entries
+        discovered_dirs: list[Path] = [
             DESKTOP / "TEL99_BUDGET_FAMILIAL_V2",
             DESKTOP / "TEL99_GENERALIZATION_NOTES",
             DESKTOP / "TEL99_BUDGET_FAMILIAL",
             AI_RADAR_DIR,
-        ):
+        ]
+        state_projects_dir = self.state_root / "projects"
+        if state_projects_dir.is_dir():
+            for child in sorted(state_projects_dir.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    discovered_dirs.append(child)
+        for default_dir in discovered_dirs:
             if default_dir.is_dir():
                 rp = str(default_dir.resolve())
                 if rp.lower() not in known_paths:
@@ -1643,6 +1666,141 @@ class CommandCenterService:
                     pass
 
         docker_ready, docker_reason = autonomous_project_runner.check_docker_sandbox_ready()
+        bwrap_ready, bwrap_reason = autonomous_project_runner.check_bwrap_sandbox_ready()
+        thermals: dict[str, Any] = {"cpu_c": None, "gpu_c": None, "ac_online": None}
+        if sys.platform.startswith("linux"):
+            try:
+                from scripts.agents.automation import night_service_runner
+                c_t, g_t = night_service_runner.read_temps()
+                thermals = {
+                    "cpu_c": round(float(c_t), 1),
+                    "gpu_c": round(float(g_t), 1),
+                    "ac_online": bool(night_service_runner.read_ac_online()),
+                }
+            except Exception:
+                pass
+
+        # Real Linux autonomous supervision data (read-only disk reads, ZERO LLM calls)
+        learning_dir = self.state_root / "learning"
+        active_task = _read_json_safe(learning_dir / "active_task_status.json") or {}
+        latest_session = _read_json_safe(learning_dir / "session_summary.json") or {}
+        adaptive_cadence = _read_json_safe(learning_dir / "adaptive_cadence_state.json") or {}
+        evolution_report = _read_json_safe(learning_dir / "evolution_report.json") or {}
+        if not isinstance(evolution_report, dict):
+            evolution_report = {}
+
+        # Agent Academy live curriculum audit (pure deterministic, 0 LLM calls)
+        academy_curriculum = evolution_report.get("agent_academy")
+        if not isinstance(academy_curriculum, dict):
+            try:
+                from scripts.agents.automation import agent_academy
+                academy_curriculum = agent_academy.audit_12_roles_curriculum()
+            except Exception:
+                academy_curriculum = {}
+
+        # Evolution mission receipts (mission_evidence/*.json)
+        evo_items: list[dict[str, Any]] = []
+        ev_dir = learning_dir / "mission_evidence"
+        if ev_dir.is_dir():
+            for p in sorted(ev_dir.glob("*.json")):
+                rec = _read_json_safe(p)
+                if isinstance(rec, dict) and rec.get("mission_id"):
+                    contribs = rec.get("contributions") or []
+                    evo_items.append({
+                        "mission_id": rec.get("mission_id"),
+                        "status": rec.get("status"),
+                        "ok": bool(rec.get("ok")),
+                        "roles": sorted({str(c.get("role")) for c in contribs if isinstance(c, dict) and c.get("role")}),
+                        "models": sorted({str(c.get("model")) for c in contribs if isinstance(c, dict) and c.get("model")}),
+                        "observed_gain": bool((rec.get("proof") or {}).get("observed_gain")),
+                    })
+        evolution_missions = {
+            "total": len(evo_items),
+            "verified": sum(1 for x in evo_items if x["ok"]),
+            "failed": sum(1 for x in evo_items if not x["ok"]),
+            "items": evo_items,
+        }
+
+        # Reserved unseen evaluations (reserved_eval_receipts.jsonl)
+        reserved_rows: list[dict[str, Any]] = []
+        res_ev_path = learning_dir / "reserved_eval_receipts.jsonl"
+        if res_ev_path.is_file():
+            try:
+                for line in res_ev_path.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]:
+                    if line.strip():
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            reserved_rows.append(obj)
+            except (OSError, ValueError):
+                pass
+        reserved_evals = {
+            "total_pairs": len(reserved_rows),
+            "paired_models": sum(1 for r in reserved_rows if r.get("paired_model")),
+            "observed_gains": sum(1 for r in reserved_rows if r.get("observed_gain")),
+            "recent": list(reversed(reserved_rows[-10:])),
+        }
+
+        # Mission queue summary & blockers
+        q_raw = _read_json_safe(learning_dir / "dynamic_mission_queue.json") or {}
+        q_items = q_raw.get("items") if isinstance(q_raw, dict) and isinstance(q_raw.get("items"), list) else []
+        by_status: dict[str, int] = {}
+        blocked_items: list[dict[str, Any]] = []
+        for qi in q_items:
+            if not isinstance(qi, dict):
+                continue
+            st_k = str(qi.get("status") or "UNKNOWN")
+            by_status[st_k] = by_status.get(st_k, 0) + 1
+            if st_k in ("BLOCKED", "BLOCKED_SKIPPED", "FAILED_VERIFICATION"):
+                blocked_items.append({
+                    "id": qi.get("id"),
+                    "status": st_k,
+                    "domain": qi.get("domain"),
+                    "title": qi.get("title") or qi.get("objective") or "",
+                    "last_error": str(qi.get("last_error") or "")[:180],
+                    "repair_cycles": int(qi.get("repair_cycles") or 0),
+                    "updated_at": qi.get("updated_at"),
+                })
+
+        # Failure library (recent blockers/incidents)
+        fl_raw = _read_json_safe(learning_dir / "failure_library.json")
+        fl_list = fl_raw if isinstance(fl_raw, list) else []
+        recent_failures = [
+            {
+                "id": f.get("id"),
+                "at": f.get("recorded_at") or f.get("created_at"),
+                "project": f.get("project"),
+                "mission_id": f.get("mission_id"),
+                "category": f.get("category"),
+                "cause": str(f.get("cause") or "")[:180],
+                "cause_confirmed": bool(f.get("cause_confirmed")),
+            }
+            for f in reversed(fl_list[-12:])
+            if isinstance(f, dict)
+        ]
+
+        # Notifications (notifications.jsonl)
+        notif_rows: list[dict[str, Any]] = []
+        notif_path = learning_dir / "notifications.jsonl"
+        if notif_path.is_file():
+            try:
+                for line in notif_path.read_text(encoding="utf-8", errors="replace").splitlines()[-25:]:
+                    if line.strip():
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            notif_rows.append(obj)
+            except (OSError, ValueError):
+                pass
+        notifications = list(reversed(notif_rows[-20:]))
+
+        # Daily reports & session history (session_history/daily-*.json)
+        daily_reports: list[dict[str, Any]] = []
+        hist_dir = learning_dir / "session_history"
+        if hist_dir.is_dir():
+            for dp in sorted(hist_dir.glob("daily-*.json"), reverse=True)[:7]:
+                d_obj = _read_json_safe(dp)
+                if isinstance(d_obj, dict):
+                    daily_reports.append(d_obj)
+
         budget_ledger = provider_router.CloudBudgetLedger()
         cloud_budgets = {
             "groq": budget_ledger.status("groq"),
@@ -1675,6 +1833,35 @@ class CommandCenterService:
                 "ready": docker_ready,
                 "reason": docker_reason,
                 "image": autonomous_project_runner.DEFAULT_SANDBOX_IMAGE,
+            },
+            "bwrap_sandbox": {
+                "ready": bwrap_ready,
+                "reason": bwrap_reason,
+            },
+            "thermals": thermals,
+            "autonomous_supervision": {
+                "active_task": active_task if isinstance(active_task, dict) else {},
+                "latest_session": latest_session if isinstance(latest_session, dict) else {},
+                "adaptive_cadence": adaptive_cadence if isinstance(adaptive_cadence, dict) else {},
+                "daily_reports": daily_reports,
+                "mission_queue": {
+                    "total": len(q_items),
+                    "by_status": by_status,
+                    "blocked_items": blocked_items,
+                },
+                "evolution_missions": evolution_missions,
+                "reserved_evals": reserved_evals,
+                "evolution_report": {
+                    "ok": evolution_report.get("ok"),
+                    "executed_at": evolution_report.get("executed_at"),
+                    "duration_seconds": evolution_report.get("duration_seconds"),
+                    "smoke_checks_only": evolution_report.get("smoke_checks_only"),
+                    "real_learning_verified": evolution_report.get("real_learning_verified"),
+                    "champion_challenger": evolution_report.get("champion_challenger"),
+                },
+                "academy_curriculum": academy_curriculum,
+                "recent_failures": recent_failures,
+                "notifications": notifications,
             },
             "engines": engines,
             "leases": leases,

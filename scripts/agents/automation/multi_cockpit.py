@@ -182,6 +182,20 @@ HTML = r"""<!doctype html>
     <section id="view-activity" class="view-panel">
       <div class="section-header"><h2>Activité en direct &amp; File d'exécution</h2></div>
       <div class="card">
+        <h3>Session autonome en direct &amp; Cadence adaptative</h3>
+        <div id="autonomousLiveBox" style="display:grid;gap:6px"></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Blocages &amp; Échecs récents</h3>
+          <div id="blockersList" style="display:grid;gap:6px"></div>
+        </div>
+        <div class="card">
+          <h3>Notifications récentes</h3>
+          <div id="notificationsList" style="display:grid;gap:6px"></div>
+        </div>
+      </div>
+      <div class="card">
         <h3>Requêtes conversationnelles récentes</h3>
         <table><thead><tr><th>Job</th><th>Agent</th><th>État</th><th>Étape</th><th>Fournisseur / Modèle</th></tr></thead><tbody id="jobsTable"></tbody></table>
       </div>
@@ -193,8 +207,22 @@ HTML = r"""<!doctype html>
 
     <!-- 5. SKILLS & LEARNING -->
     <section id="view-skills" class="view-panel">
-      <div class="section-header"><h2>Compétences, Benchmarks &amp; Apprentissage</h2></div>
+      <div class="section-header"><h2>Compétences, Academy, Apprentissage &amp; Rapports quotidiens</h2></div>
       <div id="certKpis" class="kpis"></div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Agent Academy &amp; Missions d'évolution vérifiées</h3>
+          <div id="academyEvolutionBox" style="display:grid;gap:6px"></div>
+        </div>
+        <div class="card">
+          <h3>Épreuves réservées inédites (rotation 12 rôles)</h3>
+          <div id="reservedEvalsBox" style="display:grid;gap:6px"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Rapports quotidiens archivés (session_history)</h3>
+        <table><thead><tr><th>Date</th><th>Sessions</th><th>Durée</th><th>Répartition (L/P/R/V/S)</th><th>Rôles évalués</th><th>Livrables</th></tr></thead><tbody id="dailyReportsTable"></tbody></table>
+      </div>
       <div class="card">
         <h3>Skills spécialisés actifs (.agents/skills)</h3>
         <div id="skillsList" class="row-inline"></div>

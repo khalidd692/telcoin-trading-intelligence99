@@ -79,19 +79,45 @@
     const cc = state.cc;
     const pills = $("topPills");
     const items = [];
-    if (snap && snap.resources) {
-      const ram = snap.resources.available_memory_mib;
-      items.push(mk("span", `pill ${ram && ram < 1200 ? "warn" : "ok"}`, `RAM libre: ${ram ?? "?"} MiB`));
+    const ram = (cc && cc.engines && cc.engines.available_memory_mib) || (snap && snap.resources && snap.resources.available_memory_mib);
+    if (ram !== undefined && ram !== null) {
+      items.push(mk("span", `pill ${ram < 2500 ? "warn" : "ok"}`, `RAM libre: ${Math.round(ram)} MiB`));
     }
-    if (cc && cc.docker_sandbox) {
-      items.push(mk("span", `pill ${cc.docker_sandbox.ready ? "ok" : "err"}`, cc.docker_sandbox.ready ? "Sandbox Docker: OK" : "Sandbox Docker: Indisponible"));
+    const th = cc && cc.thermals;
+    if (th && th.cpu_c !== null && th.cpu_c !== undefined) {
+      const hot = th.cpu_c >= 78 || (th.gpu_c !== null && th.gpu_c >= 73);
+      items.push(mk("span", `pill ${hot ? "warn" : "ok"}`, `CPU ${th.cpu_c}°C · GPU ${th.gpu_c ?? "?"}°C${th.ac_online === false ? " · Batterie" : ""}`));
     }
-    if (cc && cc.certification && cc.certification.phase2_chain && cc.certification.phase2_chain.status) {
-      const p2 = cc.certification.phase2_chain;
-      items.push(mk("span", `pill ${p2.status === "RUNNING" ? "warn" : "ok"}`, `Phase 2: ${p2.status}`));
+    if (cc && cc.bwrap_sandbox && cc.bwrap_sandbox.ready) {
+      items.push(mk("span", "pill ok", "Sandbox Bubblewrap: OK"));
+    } else if (cc && cc.docker_sandbox) {
+      items.push(mk("span", `pill ${cc.docker_sandbox.ready ? "ok" : "err"}`, cc.docker_sandbox.ready ? "Sandbox Docker: OK" : "Sandbox: Indisponible"));
+    }
+    const sup = cc && cc.autonomous_supervision;
+    if (sup) {
+      const act = sup.active_task || {};
+      const cad = sup.adaptive_cadence || {};
+      if (act.active) {
+        items.push(mk("span", "pill warn", `Autonome: ACTIF (${act.agent || act.role || "en cours"})`));
+      } else if (cad.last_outcome === "DEFERRED" || cad.last_outcome === "BLOCKED") {
+        items.push(mk("span", "pill warn", `Autonome: Backoff (${cad.last_reason || "attente"})`));
+      } else {
+        items.push(mk("span", "pill ok", "Autonome: Prêt (adaptatif)"));
+      }
+      const em = sup.evolution_missions;
+      if (em && em.total > 0) {
+        items.push(mk("span", `pill ${em.verified >= 7 ? "ok" : "warn"}`, `Évolution: ${em.verified}/${em.total}`));
+      }
     }
     if (cc && cc.ai_radar) {
-      items.push(mk("span", `pill ${cc.ai_radar.online ? "ok" : "warn"}`, cc.ai_radar.online ? "AI Radar: En ligne" : "AI Radar: Hors ligne"));
+      const watch = cc.ai_radar.daily_watch;
+      if (cc.ai_radar.online) {
+        items.push(mk("span", "pill ok", "AI Radar: En ligne"));
+      } else if (watch && watch.day) {
+        items.push(mk("span", "pill ok", `Veille Radar: ${watch.day} (${(watch.discoveries || []).length})`));
+      } else {
+        items.push(mk("span", "pill warn", "AI Radar: Hors ligne"));
+      }
     }
     items.push(mk("span", `pill ${state.controlsEnabled ? "ok" : "warn"}`, state.controlsEnabled ? "Contrôles actifs" : "Lecture seule"));
     pills.replaceChildren(...items);
@@ -125,10 +151,12 @@
       head.append(meta);
       card.append(head);
       card.append(mk("div", "muted", a.tagline || a.description || ""));
-      const v3l = a.v3_local ? `V3 loc: ${a.v3_local.passed}/${a.v3_local.total}` : "V3 loc: n/a";
-      const v3h = a.v3_hybrid ? `V3 hyb: ${a.v3_hybrid.passed}/${a.v3_hybrid.total}` : "";
+      const lr = a.linux_revalidated;
+      const le = a.learning_evolution;
+      const linuxStr = lr && lr.tasks_evaluated ? `Linux: ${lr.tasks_passed}/${lr.tasks_evaluated}` : (a.v3_local ? `V3 loc: ${a.v3_local.passed}/${a.v3_local.total}` : "Linux: n/a");
+      const evoStr = le ? `Évo: ${le.verified_contributions ?? 0}/${le.observations ?? 0}` : "";
       const lvl = `${a.proven_level_label || "Niveau 0"} · ${a.skill_ready ? "Skill actif" : "Sans skill"}`;
-      card.append(mk("div", "muted", `${lvl} · ${v3l} ${v3h}`.trim()));
+      card.append(mk("div", "muted", [lvl, linuxStr, evoStr].filter(Boolean).join(" · ")));
       const actions = mk("div", "row-inline");
       const talkBtn = mk("button", "btn primary sm", a.is_commander ? "Ouvrir Mode Commandant" : "Discuter");
       talkBtn.addEventListener("click", () => startConversationWithAgent(a.role, a.is_commander));
@@ -593,8 +621,57 @@
     const cc = state.cc;
     const snap = state.snapshot;
     if (!cc) return;
+    const sup = cc.autonomous_supervision || {};
 
-    // Activity tab
+    // Activity tab — Autonomous live session, adaptive cadence, blockers & notifications
+    if ($("autonomousLiveBox")) {
+      const act = sup.active_task || {};
+      const sess = sup.latest_session || {};
+      const cad = sup.adaptive_cadence || {};
+      const mq = sup.mission_queue || {};
+      const byS = mq.by_status || {};
+      const liveLines = [];
+      if (act.active) {
+        liveLines.push(mk("div", "status-warn", `Session EN COURS · Agent : ${act.agent || act.role || "?"} · Modèle : ${act.model || "auto"} · Mission : ${act.mission || "en cours"} (depuis ${act.started_at || "?"})`));
+      } else {
+        liveLines.push(mk("div", "status-ok", `En veille adaptative · Dernière session : ${sess.session_at || "aucune"} · Durée : ${sess.elapsed_seconds ?? "?"} s · Arrêt : ${sess.stop_reason || "—"} · Initiatives : ${sess.initiatives_executed ?? 0}`));
+      }
+      if (cad.last_outcome) {
+        liveLines.push(mk("div", "muted", `Cadence adaptative : ${cad.last_outcome} (${cad.last_reason || "—"}) · Blocages consécutifs : ${cad.consecutive_blocks ?? 0} · Délai : ${cad.backoff_seconds ?? 180} s · Prochain créneau autorisé : ${cad.next_allowed_iso || "dès que prêt"}`));
+      } else {
+        liveLines.push(mk("div", "muted", "Cadence adaptative : active (réévaluation 180 s après chaque session, backoff progressif 5→60 min si blocage)."));
+      }
+      liveLines.push(mk("div", "muted", `File dynamique (${mq.total ?? 0} missions) : DONE=${byS.DONE ?? 0} · PENDING=${byS.PENDING ?? 0} · BLOCKED=${(byS.BLOCKED ?? 0) + (byS.BLOCKED_SKIPPED ?? 0)}`));
+      if (sess.daily_category_shares) {
+        const sh = sess.daily_category_shares;
+        const pct = (k) => `${Math.round((sh[k] || 0) * 1000) / 10}%`;
+        liveLines.push(mk("div", "muted", `Répartition du jour (cible 40/30/15/10/5) : Apprentissage ${pct("learning")} · Production ${pct("production")} · Recherche ${pct("research")} · Vérification ${pct("verification")} · Stratégie ${pct("strategy")}`));
+      }
+      $("autonomousLiveBox").replaceChildren(...liveLines);
+    }
+
+    if ($("blockersList")) {
+      const blocked = ((sup.mission_queue && sup.mission_queue.blocked_items) || []).slice(0, 6);
+      const fails = (sup.recent_failures || []).slice(0, 6);
+      const bNodes = [];
+      blocked.forEach((b) => {
+        bNodes.push(mk("div", "status-err", `[${b.status}] ${b.id} (${b.domain || "—"}) : ${b.title}${b.last_error ? " — " + b.last_error : ""}`));
+      });
+      fails.forEach((f) => {
+        bNodes.push(mk("div", "muted", `[${f.category || "INCIDENT"}] ${f.project || ""}/${f.mission_id || ""} (${f.at || "?"}) : ${f.cause || "—"}`));
+      });
+      $("blockersList").replaceChildren(...(bNodes.length ? bNodes : [mk("div", "status-ok", "Aucun blocage actif.")]));
+    }
+
+    if ($("notificationsList")) {
+      const notifs = (sup.notifications || []).slice(0, 10);
+      const nNodes = notifs.map((n) => {
+        const cls = n.urgency === "critical" ? "status-err" : (n.kind === "project_blocked" ? "status-warn" : "muted");
+        return mk("div", cls, `[${n.at || "?"}] ${n.title || n.kind || "Info"} — ${n.message || ""}`);
+      });
+      $("notificationsList").replaceChildren(...(nNodes.length ? nNodes : [mk("div", "muted", "Aucune notification enregistrée.")]));
+    }
+
     const jobs = cc.chat_jobs || [];
     const jobRows = jobs.map((j) => {
       const tr = document.createElement("tr");
@@ -622,19 +699,19 @@
         : [mk("div", "muted", "Aucun bail CAS bloquant en cours.")])
     );
 
-    // Skills & Learning tab
-    const cert = cc.certification || {};
-    const v3l = cert.v3_local_after || {};
-    const v3h = cert.v3_hybrid_after || {};
-    const v4l = cert.v4_local || {};
-    const mat = cert.matrix_global || {};
-    const end = cert.endurance_run3 || {};
+    // Skills, Academy & Learning tab (real Linux data first!)
+    const em = sup.evolution_missions || {};
+    const rev = sup.reserved_evals || {};
+    const acad = sup.academy_curriculum || {};
+    const mq2 = (sup.mission_queue && sup.mission_queue.by_status) || {};
+    const memAll = cc.memory_entries || [];
+    const memVerCount = memAll.filter((m) => m.verified).length;
     const certKpis = [
-      ["V3 Local (après)", v3l.total ? `${v3l.passed}/${v3l.total} (${Math.round((v3l.success_rate || 0) * 10000) / 100}%)` : "—"],
-      ["V3 Hybride", v3h.total ? `${v3h.passed}/${v3h.total} (${Math.round((v3h.success_rate || 0) * 10000) / 100}%)` : "—"],
-      ["V4 Inédit (gelé)", v4l.total ? `${v4l.passed}/${v4l.total}` : "En cours (Phase 2)"],
-      ["Matrice 12×12", `${mat.cells_evaluated ?? 0}/${mat.cells_total ?? 144} cellules`],
-      ["Endurance RUN3", end.duration_minutes ? `${end.duration_minutes} min (${end.missions_accepted}/${end.missions_total})` : "Non validée"],
+      ["Missions évolution (connues)", em.total ? `${em.verified}/${em.total} (${Math.round((em.verified / em.total) * 1000) / 10}%)` : "—"],
+      ["Épreuves réservées inédites", `${rev.total_pairs ?? 0} paire(s) · gains: ${rev.observed_gains ?? 0}`],
+      ["Agent Academy (12 rôles)", `${(acad.curriculum || []).length || 12} rôles · ${acad.calibration_exercises_count ?? 2} calib. / ${acad.reserved_cases_count ?? 13} réservés`],
+      ["File missions", `${mq2.DONE ?? 0} DONE · ${mq2.PENDING ?? 0} PENDING · ${(mq2.BLOCKED ?? 0) + (mq2.BLOCKED_SKIPPED ?? 0)} BLOCKED`],
+      ["Mémoire vérifiée", `${memVerCount}/${memAll.length} entrées récentes`],
       ["Skills vérifiés", String((cc.skills || []).length)],
     ];
     $("certKpis").replaceChildren(
@@ -645,6 +722,53 @@
       })
     );
     $("skillsList").replaceChildren(...(cc.skills || []).map((s) => mk("span", "pill ok", s)));
+
+    if ($("academyEvolutionBox")) {
+      const evoRep = sup.evolution_report || {};
+      const realLrn = evoRep.real_learning_verified || {};
+      const ccRes = evoRep.champion_challenger || {};
+      const rows = [
+        mk("div", "muted", `Dernier cycle évolution : ${evoRep.executed_at || "—"} (${evoRep.duration_seconds ?? "?"} s) · Champion-Challenger : ${ccRes.action || "NOT_EVALUATED"} · Smoke tests exclus de l'apprentissage : ${realLrn.smoke_tests_excluded !== false ? "OUI" : "NON"}`),
+      ];
+      (em.items || []).forEach((it) => {
+        rows.push(mk("div", statusClass(it.status), `${it.mission_id} · ${it.status}${it.observed_gain ? " · GAIN OBSERVÉ" : ""} · rôles=${(it.roles || []).join(", ") || "—"} · modèles=${(it.models || []).join(", ") || "—"}`));
+      });
+      $("academyEvolutionBox").replaceChildren(...(rows.length ? rows : [mk("div", "muted", "Aucune mission d'évolution enregistrée.")]));
+    }
+
+    if ($("reservedEvalsBox")) {
+      const rNodes = (rev.recent || []).map((r) => {
+        const cOk = r.control && r.control.ok ? "OK" : "KO";
+        const aOk = r.assisted && r.assisted.ok ? "OK" : "KO";
+        return mk("div", r.observed_gain ? "status-ok" : "muted", `[${r.at || "?"}] ${r.role} · ${r.family} (${r.case_id}) · modèle apparié=${Boolean(r.paired_model)} · A=${cOk} / B=${aOk}${r.observed_gain ? " · GAIN" : ""}`);
+      });
+      $("reservedEvalsBox").replaceChildren(...(rNodes.length ? rNodes : [mk("div", "muted", "Aucune épreuve réservée exécutée pour le moment.")]));
+    }
+
+    if ($("dailyReportsTable")) {
+      const dReps = sup.daily_reports || [];
+      const dRows = dReps.map((d) => {
+        const tr = document.createElement("tr");
+        const sh = d.daily_category_shares || {};
+        const fmtP = (k) => `${Math.round((sh[k] || 0) * 100)}%`;
+        tr.append(
+          mk("td", "", d.date || "—"),
+          mk("td", "", String(d.sessions_count ?? 0)),
+          mk("td", "", `${Math.round((d.total_elapsed_seconds || 0) / 60)} min`),
+          mk("td", "muted", `${fmtP("learning")}/${fmtP("production")}/${fmtP("research")}/${fmtP("verification")}/${fmtP("strategy")}`),
+          mk("td", "muted", (d.roles_evaluated_today || []).join(", ") || "—"),
+          mk("td", "muted", String((d.files_produced_today || []).length))
+        );
+        return tr;
+      });
+      $("dailyReportsTable").replaceChildren(...(dRows.length ? dRows : [(() => {
+        const tr = document.createElement("tr");
+        const td = mk("td", "muted", "Aucun rapport quotidien archivé dans session_history.");
+        td.colSpan = 6;
+        tr.append(td);
+        return tr;
+      })()]));
+    }
 
     // Memory tab
     const mem = cc.memory_entries || [];
@@ -672,11 +796,15 @@
     // Resources & Models tab
     const eng = cc.engines || {};
     const ol = eng.ollama || {};
+    const loadedNames = (ol.loaded_models || []).map((m) => (typeof m === "string" ? m : (m && m.name) || "?"));
+    const th2 = cc.thermals || {};
+    const bwrap = cc.bwrap_sandbox || {};
     const resLines = [
       `RAM libre système : ${eng.available_memory_mib ?? (snap && snap.resources ? snap.resources.available_memory_mib : "?")} MiB`,
-      `Ollama local : ${ol.reachable ? "Joignable" : "Indisponible"} · Modèles résidents : ${(ol.loaded_models || []).join(", ") || "aucun"}`,
-      `Sandbox Docker OS : ${cc.docker_sandbox.ready ? "OK" : "Indisponible"} (${cc.docker_sandbox.image})`,
-      `Politique par défaut : Local confidentiel (concurrence=1, 0 $ dépensé, 0 appel Gemini automatique)`,
+      `Températures matérielles : CPU ${th2.cpu_c ?? "?"}°C / GPU ${th2.gpu_c ?? "?"}°C (seuils 85°C / 80°C) · Secteur : ${th2.ac_online === false ? "Batterie" : "Branché"}`,
+      `Ollama local : ${ol.reachable ? "Joignable" : "Indisponible"} · Modèles résidents : ${loadedNames.join(", ") || "aucun"}`,
+      `Sandbox Linux Bubblewrap : ${bwrap.ready ? "OK (actif)" : "Indisponible (" + (bwrap.reason || "—") + ")"} · Docker : ${cc.docker_sandbox.ready ? "OK" : "Non requis sur Linux"}`,
+      `Politique par défaut : Local confidentiel (concurrence=1, 0 $ dépensé, 0 appel modèle pour la supervision)`,
     ];
     Object.entries(cc.cloud_budgets || {}).forEach(([prov, b]) => {
       resLines.push(
@@ -789,10 +917,11 @@
             : ["Aucune décision sensible en attente."],
         },
         {
-          title: "8. Programme de travail recommandé",
+          title: "8. Programme de travail & cadence adaptative",
           lines: [
-            latest && latest.next_action ? latest.next_action : "Utiliser le Command Center ou laisser le créneau nuit (03h00, sans réveil forcé) préparer le prochain brief.",
-            "Limites : pas d'exécution PC éteint/veille, pas de dépense, pas de fusion main.",
+            latest && latest.next_action ? latest.next_action : "Cadence adaptative active (relance automatique après vérification RAM, températures, bail Ollama et disponibilité PC).",
+            `Dernière session autonome : ${((cc.autonomous_supervision && cc.autonomous_supervision.latest_session) || {}).session_at || "—"} · Arrêt : ${((cc.autonomous_supervision && cc.autonomous_supervision.latest_session) || {}).stop_reason || "—"}`,
+            "Limites : pas d'exécution PC éteint/veille, zéro dépense API, zéro fusion main automatique.",
           ],
         },
       ];
