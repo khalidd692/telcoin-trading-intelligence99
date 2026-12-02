@@ -1818,6 +1818,7 @@ class ContinuousLearningWorker:
         max_initiatives: int = 6,
         trigger: str = "autonomous_session",
         model_call: Callable[[str, str], str] | None = None,
+        pinned_model_call: Callable[..., str] | None = None,
         probe_engines: bool = True,
         build_queued_projects: bool = True,
         radar_source: Path | None = None,
@@ -1834,6 +1835,7 @@ class ContinuousLearningWorker:
                     max_initiatives=max_initiatives, trigger=trigger, model_call=model_call,
                     probe_engines=probe_engines, build_queued_projects=build_queued_projects,
                     radar_source=radar_source, radar_collector=radar_collector, stop_at=stop_at,
+                    pinned_model_call=pinned_model_call,
                 )
         except Blocked:
             return {"ok": False, "stop_reason": "autonomous_session_lock_busy"}
@@ -1841,6 +1843,7 @@ class ContinuousLearningWorker:
     def _run_autonomous_session(
         self, *, authorized_snapshot, max_minutes, max_initiatives,
         trigger, model_call, probe_engines, build_queued_projects, radar_source, radar_collector, stop_at,
+        pinned_model_call=None,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         started_iso = _now_iso()
@@ -2141,7 +2144,9 @@ class ContinuousLearningWorker:
                     evolution_attempted.add(mission_id)
                     _begin_action("learning_evolution", selected)
                     try:
-                        evidence = learning_missions.execute(self.state_root, selected, model_call)
+                        evidence = learning_missions.execute(
+                            self.state_root, selected, model_call, pinned_model_call=pinned_model_call,
+                        )
                     except Exception as exc:
                         if _is_critical_session_error(exc):
                             raise
@@ -2519,7 +2524,12 @@ def _ollama_model_call(
     is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
     explicit_code_req = any(
         tok in low_p
-        for tok in ("return only complete python code", "return only a complete python", "code python exécutable")
+        for tok in (
+            "return only complete python code",
+            "return only a complete python",
+            "return only complete code",
+            "code python exécutable",
+        )
     )
     is_code = (not is_json_discovery) and (
         explicit_code_req or (mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p)
@@ -2724,6 +2734,7 @@ def main(argv: list[str] | None = None) -> int:
             stop_at=deadline,
             trigger=args.trigger,
             model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
+            pinned_model_call=None if args.no_llm else _ollama_model_call,
             probe_engines=not args.no_llm,
             build_queued_projects=not args.no_llm,
         )

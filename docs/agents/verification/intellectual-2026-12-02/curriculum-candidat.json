@@ -1,0 +1,56 @@
+{
+  "status": "CANDIDATE_NOT_PROMOTED",
+  "intended_use": "Pratique dans un état isolé. Le champ method est le seul texte à injecter dans le bras assisté. Les exercices et les cas réservés restent distincts.",
+  "lessons": {
+    "transfer": {
+      "method": "Écris le contrat d'entrée et de sortie. Vérifie le type original, puis les bornes en conservant la représentation exacte. Même un test de finitude peut convertir implicitement un entier en flottant. Convertis après avoir établi que la valeur est représentable, ou traduis explicitement un overflow dans l'exception du contrat. Vérifie les bornes inclusives, les non-finis et l'absence de mutation.",
+      "example": "Dans un inventaire de 0 à 9 unités entières, rejeter True et une valeur hors plage avant tout passage en flottant. Une observation égale à 9 reste admissible si la borne est inclusive.",
+      "counterexample": "math.isfinite(10**400) peut lever OverflowError. Un test de finitude sur l'entier brut ne garantit donc pas à lui seul l'exception métier promise.",
+      "practice": [
+        "Identifier parmi des types Python ceux dont la conversion efface une distinction métier.",
+        "Réparer une validation de quantité en signalant séparément erreur de type et dépassement.",
+        "Construire des contre-exemples pour une conversion d'unités qui autorise les valeurs fractionnaires et refuse de modifier l'entrée."
+      ]
+    },
+    "test_repair": {
+      "method": "Pars du contrat public. Prépare une fixture qui atteint la branche ciblée. Vérifie la cause exacte et un cas valide voisin. Exécute les mêmes assertions contre une référence et une variante fautive. Pour chaque changement, explique quelle garantie disparaîtrait si la faute n'était plus détectée.",
+      "example": "Pour un parseur de lignes d'agenda, un fichier réellement présent avec deux entrées de même identifiant isole le contrôle des doublons. Une entrée unique avec un caractère autorisé prouve que le parseur est atteint.",
+      "counterexample": "assertRaises(ValueError) sans fixture peut passer sur fichier absent, même si les doublons sont toujours acceptés.",
+      "practice": [
+        "Tracer le chemin réellement exécuté par un ancien test qui passe sans données.",
+        "Préparer deux entrées qui isolent chacune une cause différente et une entrée positive proche.",
+        "Éprouver ces assertions contre deux mutants préparés avant rédaction des tests et expliquer tout mutant survivant."
+      ]
+    },
+    "evidence": {
+      "method": "Découpe l'affirmation en objet, version, environnement et événement. Relie chaque champ au reçu qui couvre exactement ce périmètre. Confirme les identifiants et interprète le code de sortie dans sa propre convention. Quand la preuve manque ou vise une autre version, garde la conclusion ouverte.",
+      "example": "Une empreinte concordante et un test de restauration réussi attestent la restauration mesurée. La publication d'une copie et sa réception chez un tiers demandent leurs propres preuves.",
+      "counterexample": "Un écran vert daté d'hier ne suffit pas à confirmer une livraison de la version actuelle.",
+      "practice": [
+        "Associer cinq affirmations à leurs reçus et relever l'objet ou la date de chaque reçu.",
+        "Comparer deux reçus dont seuls certains identifiants concordent, puis isoler les inconnues.",
+        "Produire une note de vérification qu'un autre rôle peut reproduire à partir des empreintes."
+      ]
+    },
+    "audit": {
+      "method": "Formule précisément la revendication, l'échantillon et les conditions de réussite. Recherche une autre explication, un biais de sélection ou un contrôle manquant. Énonce la conclusion minimale soutenue, le fait qui pourrait la réfuter et la plus petite action qui tranche.",
+      "example": "Des accusés de traitement montrent que des dossiers reçus ont été pris en charge. Des dossiers absents du registre exigent de comparer une liste d'émission indépendante aux accusés de réception.",
+      "counterexample": "Conclure que la chaîne couvre tous les dossiers parce que tous les dossiers déjà présents dans le registre ont été traités.",
+      "practice": [
+        "Annoter faits, hypothèses et points inconnus dans un court verdict d'acceptation.",
+        "Écrire une contre-hypothèse falsifiable pour une hausse de taux calculée après une exclusion.",
+        "Faire vérifier par un pair une exception bien choisie, puis réviser le verdict à partir du résultat."
+      ]
+    },
+    "plan": {
+      "method": "Transforme les dépendances en liste des tâches admissibles. Compare les ordres ou options par leurs résultats atteignables sous capacité, coût et réserve. Vérifie chaque arête et chaque contrainte. Place un checkpoint avant l'engagement et définis ce qui déclenche l'arrêt ou la reprise.",
+      "example": "Pour préparer une démonstration, la vérification du document précède l'envoi. Le brouillon et le choix du créneau peuvent avancer indépendamment. Avant l'envoi, réserver le temps nécessaire au contrôle final.",
+      "counterexample": "Une liste alphabétique contient toutes les tâches mais peut mettre l'envoi avant la vérification. Un plan topologiquement valide peut aussi dépasser la réserve.",
+      "practice": [
+        "Sur un petit DAG, écrire la liste des tâches prêtes à chaque étape et contrôler l'ordre.",
+        "Comparer une voie courte à une voie résiliente et justifier le choix sous deux budgets.",
+        "Donner un point de suspension et un état de reprise après disparition d'une ressource."
+      ]
+    }
+  }
+}

@@ -78,11 +78,69 @@ class NightServiceRunnerTests(unittest.TestCase):
                 poll_interval_s=0.05,
                 max_thermal_resumes=1,
                 cooldown_wait_s=5.0,
+                unload_fn=lambda: True,
             )
             self.assertEqual(rc, 0)
             log_txt = (td_p / "router.log").read_text(encoding="utf-8")
             self.assertIn("THERMAL_COOLDOWN_DONE", log_txt)
             self.assertEqual(len(marker.read_text().splitlines()), 2)
+
+    def test_thermal_resume_fails_closed_when_unload_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            marker = td_p / "runs.txt"
+            seq = iter([(60.0, 50.0), (86.0, 70.0), (86.5, 71.0), (87.0, 72.0), (58.0, 55.0)])
+            cmd = [
+                sys.executable, "-c",
+                f"from pathlib import Path; import time; p=Path({str(marker)!r}); "
+                "p.write_text((p.read_text() if p.exists() else '') + 'run\\n'); time.sleep(5)",
+            ]
+            rc = nsr.run_guarded_worker(
+                worker_cmd=cmd,
+                temp_fn=lambda: next(seq, (58.0, 55.0)),
+                ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock",
+                log_path=td_p / "router.log",
+                poll_interval_s=0.05,
+                max_thermal_resumes=2,
+                cooldown_wait_s=5.0,
+                unload_fn=lambda: False,
+            )
+            self.assertEqual(rc, 3)
+            self.assertIn("THERMAL_UNLOAD_UNCONFIRMED", (td_p / "router.log").read_text(encoding="utf-8"))
+            self.assertEqual(len(marker.read_text().splitlines()), 1)
+
+    def test_confirm_ollama_unloaded_verifies_empty_models_and_zero_leases(self):
+        from unittest import mock
+        from scripts.agents.automation import ide_coordination
+
+        # 1. Loaded model gets unloaded and post-probe confirms empty + 0 leases -> True
+        probes = iter([
+            {"ollama": {"reachable": True, "loaded_models": [{"name": "ministral-3:8b"}]}, "active_inference_leases_count": 0},
+            {"ollama": {"reachable": True, "loaded_models": []}, "active_inference_leases_count": 0},
+        ])
+        with mock.patch.object(ide_coordination, "probe_local_engines", side_effect=lambda: next(probes)), \
+             mock.patch.object(ide_coordination, "unload_ollama_models", return_value=["ministral-3:8b"]) as u_mock:
+            self.assertTrue(nsr._confirm_ollama_unloaded())
+            u_mock.assert_called_once_with(["ministral-3:8b"])
+
+        # 2. Active CAS lease remaining -> False
+        with mock.patch.object(
+            ide_coordination, "probe_local_engines",
+            return_value={"ollama": {"reachable": True, "loaded_models": []}, "active_inference_leases_count": 1},
+        ):
+            self.assertFalse(nsr._confirm_ollama_unloaded())
+
+        # 3. Model still loaded after unload -> False
+        with mock.patch.object(
+            ide_coordination, "probe_local_engines",
+            return_value={"ollama": {"reachable": True, "loaded_models": [{"name": "stuck:8b"}]}, "active_inference_leases_count": 0},
+        ), mock.patch.object(ide_coordination, "unload_ollama_models", return_value=[]):
+            self.assertFalse(nsr._confirm_ollama_unloaded())
+
+        # 4. Probe exception -> False
+        with mock.patch.object(ide_coordination, "probe_local_engines", side_effect=OSError("down")):
+            self.assertFalse(nsr._confirm_ollama_unloaded())
 
     def test_fail_closed_on_sensor_error_and_profile_lock_and_thermal_headroom(self):
         import fcntl
