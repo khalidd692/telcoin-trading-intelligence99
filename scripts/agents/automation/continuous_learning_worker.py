@@ -2469,9 +2469,9 @@ def _ollama_model_call(
     chosen_model = model
     explicit = bool(chosen_model and chosen_model != "auto")
     low_p = prompt.lower()
-    is_code = mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p
     is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
-    is_concise_council = any(tag in low_p for tag in ("max 160 mots", "max 180 mots", "max 220 mots"))
+    is_code = (not is_json_discovery) and mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p
+    is_concise_council = (not is_json_discovery) and any(tag in low_p for tag in ("max 160 mots", "max 180 mots", "max 220 mots"))
     needs_deep_r1 = (
         (not is_json_discovery)
         and (not is_concise_council)
@@ -2481,15 +2481,20 @@ def _ollama_model_call(
     route_exclude = () if (explicit or needs_deep_r1) else ("deepseek-r1:14b",)
     if not explicit:
         chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=route_exclude)
-    if is_code:
-        sys_msg = f"You are {role}, a strict Python engineer. Return only clean Python code."
-        max_tok = 768
-    elif is_json_discovery:
+        # Championship #1 (mimo-v2.6:9b-q4_K_M, 93.33%) outperforms e4b on strict JSON reasoning without code timeouts.
+        if is_json_discovery and chosen_model == "nemotron-3.5-bolt:e4b":
+            champ = provider_router.load_linux_championship_quality()
+            if champ.get("local/ollama-mimo-v2.6-9b", 0.0) > champ.get("local/ollama-nemotron3.5-bolt", 0.0):
+                chosen_model = "mimo-v2.6:9b-q4_K_M"
+    if is_json_discovery:
         sys_msg = (
-            f"Tu es {role}, agent TEL99 autonome en lecture seule. "
-            "Réponds STRICTEMENT en JSON valide concis, sans prose hors JSON ni fuite de secret."
+            f"Tu es {role}, agent TEL99 autonome. "
+            "Réponds STRICTEMENT en JSON RFC 8259 valide (true/false en minuscules), sans prose ni bloc markdown ni fuite de secret."
         )
-        max_tok = 512
+        max_tok = 1024
+    elif is_code:
+        sys_msg = f"You are {role}, a strict Python engineer. Return only clean, complete, executable Python code."
+        max_tok = 2048
     elif is_concise_council:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
@@ -2531,7 +2536,11 @@ def _ollama_model_call(
                 priority="background",
                 think=cand_think,
             )
-            out = str(provider.complete(system=sys_msg, prompt=prompt) or "")
+            out = str(provider.complete(
+                system=sys_msg,
+                prompt=prompt,
+                response_format="json" if is_json_discovery else None,
+            ) or "")
             meta = dict(provider.last_metadata or {})
             if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():
                 raise RuntimeError(f"incomplete_or_truncated_reply:{meta.get('done_reason')}")
