@@ -10,9 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
-from scripts.agents.automation import ide_coordination
+from scripts.agents.automation import ide_coordination, local_deterministic_tools
 from scripts.agents.intelligence import catalog
 from scripts.agents.native.provider import ProviderError
 
@@ -249,19 +250,33 @@ class OllamaNativeProvider:
                 "ollama",
                 state_root=self.coordination_state_root,
                 model=self.model,
-                wait_timeout=self.lease_wait_timeout,
+                wait_timeout=local_deterministic_tools.bounded_timeout(self.lease_wait_timeout),
                 ttl_seconds=max(120, self.timeout + 120),
                 priority=self.priority,
             )
             if self.use_coordination_lease
             else nullcontext(None)
         )
+        lease_started = time.monotonic()
+        acquired = False
         try:
             with lease_cm:
-                with client.open(request, timeout=self.timeout) as response:
-                    if response.status != 200:
-                        raise ProviderError("Ollama returned a non-success HTTP status")
-                    raw = response.read(self.max_response_bytes + 1)
+                acquired = True
+                if self.use_coordination_lease:
+                    local_deterministic_tools.observe_session_phase("ollama_lease_wait", lease_started)
+                timeout = local_deterministic_tools.bounded_timeout(self.timeout)
+                request_started = time.monotonic()
+                request_ok = False
+                try:
+                    with client.open(request, timeout=timeout) as response:
+                        if response.status != 200:
+                            raise ProviderError("Ollama returned a non-success HTTP status")
+                        raw = response.read(self.max_response_bytes + 1)
+                    request_ok = True
+                finally:
+                    local_deterministic_tools.observe_session_phase(
+                        "ollama_request", request_started, model=self.model, completed=request_ok,
+                    )
         except ide_coordination.LeaseConflict as exc:
             raise ResourceUnavailableError(f"Local inference resource busy: {exc}") from exc
         except TimeoutError as exc:
@@ -270,6 +285,9 @@ class OllamaNativeProvider:
             if isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower():
                 raise ResourceUnavailableError("Ollama request timed out") from exc
             raise ProviderError("Ollama native API unavailable") from exc
+        finally:
+            if self.use_coordination_lease and not acquired:
+                local_deterministic_tools.observe_session_phase("ollama_lease_wait", lease_started)
         if len(raw) > self.max_response_bytes:
             raise ProviderError("Ollama response exceeds limit")
         try:
@@ -304,6 +322,14 @@ class OllamaNativeProvider:
             "eval_count": count,
             "thinking_present": bool(result.get("thinking") or think_info.get("thinking_present")),
         }
+        for field in ("load_duration", "prompt_eval_duration", "eval_duration"):
+            duration = result.get(field)
+            if type(duration) is int and 0 <= duration <= 86_400_000_000_000:
+                self.last_metadata[f"{field}_seconds"] = round(duration / 1e9, 3)
+                local_deterministic_tools.observe_session_phase(
+                    f"ollama_{field}", request_started, seconds=duration / 1e9,
+                    completed=done_reason == "stop",
+                )
         if think_info.get("thinking_incomplete"):
             self.last_metadata["thinking_incomplete"] = True
         if self.task_profile != "patch":

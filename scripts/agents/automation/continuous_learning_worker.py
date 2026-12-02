@@ -40,6 +40,7 @@ from scripts.agents.automation import (
     local_deterministic_tools,
     metacognition,
     ollama_native,
+    technology_watch,
 )
 from scripts.agents.intelligence import improvement
 from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
@@ -67,6 +68,7 @@ def _notify_owner_local(
     title: str,
     message: str,
     urgency: str = "normal",
+    dedupe_key: str | None = None,
 ) -> None:
     """Append spontaneous agent alert to notifications.jsonl and best-effort Xubuntu notify-send (local only)."""
     learning_dir = Path(state_root) / "learning"
@@ -80,11 +82,27 @@ def _notify_owner_local(
         "title": clean_title,
         "message": clean_msg,
     }
+    log_path = learning_dir / "notifications.jsonl"
     try:
-        with (learning_dir / "notifications.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if dedupe_key:
+            entry["dedupe_key"] = dedupe_key
+            with local_deterministic_tools.file_lock(learning_dir / "notifications.lock", timeout_s=0.15):
+                with log_path.open("a+", encoding="utf-8") as fh:
+                    fh.seek(0)
+                    for line in fh:
+                        try:
+                            previous = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(previous, dict) and previous.get("dedupe_key") == dedupe_key:
+                            return
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        else:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
-        pass
+        if dedupe_key:
+            return
     if os.environ.get("TEL99_NO_DESKTOP_NOTIFY") == "1":
         return
     notify_bin = shutil.which("notify-send")
@@ -367,6 +385,7 @@ class ContinuousLearningWorker:
             try:
                 data = json.loads(self.proactive_state_path.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
+                    data["daily_executed_keys"] = self._unique_daily_keys(data)
                     return data
             except Exception:
                 pass
@@ -394,8 +413,15 @@ class ContinuousLearningWorker:
             "briefs_history": [],
         }
 
+    @staticmethod
+    def _unique_daily_keys(data: dict[str, Any]) -> list[str]:
+        return list(dict.fromkeys(
+            key for key in data.get("daily_executed_keys") or [] if isinstance(key, str) and key
+        ))[-60:]
+
     def save_proactive_state(self, data: dict[str, Any]) -> None:
         data["paused"] = self.pause_flag.exists()
+        data["daily_executed_keys"] = self._unique_daily_keys(data)
         tmp = self.proactive_state_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(self.proactive_state_path)
@@ -427,12 +453,7 @@ class ContinuousLearningWorker:
             try:
                 data = json.loads(self.mission_queue_path.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("items"), list):
-                    deduped = self._deduplicate_queue_items(data["items"])
-                    if len(deduped) != len(data["items"]):
-                        data["items"] = deduped
-                        self.save_mission_queue(data)
-                    else:
-                        data["items"] = deduped
+                    data["items"] = self._deduplicate_queue_items(data["items"])
                     return data
             except Exception:
                 pass
@@ -443,7 +464,7 @@ class ContinuousLearningWorker:
         """Keep at most one row per fingerprint/title, preferring DONE over stale PENDING duplicates."""
         by_key: dict[str, dict[str, Any]] = {}
         order: list[str] = []
-        rank = {"DONE": 4, "BLOCKED_SKIPPED": 3, "IN_PROGRESS": 2, "BLOCKED": 1, "PENDING": 0}
+        rank = {"DONE": 5, "BLOCKED_SKIPPED": 4, "AWAITING_EVIDENCE": 3, "IN_PROGRESS": 2, "BLOCKED": 1, "PENDING": 0}
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
@@ -459,7 +480,7 @@ class ContinuousLearningWorker:
             else:
                 if rank.get(str(item.get("status") or ""), 0) >= rank.get(str(prev.get("status") or ""), 0):
                     by_key[key] = item
-        return [by_key[k] for k in order][-100:]
+        return [by_key[k] for k in order]
 
     def save_mission_queue(self, queue_data: dict[str, Any]) -> None:
         queue_data["items"] = self._deduplicate_queue_items(list(queue_data.get("items") or []))
@@ -502,33 +523,34 @@ class ContinuousLearningWorker:
             raise ValueError("prompt injection blocked from mission queue")
         norm_title = re.sub(r"\s+", " ", clean_title.lower())
         fp = hashlib.sha256(f"queue:{domain}:{norm_title}".encode("utf-8")).hexdigest()[:16]
-        q = self.load_mission_queue()
-        items = list(q.get("items") or [])
-        for existing in items:
-            ex_title = re.sub(r"\s+", " ", str(existing.get("title") or "").strip().lower())
-            if existing.get("status") in {"PENDING", "IN_PROGRESS", "DONE"} and (
-                existing.get("fingerprint") == fp
-                or ex_title == norm_title
-                or self._is_semantically_similar(clean_title, str(existing.get("title") or ""))
-            ):
-                return {"ok": True, "deduplicated": True, "item": existing}
-        item = {
-            "id": f"init-q-{fp[:8]}",
-            "fingerprint": fp,
-            "domain": str(domain or "general_projects"),
-            "title": clean_title,
-            "objective": _sanitize_text(objective or clean_title)[:320],
-            "source": str(source or "owner"),
-            "priority": max(0.2, min(1.0, float(priority))),
-            "roles": list(roles or ["tel99-analyst", "tel99-security", "tel99-coordination"]),
-            "status": "PENDING",
-            "repair_cycles": 0,
-            "created_at": _now_iso(),
-        }
-        items.append(item)
-        q["items"] = items[-100:]
-        self.save_mission_queue(q)
-        return {"ok": True, "deduplicated": False, "item": item}
+        with local_deterministic_tools.file_lock(self.learning_dir / "mission_queue_update.lock"):
+            q = self.load_mission_queue()
+            items = list(q.get("items") or [])
+            for existing in items:
+                ex_title = re.sub(r"\s+", " ", str(existing.get("title") or "").strip().lower())
+                if (
+                    existing.get("fingerprint") == fp
+                    or ex_title == norm_title
+                    or self._is_semantically_similar(clean_title, str(existing.get("title") or ""))
+                ):
+                    return {"ok": True, "deduplicated": True, "item": existing}
+            item = {
+                "id": f"init-q-{fp[:8]}",
+                "fingerprint": fp,
+                "domain": str(domain or "general_projects"),
+                "title": clean_title,
+                "objective": _sanitize_text(objective or clean_title)[:320],
+                "source": str(source or "owner"),
+                "priority": max(0.2, min(1.0, float(priority))),
+                "roles": list(roles or ["tel99-analyst", "tel99-security", "tel99-coordination"]),
+                "status": "PENDING",
+                "repair_cycles": 0,
+                "created_at": _now_iso(),
+            }
+            items.append(item)
+            q["items"] = items
+            self.save_mission_queue(q)
+            return {"ok": True, "deduplicated": False, "item": item}
 
     def list_mission_queue(self) -> dict[str, Any]:
         return self.load_mission_queue()
@@ -543,24 +565,25 @@ class ContinuousLearningWorker:
     ) -> int:
         if not item_id.startswith("init-q-"):
             return 0
-        q = self.load_mission_queue()
-        changed = False
-        repairs = 0
-        for item in q.get("items") or []:
-            if item.get("id") == item_id:
-                item["status"] = status
-                item["updated_at"] = _now_iso()
-                if increment_repairs:
-                    repairs = int(item.get("repair_cycles") or 0) + 1
-                    item["repair_cycles"] = repairs
-                else:
-                    repairs = int(item.get("repair_cycles") or 0)
-                if last_error:
-                    item["last_error"] = _sanitize_text(last_error)[:240]
-                changed = True
-        if changed:
-            self.save_mission_queue(q)
-        return repairs
+        with local_deterministic_tools.file_lock(self.learning_dir / "mission_queue_update.lock"):
+            q = self.load_mission_queue()
+            changed = False
+            repairs = 0
+            for item in q.get("items") or []:
+                if item.get("id") == item_id:
+                    item["status"] = status
+                    item["updated_at"] = _now_iso()
+                    if increment_repairs:
+                        repairs = int(item.get("repair_cycles") or 0) + 1
+                        item["repair_cycles"] = repairs
+                    else:
+                        repairs = int(item.get("repair_cycles") or 0)
+                    if last_error:
+                        item["last_error"] = _sanitize_text(last_error)[:240]
+                    changed = True
+            if changed:
+                self.save_mission_queue(q)
+            return repairs
 
     def pause(self) -> dict[str, Any]:
         from scripts.agents.automation.local_codex import exclusive
@@ -804,7 +827,9 @@ class ContinuousLearningWorker:
             limit=3,
         )
         lessons_found = retrieved.get("lessons") or []
-        lesson_recalled_after_reload = bool(persisted_check and persisted_check.verified and lessons_found)
+        lesson_recalled_after_reload = bool(
+            persisted_check and persisted_check.verified and lesson_id in (retrieved.get("lesson_ids") or [])
+        )
 
         lesson_block = "\n".join(f"- {item}" for item in lessons_found)
         prompt_b = (
@@ -827,6 +852,7 @@ class ContinuousLearningWorker:
             "task_a_repaired": repaired_a,
             "task_a_final_passed": ok_a_final,
             "lesson_id": lesson_id,
+            "lesson_promoted": promoted_new,
             "lesson_recalled_after_reload": lesson_recalled_after_reload,
             "task_b_id": TRANSFER_TASK_B["id"],
             "task_b_passed": ok_b,
@@ -859,8 +885,13 @@ class ContinuousLearningWorker:
 
         # 0. Dynamic mission queue (non-project_build items only — project_build MUST go through autonomous_project_runner!)
         q_data = self.load_mission_queue()
+        required_id = authorized_snapshot.get("scheduled_queue_id")
         for q_item in q_data.get("items") or []:
-            if not isinstance(q_item, dict) or q_item.get("status") != "PENDING":
+            if not isinstance(q_item, dict):
+                continue
+            if required_id and q_item.get("id") != required_id:
+                continue
+            if q_item.get("status") != "PENDING" and not (required_id and q_item.get("status") == "BLOCKED"):
                 continue
             if str(q_item.get("domain") or "") == "project_build":
                 continue
@@ -1067,6 +1098,26 @@ class ContinuousLearningWorker:
 
         return candidates
 
+    def _learning_evidence(self, objective: str) -> list[str]:
+        """Recall the recorded diagnoses that match a queued learning objective."""
+        projects = self.state_root / "projects"
+        libraries = [(self.learning_dir, "proactive-session")]
+        if projects.is_dir():
+            paths = [path for path in projects.glob("*/artifacts/failure_library.json") if path.is_file()]
+            paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+            libraries.extend((path.parent, path.parent.parent.name) for path in paths[:5])
+        selected = []
+        for root, project in libraries:
+            library = metacognition.FailureLibrary(root)
+            if not library.path.is_file() or library.path.stat().st_size > 256_000:
+                continue
+            for row in library.query(project, objective, limit=2):
+                summary = _sanitize_text(f"{row.get('id')} · {row.get('category')} · {row.get('cause_status')} · {row.get('cause')}")[:240]
+                if (local_deterministic_tools.detect_prompt_injection(summary)["safe"]
+                        and local_deterministic_tools.detect_secret_leak(summary)["safe"]):
+                    selected.append(summary)
+        return selected[:3]
+
     def _discover_curious_initiatives_llm(
         self,
         *,
@@ -1261,21 +1312,37 @@ class ContinuousLearningWorker:
         prefs = self.load_preferences()
         weights = prefs.get("domain_weights") or {}
         raw_candidates = self._observe_authorized_signals(authorized_snapshot)
+        required_id = authorized_snapshot.get("scheduled_queue_id")
+        for item in raw_candidates:
+            item_id = item["id"]
+            if not item_id.startswith("init-q-") or item["fingerprint"] not in delivered_fps:
+                continue
+            saved = next((brief for brief in reversed(ps.get("briefs_history") or [])
+                          if str(brief.get("brief_id") or "").endswith(f"-{item_id}")), None)
+            if not saved:
+                continue
+            self._mark_queue_item_status(
+                item_id, "AWAITING_EVIDENCE" if item["domain"] == "learning_evolution" else "DONE",
+            )
+            if required_id == item_id:
+                return {"ok": True, **saved, "reconciled": True}
         candidates = [c for c in raw_candidates if c["fingerprint"] not in delivered_fps]
+        if required_id:
+            candidates = [c for c in candidates if c["id"] == required_id]
         has_pending_queue = any(c.get("id", "").startswith("init-q-") for c in candidates)
         if (
             model_call is not None
             and not authorized_snapshot.get("suppress_beyond_tel99_opportunities", False)
-            and (not candidates or (authorized_snapshot.get("enable_open_curiosity", False) and not has_pending_queue))
+            and ((not candidates and not required_id) or authorized_snapshot.get("enable_open_curiosity", False))
         ):
-            candidates.extend(
-                self._discover_curious_initiatives_llm(
+            discovered = self._discover_curious_initiatives_llm(
                     authorized_snapshot=authorized_snapshot,
                     delivered_fps=delivered_fps,
                     prefs=prefs,
                     model_call=model_call,
-                )
             )
+            if not has_pending_queue and not required_id:
+                candidates.extend(discovered)
 
         if not candidates:
             brief_id = f"brief-{day}-none"
@@ -1332,6 +1399,8 @@ class ContinuousLearningWorker:
             return {"ok": True, "status": "NO_USEFUL_TASK", "reason": "no_candidate_passed_threshold", "trigger": trigger}
 
         chosen = next(c for c in candidates if c["id"] == selected_branch["id"])
+        learning_proposal = chosen["domain"] == "learning_evolution"
+        learning_evidence = self._learning_evidence(chosen["hypothesis"]) if learning_proposal else []
         roles_list = list(chosen.get("roles") or ["tel99-analyst", "tel99-security", "tel99-coordination"])
         analyst_role = roles_list[0]
         challenger_role = roles_list[1] if len(roles_list) > 1 else "tel99-security"
@@ -1347,12 +1416,14 @@ class ContinuousLearningWorker:
                 f"Observation autorisée : {chosen['observation']}\n"
                 f"Question de curiosité : {chosen['curiosity_question']}\n"
                 f"Hypothèse : {chosen['hypothesis']}\n"
-                "Produis une proposition structurée concise en français (max 220 mots) avec : "
+                + ("Diagnostics existants, à confronter à une validation indépendante :\n"
+                   + "\n".join(learning_evidence) + "\n" if learning_evidence else "")
+                + "Produis une proposition structurée concise en français (max 220 mots) avec : "
                 "1) faits/observations, 2) 3 options ou pistes chiffrées avec hypothèses explicites, "
                 "3) premier livrable concret réversible hors production."
             )
             analyst_raw, _ = ollama_native.parse_and_validate_thinking(model_call(analyst_role, p_analyst))
-            analyst_out = _sanitize_text(analyst_raw)[:1400]
+            analyst_out = _sanitize_text(analyst_raw)
             council_contributions[analyst_role] = analyst_out
 
             p_challenger = (
@@ -1365,10 +1436,8 @@ class ContinuousLearningWorker:
             )
             chal_raw_in = model_call(challenger_role, p_challenger)
             chal_clean, chal_meta = ollama_native.parse_and_validate_thinking(chal_raw_in)
-            challenger_out = _sanitize_text(chal_clean)[:1100]
-            correction_requested = False
+            challenger_out = _sanitize_text(chal_clean)
             if chal_meta.get("thinking_incomplete") or len(challenger_out.strip()) < 80:
-                correction_requested = True
                 p_fix = (
                     f"{p_challenger}\n\n"
                     "[Demande du Coordinateur] La réponse précédente était incomplète ou tronquée. "
@@ -1376,7 +1445,7 @@ class ContinuousLearningWorker:
                 )
                 chal_clean2, _ = ollama_native.parse_and_validate_thinking(model_call(challenger_role, p_fix))
                 if len(chal_clean2.strip()) > len(challenger_out.strip()):
-                    challenger_out = _sanitize_text(chal_clean2)[:1100]
+                    challenger_out = _sanitize_text(chal_clean2)
             council_contributions[challenger_role] = challenger_out
 
             p_coord = (
@@ -1387,7 +1456,7 @@ class ContinuousLearningWorker:
                 "les désaccords/incertitudes, la recommandation prioritaire et ce qui nécessite l'accord du propriétaire."
             )
             coord_raw, _ = ollama_native.parse_and_validate_thinking(model_call(coordinator_role, p_coord))
-            coord_out = _sanitize_text(coord_raw)[:1200]
+            coord_out = _sanitize_text(coord_raw)
             council_contributions[coordinator_role] = coord_out
         else:
             council_contributions[analyst_role] = f"Observation vérifiée : {chosen['observation']}\nPrédiction : {chosen['prediction']}"
@@ -1398,7 +1467,9 @@ class ContinuousLearningWorker:
         brief_id = f"brief-{day}-{chosen['id']}"
         deliverable_name = f"{brief_id}.md"
         deliverable_path = self.briefs_dir / deliverable_name
-        council_status = "DONE" if real_llm_council else "PROPOSAL"
+        if any(len(part) > 4000 for part in council_contributions.values()):
+            raise ValueError("council contribution exceeds the bounded report size")
+        council_status = "DONE" if real_llm_council and not learning_proposal else "PROPOSAL"
         deliverable_md = (
             f"# Brief Proactif TEL99 — {chosen['title']}\n\n"
             f"- **Date (UTC)** : {_now_iso()}\n"
@@ -1453,6 +1524,7 @@ class ContinuousLearningWorker:
             "limits": [
                 "Aucune action de production exécutée sans mandat explicite du propriétaire.",
                 "Pas de veille web externe inventée.",
+                *(["Validation indépendante et transfert à produire."] if learning_proposal else []),
             ],
             "risks": [chosen["invalidation_signal"]],
             "next_action": "Consulter le brief dans Command Center et cliquer Accepter / Utile ou Refuser.",
@@ -1469,7 +1541,9 @@ class ContinuousLearningWorker:
         ps["latest_brief"] = brief
         ps["briefs_history"] = (list(ps.get("briefs_history") or []) + [brief])[-30:]
         self.save_proactive_state(ps)
-        self._mark_queue_item_status(str(chosen["id"]), "DONE")
+        self._mark_queue_item_status(
+            str(chosen["id"]), "AWAITING_EVIDENCE" if learning_proposal else "DONE",
+        )
 
         # Persist verified proactive initiative trace in collective MemoryStore
         store = MemoryStore(self.memory_root)
@@ -1481,13 +1555,11 @@ class ContinuousLearningWorker:
                     project=COMMON_PROJECT,
                     kind="procedure",
                     title=f"Proactive brief prepared: {chosen['title'][:90]}",
-                    body=_sanitize_text(f"Trigger={trigger}. Deliverable={brief['deliverable_rel_path']}. {chosen['prediction']}")[:260],
+                    body=f"Trigger={trigger}. Deliverable={brief['deliverable_rel_path']}. Council draft awaiting independent factual review.",
                     tags=("proactive", chosen["domain"], "morning-brief"),
                     source=f"proactive-council/{brief_id}",
                     author=chosen["roles"][0],
-                    verified=True,
-                    verified_by="tel99-proactive-deterministic-gate-v1",
-                    confidence=round(float(selected_branch["score"]), 2),
+                    verified=False,
                 ),
                 actor="continuous-learning-worker",
             )
@@ -1525,14 +1597,15 @@ class ContinuousLearningWorker:
                 ptc_targets[str(proj_py.relative_to(self.state_root))] = proj_py.read_text(encoding="utf-8", errors="replace")
         ptc_res = evolution_lab.run_programmatic_tool_batch(ptc_targets)
 
-        # 2. HALO: classify real scrubbed failure trace & verify regression test gate (never weakens security)
+        # 2. HALO smoke test with its matching fixed failing program and regression.
         fl_path = self.learning_dir / "failure_library.json"
         trace_sample = "ValueError: invalid boolean accepted as integer in quantity validation"
+        latest_failure_id = None
         if fl_path.is_file():
             try:
                 fl_entries = json.loads(fl_path.read_text(encoding="utf-8"))
                 if isinstance(fl_entries, list) and fl_entries:
-                    trace_sample = str(fl_entries[-1].get("error") or trace_sample)
+                    latest_failure_id = fl_entries[-1].get("id")
             except Exception:
                 pass
         halo_base = "def validate_qty(q):\n    return int(q)\n"
@@ -1628,19 +1701,13 @@ class ContinuousLearningWorker:
                 unseen_results.append({"task_id": tid, "baseline_ok": ok_b, "challenger_ok": ok_c, "base_err": err_b, "cand_err": err_c})
                 paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=base_id, success=ok_b, evidence=err_b))
                 paired_outcomes.append(improvement.Outcome(task_id=tid, model_id=cand_id, success=ok_c, evidence=err_c))
-        else:
-            # Deterministic offline check when --no-llm is requested (honest minimal observation)
-            paired_outcomes.append(improvement.Outcome(task_id="det-ptc-gate", model_id=base_id, success=False, evidence="no_llm_baseline"))
-            paired_outcomes.append(improvement.Outcome(task_id="det-ptc-gate", model_id=cand_id, success=bool(ptc_res.get("all_ok")), evidence="ptc_checked"))
-
         cc_res = evolution_lab.run_champion_challenger(
             champion_id=base_id,
             challenger_id=cand_id,
             champion_profile={"mode": "baseline"},
             challenger_profile={"mode": "skill_memory_transfer"},
             paired_outcomes=paired_outcomes,
-            store_dir=self.learning_dir / "champion_snapshots",
-        )
+        ) if paired_outcomes else {"action": "NOT_EVALUATED", "reason": "no_paired_model_outcomes"}
 
         report = {
             "ok": bool(ptc_res.get("all_ok") and halo_res.get("ok")),
@@ -1648,10 +1715,14 @@ class ContinuousLearningWorker:
             "duration_seconds": round(time.monotonic() - t0, 2),
             "ptc": ptc_res,
             "halo": halo_res,
+            "halo_scope": "synthetic_smoke_test",
+            "latest_failure_id": latest_failure_id,
             "skillopt": skillopt_res,
-            "unseen_comparison": unseen_results,
+            "skillopt_scope": "lexical_smoke_test",
+            "unseen_comparison": [],
+            "benchmark_fixture_replay": unseen_results,
             "champion_challenger": cc_res,
-            "cross_agent_memory_synced": True,
+            "cross_agent_memory_synced": False,
         }
         tmp = self.evolution_report_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1731,8 +1802,26 @@ class ContinuousLearningWorker:
         model_call: Callable[[str, str], str] | None = None,
         probe_engines: bool = True,
         build_queued_projects: bool = True,
+        radar_source: Path | None = None,
     ) -> dict[str, Any]:
         """Bounded multi-initiative autonomous session (no rigid 1/day ceiling, respects owner & hardware guards)."""
+        from scripts.agents.automation.local_codex import Blocked, exclusive
+
+        try:
+            with exclusive(self.learning_dir / "autonomous_session.lock"):
+                return self._run_autonomous_session(
+                    authorized_snapshot=authorized_snapshot, max_minutes=max_minutes,
+                    max_initiatives=max_initiatives, trigger=trigger, model_call=model_call,
+                    probe_engines=probe_engines, build_queued_projects=build_queued_projects,
+                    radar_source=radar_source,
+                )
+        except Blocked:
+            return {"ok": False, "stop_reason": "autonomous_session_lock_busy"}
+
+    def _run_autonomous_session(
+        self, *, authorized_snapshot, max_minutes, max_initiatives,
+        trigger, model_call, probe_engines, build_queued_projects, radar_source,
+    ) -> dict[str, Any]:
         t0 = time.monotonic()
         started_iso = _now_iso()
         budget_s = max(30.0, min(7200.0, float(max_minutes) * 60.0))
@@ -1743,8 +1832,60 @@ class ContinuousLearningWorker:
         lessons_learned: list[str] = []
         consecutive_failures = 0
         g6_attempted_in_session = False
+        refill_attempted = False
+        radar_result = None
         stop_reason = "completed_backlog"
         sig_flag: list[str] = []
+        in_flight = None
+        action_started = t0
+        observed_phases: dict[str, dict[str, Any]] = {}
+        checkpoint_path = self.learning_dir / "session_checkpoint.json"
+        last_scheduled: dict[str, float] = {}
+        resume_pending = None
+        try:
+            checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            previous_action = checkpoint.get("in_flight") or checkpoint.get("resume_pending")
+            if isinstance(previous_action, dict) and previous_action.get("id"):
+                resume_pending = previous_action
+            last_scheduled = {
+                name: stamp for name, stamp in (checkpoint.get("last_scheduled") or {}).items()
+                if isinstance(name, str) and type(stamp) in (float, int)
+            }
+        except (OSError, ValueError, AttributeError):
+            pass
+
+        def _checkpoint() -> None:
+            local_deterministic_tools.write_json_atomic_locked(checkpoint_path, {
+                "started_at": started_iso, "updated_at": _now_iso(),
+                "in_flight": in_flight, "resume_pending": resume_pending, "actions": actions_log,
+                "last_scheduled": last_scheduled, "observed_phases": observed_phases,
+                "files_produced": files_produced, "technology_watch": radar_result,
+            })
+
+        def _observe_phase(phase: str, duration: float, **details: Any) -> None:
+            row = observed_phases.setdefault(phase, {"seconds": 0.0, "count": 0, "incomplete": 0})
+            row["seconds"] = round(row["seconds"] + duration, 3)
+            row["count"] += 1
+            row["incomplete"] += details.get("completed") is False
+            _checkpoint()
+
+        def _begin_action(mode: str, item: dict[str, Any] | None = None) -> None:
+            nonlocal in_flight, action_started, resume_pending
+            action_started = time.monotonic()
+            in_flight = {"mode": mode, "started_at": _now_iso()}
+            if item is not None:
+                domain = str(item.get("domain") or "general_projects")
+                in_flight.update(id=item["id"], domain=domain)
+                last_scheduled[domain] = time.time()
+                if resume_pending and resume_pending.get("id") == item["id"]:
+                    resume_pending = None
+            _checkpoint()
+
+        def _record_action(row: dict[str, Any]) -> None:
+            nonlocal in_flight
+            actions_log.append({**row, "duration_seconds": round(time.monotonic() - action_started, 2)})
+            in_flight = None
+            _checkpoint()
 
         def _on_signal(signum: int, _frame: Any) -> None:
             sig_flag.append("stopped_by_owner" if self.stop_flag.exists() else f"interrupted_signal_{signum}_recoverable")
@@ -1795,9 +1936,9 @@ class ContinuousLearningWorker:
                     category=category,
                     context_summary=context_summary[:180],
                     cause=err_msg[:240],
-                    cause_confirmed=True,
+                    cause_confirmed=False,
                     evidence="isolated_by_autonomous_session_resilience",
-                    validated_solution="Isolated mission failure and marked BLOCKED/BLOCKED_SKIPPED while continuing backlog.",
+                    validated_solution="",
                     preventive_measure="Enforce per-mission isolation and acyclic DAG fallback.",
                     model="session-worker",
                     role="tel99-coordination",
@@ -1814,9 +1955,14 @@ class ContinuousLearningWorker:
                     and not final_stop_reason.startswith("critical_stop:")
                 ),
                 "session_at": _now_iso(),
+                "started_at": started_iso,
                 "trigger": trigger,
                 "stop_reason": final_stop_reason,
-                "productive_seconds": dur,
+                "elapsed_seconds": dur,
+                "productive_seconds": None,
+                "observed_phases": observed_phases,
+                "technology_watch": radar_result,
+                "in_flight": in_flight,
                 "initiatives_executed": len(actions_log),
                 "actions": list(actions_log),
                 "errors_repaired": errors_repaired,
@@ -1832,7 +1978,8 @@ class ContinuousLearningWorker:
                 f"# Bilan Autonome TEL99 ({summ['session_at']})",
                 f"- **Déclencheur** : `{trigger}`",
                 f"- **Arrêt** : `{final_stop_reason}`",
-                f"- **Temps productif** : {dur} s",
+                f"- **Temps écoulé** : {dur} s",
+                "- **Temps productif** : non établi",
                 f"- **Initiatives / actions** : {len(actions_log)}",
                 f"- **Erreurs réparées** : {errors_repaired}",
                 f"- **Leçons apprises** : {', '.join(summ['lessons_learned']) or 'aucune nouvelle'}",
@@ -1843,8 +1990,16 @@ class ContinuousLearningWorker:
             s_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
             return summ
 
+        budget_context = local_deterministic_tools.session_deadline(
+            t0 + budget_s, observer=_observe_phase, enforce_wall_clock=True,
+            guard=lambda: self.can_run_background(probe_engines=False),
+        )
+        budget_context.__enter__()
         try:
-            while len(actions_log) < cap_init and (time.monotonic() - t0) < budget_s:
+            while len(actions_log) < cap_init:
+                in_flight = None
+                _checkpoint()
+                local_deterministic_tools.bounded_timeout(1.0)
                 allowed, reason = self.can_run_background(probe_engines=probe_engines)
                 if not allowed:
                     stop_reason = reason
@@ -1867,12 +2022,46 @@ class ContinuousLearningWorker:
                     )
                     break
 
-                did_work = False
+                if radar_result is None:
+                    source = radar_source or (self.learning_dir / "radar-input.json")
+                    today = datetime.now(timezone.utc).date()
+                    existing = (self.learning_dir / "radar" / f"{today.isoformat()}.json").is_file()
+                    def notify_radar(verdict, item_id, key):
+                        _notify_owner_local(
+                            self.state_root, kind="technology_watch", title=f"AI Radar · {verdict}",
+                            message=item_id, urgency="critical" if verdict == "ALERTE" else "normal",
+                            dedupe_key=key,
+                        )
 
-                # 1. Learning G6 + cross-agent transfer (at most once per session)
+                    if not source.exists() and radar_source is None and not existing:
+                        radar_result = {"ok": False, "status": "collector_input_missing"}
+                        technology_watch.retry_alerts(self.learning_dir, notify_radar)
+                    else:
+                        try:
+                            radar_result = technology_watch.ingest_daily(
+                                self.learning_dir, source, day=today,
+                                notify=notify_radar,
+                            )
+                        except (OSError, ValueError, TypeError, KeyError) as exc:
+                            radar_result = {"ok": False, "status": "collector_input_rejected", "error": type(exc).__name__}
+                        if radar_result.get("deliverable_rel_path"):
+                            files_produced.append(radar_result["deliverable_rel_path"])
+                    _checkpoint()
+
+                did_work = False
+                q_items = self.load_mission_queue()["items"]
+                pending_all = [x for x in q_items if x.get("status") == "PENDING"]
+                eligible = [x for x in pending_all if build_queued_projects or x.get("domain") != "project_build"]
+                eligible.extend(x for x in q_items if (build_queued_projects or x.get("domain") != "project_build")
+                                and x.get("status") == "BLOCKED" and int(x.get("repair_cycles") or 0) < 2)
+                owner_ready = any(x.get("source") == "owner" for x in eligible)
+
+                # G6 uses an idle slot while the owner has no executable queue item.
                 st = self.load_state()
-                if (not g6_attempted_in_session) and (not st.get("g6_chain_proven") or not st.get("transfer_verified")) and model_call is not None:
+                if (not owner_ready and not g6_attempted_in_session and model_call is not None
+                        and (not st.get("g6_chain_proven") or not st.get("transfer_verified"))):
                     g6_attempted_in_session = True
+                    _begin_action("learning_g6")
                     _update_live_status(
                         self.state_root, active=True, status="RUNNING", agent="tel99-quality/tel99-dev",
                         role="quality", model="router-auto", mission="Cycle apprentissage G6 + transfert",
@@ -1891,47 +2080,33 @@ class ContinuousLearningWorker:
                             context_summary="run_verified_g6_chain",
                             err_msg=err_txt,
                         )
-                        actions_log.append({"mode": "learning_g6", "ok": False, "error": err_txt})
+                        _record_action({"mode": "learning_g6", "ok": False, "error": err_txt})
                         consecutive_failures += 1
                         did_work = True
                         continue
-                    actions_log.append({"mode": "learning_g6", "ok": g6.get("ok"), "detail": g6.get("lesson_id")})
+                    _record_action({"mode": "learning_g6", "ok": g6.get("ok"), "detail": g6.get("lesson_id")})
                     if g6.get("task_a_repaired"):
                         errors_repaired += 1
-                    if g6.get("lesson_id"):
+                    if g6.get("lesson_promoted") and g6.get("lesson_id"):
                         lessons_learned.append(str(g6["lesson_id"]))
                     consecutive_failures = 0 if g6.get("ok") else (consecutive_failures + 1)
                     did_work = True
                     continue
 
-                q = self.load_mission_queue()
-                q_items = [x for x in (q.get("items") or []) if isinstance(x, dict)]
-                pending_all = [x for x in q_items if x.get("status") == "PENDING"]
-                pending_non_proj = [x for x in pending_all if x.get("domain") != "project_build"]
-                pending_proj = next(
-                    (x for x in q_items if x.get("domain") == "project_build" and x.get("status") == "PENDING"),
-                    None,
-                )
-                if pending_proj is None:
-                    pending_proj = next(
-                        (
-                            x for x in q_items
-                            if x.get("domain") == "project_build"
-                            and x.get("status") == "BLOCKED"
-                            and int(x.get("repair_cycles") or 0) < 2
-                        ),
-                        None,
-                    )
-                last_mode = actions_log[-1]["mode"] if actions_log else ""
-
-                # 2. Alternation: run project_build when queued and either last action wasn't project_build (after curiosity) or no non-project item awaits
-                prefer_project_now = bool(
-                    pending_proj is not None
-                    and build_queued_projects
-                    and (last_mode == "proactivity_curiosity" or not pending_non_proj)
-                )
+                if owner_ready:
+                    eligible = [x for x in eligible if x.get("source") == "owner"]
+                resume_id = (resume_pending or {}).get("id")
+                selected = min(eligible, key=lambda x: (
+                    x["id"] != resume_id,
+                    last_scheduled.get(x.get("domain"), 0.0),
+                    x.get("status") == "BLOCKED",
+                    -float(x.get("priority") or 0.0),
+                ), default=None)
+                pending_proj = selected if selected and selected.get("domain") == "project_build" else None
+                prefer_project_now = pending_proj is not None
 
                 if not prefer_project_now:
+                    _begin_action("proactivity_curiosity", selected)
                     _update_live_status(
                         self.state_root, active=True, status="RUNNING", agent="tel99-analyst/council",
                         role="quant", model="router-auto", mission="Exploration libre & conseil proactif G8",
@@ -1939,7 +2114,10 @@ class ContinuousLearningWorker:
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
                     snap_open = dict(authorized_snapshot or {})
-                    snap_open["enable_open_curiosity"] = len(pending_all) < 5
+                    snap_open["enable_open_curiosity"] = len(pending_all) < 5 and not refill_attempted
+                    refill_attempted = refill_attempted or snap_open["enable_open_curiosity"]
+                    if selected:
+                        snap_open["scheduled_queue_id"] = selected["id"]
                     try:
                         pro = self.run_proactive_cycle(
                             authorized_snapshot=snap_open,
@@ -1952,7 +2130,7 @@ class ContinuousLearningWorker:
                         if _is_critical_session_error(exc):
                             raise
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
-                        head_np = pending_non_proj[0] if pending_non_proj else None
+                        head_np = selected
                         if head_np:
                             cycles_np = self._mark_queue_item_status(
                                 str(head_np["id"]), "BLOCKED", increment_repairs=True, last_error=err_txt
@@ -1972,12 +2150,12 @@ class ContinuousLearningWorker:
                             message=err_txt[:160],
                             urgency="normal",
                         )
-                        actions_log.append({"mode": "proactivity_curiosity", "ok": False, "error": err_txt})
+                        _record_action({"mode": "proactivity_curiosity", "ok": False, "error": err_txt})
                         consecutive_failures += 1
                         did_work = True
                         continue
                     if pro.get("status") in {"DONE", "PARTIAL", "PROPOSAL"}:
-                        actions_log.append({
+                        _record_action({
                             "mode": "proactivity_curiosity",
                             "ok": pro.get("ok"),
                             "brief_id": pro.get("brief_id"),
@@ -1985,12 +2163,13 @@ class ContinuousLearningWorker:
                         })
                         if pro.get("deliverable_rel_path"):
                             files_produced.append(str(pro["deliverable_rel_path"]))
-                        _notify_owner_local(
-                            self.state_root,
-                            kind="opportunity_brief",
-                            title=str(pro.get("title") or "Nouveau brief proactif"),
-                            message=f"Livrable prêt : {pro.get('deliverable_rel_path') or pro.get('brief_id')}",
-                        )
+                        if not pro.get("reconciled"):
+                            _notify_owner_local(
+                                self.state_root,
+                                kind="opportunity_brief",
+                                title=str(pro.get("title") or "Nouveau brief proactif"),
+                                message=f"Livrable prêt : {pro.get('deliverable_rel_path') or pro.get('brief_id')}",
+                            )
                         consecutive_failures = 0 if pro.get("ok") else (consecutive_failures + 1)
                         did_work = True
                         continue
@@ -1999,6 +2178,7 @@ class ContinuousLearningWorker:
                 if pending_proj is not None and build_queued_projects:
                     from scripts.agents.automation import autonomous_project_runner as runner
                     mid = str(pending_proj["id"])
+                    _begin_action("project_build", pending_proj)
                     pdir = self.state_root / "projects" / mid
                     _update_live_status(
                         self.state_root, active=True, status="RUNNING", agent="tel99-coordination/team",
@@ -2018,6 +2198,8 @@ class ContinuousLearningWorker:
                             resume_rejected=(pending_proj.get("status") == "BLOCKED"),
                             require_sandbox=True,
                             max_replan_rounds=2,
+                            preserve_accepted=True,
+                            shared_memory_dir=self.memory_root,
                         )
                     except Exception as exc:
                         if _is_critical_session_error(exc):
@@ -2046,7 +2228,7 @@ class ContinuousLearningWorker:
                         cycles = self._mark_queue_item_status(
                             mid, "BLOCKED", increment_repairs=True, last_error=err_reason
                         )
-                        if cycles >= 2:
+                        if cycles >= 2 or res_proj.get("requires_plan_revision"):
                             self._mark_queue_item_status(mid, "BLOCKED_SKIPPED", last_error=err_reason)
                         if not proj_err_txt:
                             _record_recoverable_mission_error(
@@ -2056,14 +2238,18 @@ class ContinuousLearningWorker:
                                 err_msg=err_reason,
                             )
                         consecutive_failures += 1
-                    actions_log.append({
+                    _record_action({
                         "mode": "project_build",
                         "ok": bool(res_proj.get("ok")),
                         "project": str(pdir),
                         **({"error": proj_err_txt} if proj_err_txt else {}),
                     })
-                    for d in res_proj.get("deliverables") or []:
-                        files_produced.append(f"projects/{mid}/{d.get('file')}")
+                    if res_proj.get("ok"):
+                        files_produced.extend(f"projects/{mid}/{d['file']}" for d in res_proj.get("deliverables") or []
+                                              if d.get("file") and d.get("status") == "ACCEPTED")
+                        lessons_learned.extend(res_proj.get("promoted_lesson_ids") or [])
+                        errors_repaired += sum(bool(m.get("repaired")) for m in (res_proj.get("missions") or {}).values()
+                                               if m.get("status") == "ACCEPTED")
                     _notify_owner_local(
                         self.state_root,
                         kind="project_completed" if res_proj.get("ok") else "project_blocked",
@@ -2079,6 +2265,7 @@ class ContinuousLearningWorker:
 
                 # 4. Bounded Evolution cycle once per session
                 if not any(a["mode"] == "evolution" for a in actions_log):
+                    _begin_action("evolution")
                     _update_live_status(
                         self.state_root, active=True, status="RUNNING", agent="tel99-evolution",
                         role="evaluation", model="router-auto", mission="Cycle évolution HALO/PTC/SkillOpt/Champion-Challenger",
@@ -2086,7 +2273,7 @@ class ContinuousLearningWorker:
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
                     try:
-                        evo = self.run_evolution_cycle(model_call=model_call, probe_engines=probe_engines)
+                        evo = self.run_evolution_cycle(probe_engines=probe_engines)
                     except Exception as exc:
                         if _is_critical_session_error(exc):
                             raise
@@ -2097,13 +2284,11 @@ class ContinuousLearningWorker:
                             context_summary="run_evolution_cycle",
                             err_msg=err_txt,
                         )
-                        actions_log.append({"mode": "evolution", "ok": False, "error": err_txt})
+                        _record_action({"mode": "evolution", "ok": False, "error": err_txt})
                         consecutive_failures += 1
                         did_work = True
                         continue
-                    actions_log.append({"mode": "evolution", "ok": evo.get("ok")})
-                    if evo.get("halo", {}).get("ok"):
-                        errors_repaired += 1
+                    _record_action({"mode": "evolution", "ok": evo.get("ok")})
                     files_produced.append("learning/evolution_report.json")
                     consecutive_failures = 0 if evo.get("ok") else (consecutive_failures + 1)
                     did_work = True
@@ -2112,6 +2297,19 @@ class ContinuousLearningWorker:
                 if not did_work:
                     stop_reason = "no_more_useful_tasks"
                     break
+            else:
+                stop_reason = "initiative_budget_reached"
+            in_flight = None
+            if actions_log and local_deterministic_tools.bounded_timeout(10.0) >= 10.0:
+                try:
+                    from scripts.agents.automation import refresh_passports
+                    refresh_passports.refresh_linux_passports(self.state_root)
+                except (OSError, ValueError):
+                    pass
+        except local_deterministic_tools.SessionDeadlineReached:
+            stop_reason = "time_budget_exhausted"
+        except local_deterministic_tools.SessionYielded as exc:
+            stop_reason = str(exc)
         except KeyboardInterrupt:
             stop_reason = sig_flag[-1] if sig_flag else ("stopped_by_owner" if self.stop_flag.exists() else "interrupted_recoverable")
         except Exception as exc:
@@ -2125,6 +2323,7 @@ class ContinuousLearningWorker:
                 urgency="critical",
             )
         finally:
+            budget_context.__exit__(None, None, None)
             try:
                 if old_sigterm is not None:
                     signal.signal(signal.SIGTERM, old_sigterm)
@@ -2132,7 +2331,7 @@ class ContinuousLearningWorker:
                     signal.signal(signal.SIGINT, old_sigint)
             except (ValueError, OSError):
                 pass
-            # Persist session_summary immediately BEFORE passport HTTP probes so SIGTERM never loses completed items
+            _checkpoint()
             summary = _write_summary(stop_reason)
             _update_live_status(
                 self.state_root,
@@ -2149,11 +2348,6 @@ class ContinuousLearningWorker:
                     title="Bilan session autonome TEL99",
                     message=f"{len(actions_log)} action(s), {len(files_produced)} livrable(s), arrêt={stop_reason}",
                 )
-            try:
-                from scripts.agents.automation import refresh_passports
-                refresh_passports.refresh_linux_passports(self.state_root)
-            except Exception:
-                pass
         return summary
 
 
@@ -2295,6 +2489,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--objective", default="")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--max-initiatives", type=int, default=6)
+    parser.add_argument("--radar-input", type=Path, help="Local reviewed JSON export from the authorized public-source collector.")
     parser.add_argument("--multi", action="store_true", help="Allow multiple distinct proactive initiatives in the same UTC day.")
     parser.add_argument("--open-curiosity", action="store_true", help="Enable LLM free curiosity discovery during proactive cycle.")
     parser.add_argument("--model", default="auto")
@@ -2346,14 +2541,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.get("ok") else 1
     if args.action == "run-session-live":
         from scripts.agents.automation import publish_status_report as psr
-        snap = psr.build_status_report(state_root=args.state_root, probe_live=True)
+        snap = psr.build_status_report(state_root=args.state_root, probe_live=not args.no_llm)
         res = worker.run_autonomous_session(
             authorized_snapshot=snap,
             max_minutes=args.minutes,
             max_initiatives=args.max_initiatives,
+            radar_source=args.radar_input,
             trigger=args.trigger,
             model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
-            probe_engines=True,
+            probe_engines=not args.no_llm,
+            build_queued_projects=not args.no_llm,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1

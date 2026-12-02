@@ -256,7 +256,7 @@ def build_refreshed_passports(
 def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
     """Build and persist 12-agent passports preserving historical #94/#214 provenance alongside Linux revalidation."""
     from scripts.agents import team_config
-    from scripts.agents.automation import ide_coordination, provider_router
+    from scripts.agents.automation import ide_coordination
 
     root = Path(state_root) if state_root is not None else ide_coordination.default_coordination_state_root()
     learning_dir = root / "learning"
@@ -309,8 +309,7 @@ def refresh_linux_passports(state_root: Path | None = None) -> dict[str, Any]:
         pas = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS")
         fp = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and not r.get("repairs"))
         rep = sum(1 for r in r_rows if r.get("verdict") == "SUCCESS" and bool(r.get("repairs")))
-        routed_mdl = provider_router.resolve_local_model_for_role(role)[0]
-        models = sorted({str(r.get("model")) for r in r_rows if r.get("model")} | {routed_mdl})
+        models = sorted({str(r.get("model")) for r in r_rows if r.get("model") and r.get("verdict") == "SUCCESS"})
         linux_reval_by_role[role] = {
             "tasks_evaluated": tot,
             "tasks_passed": pas,

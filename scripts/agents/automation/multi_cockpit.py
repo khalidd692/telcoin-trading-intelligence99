@@ -233,6 +233,8 @@ HTML = r"""<!doctype html>
       <div class="section-header"><h2>AI Radar</h2></div>
       <div class="card">
         <p id="radarStatusText" class="muted">Vérification d'AI Radar…</p>
+        <p id="radarDailyStatus"></p>
+        <ul id="radarDiscoveries"></ul>
         <a href="http://127.0.0.1:8780/" target="_blank" rel="noopener noreferrer" class="btn primary">Ouvrir AI Radar (http://127.0.0.1:8780/)</a>
       </div>
     </section>

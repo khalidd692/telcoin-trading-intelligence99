@@ -689,8 +689,15 @@
     const r = cc.ai_radar || {};
     $("radarStatusText").textContent = r.online
       ? `AI Radar est en ligne et vérifié (HTTP ${r.http_status}) sur ${r.url}.`
-      : `AI Radar ne répond pas sur ${r.url}. Lancez-le via launch-tel99.ps1 -Mode Radar.`;
+      : `Service AI Radar indisponible sur ${r.url}.`;
     $("radarStatusText").className = r.online ? "status-ok" : "status-warn";
+    const watch = r.daily_watch;
+    const discoveries = watch?.discoveries || [];
+    $("radarDailyStatus").textContent = watch
+      ? `Veille du ${watch.day} · ${discoveries.length} découverte(s) · ${(r.benchmark_candidates || []).length} à évaluer`
+      : "Aucun lot de veille vérifié disponible.";
+    $("radarDiscoveries").replaceChildren(...discoveries.map((item) =>
+      mk("li", "", `${item.verdict} · ${item.title} — ${item.summary} ${item.hardware}`)));
 
     renderMorningBrief();
   }

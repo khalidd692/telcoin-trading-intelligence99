@@ -11,13 +11,78 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
 import re
+import signal
+import threading
 import time
 import traceback
 from typing import Any, Callable
+
+
+class SessionDeadlineReached(KeyboardInterrupt):
+    """Unwind to the session checkpoint without consuming a repair attempt."""
+
+
+class SessionYielded(KeyboardInterrupt):
+    """Unwind to the checkpoint when the owner requests the resources."""
+
+
+_SESSION_DEADLINE: ContextVar[float | None] = ContextVar("session_deadline", default=None)
+_SESSION_OBSERVER: ContextVar[Callable[..., None] | None] = ContextVar("session_observer", default=None)
+_SESSION_GUARD: ContextVar[Callable[[], tuple[bool, str]] | None] = ContextVar("session_guard", default=None)
+
+
+@contextmanager
+def session_deadline(deadline: float, *, observer=None, guard=None, enforce_wall_clock: bool = False):
+    parent = _SESSION_DEADLINE.get()
+    deadline = min(parent, deadline) if parent is not None else deadline
+    deadline_token = _SESSION_DEADLINE.set(deadline)
+    observer_token = _SESSION_OBSERVER.set(observer or _SESSION_OBSERVER.get())
+    guard_token = _SESSION_GUARD.set(guard or _SESSION_GUARD.get())
+    old_alarm = None
+
+    def expire(_signum, _frame):
+        raise SessionDeadlineReached()
+
+    try:
+        if (enforce_wall_clock and hasattr(signal, "setitimer")
+                and threading.current_thread() is threading.main_thread()
+                and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)):
+            old_alarm = signal.signal(signal.SIGALRM, expire)
+            signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+        yield
+    finally:
+        if old_alarm is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old_alarm)
+        _SESSION_OBSERVER.reset(observer_token)
+        _SESSION_GUARD.reset(guard_token)
+        _SESSION_DEADLINE.reset(deadline_token)
+
+
+def bounded_timeout(requested: float) -> float:
+    deadline = _SESSION_DEADLINE.get()
+    if deadline is None:
+        return requested
+    guard = _SESSION_GUARD.get()
+    if guard is not None:
+        allowed, reason = guard()
+        if not allowed:
+            raise SessionYielded(reason)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SessionDeadlineReached()
+    return min(requested, remaining)
+
+
+def observe_session_phase(phase: str, started: float, *, seconds: float | None = None, **details: Any) -> None:
+    observer = _SESSION_OBSERVER.get()
+    if observer is not None:
+        observer(phase, time.monotonic() - started if seconds is None else seconds, **details)
 
 FORBIDDEN_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
 _EXAMPLE_COMMENT_RE = re.compile(r"^#\s*(?:example|usage|test|demo)\b", re.IGNORECASE)

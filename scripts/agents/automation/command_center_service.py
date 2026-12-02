@@ -1648,7 +1648,13 @@ class CommandCenterService:
             "groq": budget_ledger.status("groq"),
             "openrouter": budget_ledger.status("openrouter"),
         }
-        ai_radar = _probe_ai_radar_live(8780)
+        from scripts.agents.automation import technology_watch
+
+        ai_radar = {
+            **_probe_ai_radar_live(8780),
+            "daily_watch": technology_watch.latest(self.state_root / "learning"),
+            "benchmark_candidates": provider_router.radar_benchmark_candidates(self.state_root),
+        }
         engines = ide_coordination.probe_local_engines()
         leases = ide_coordination.active_leases(self.state_root)
 

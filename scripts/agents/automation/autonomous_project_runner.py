@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
+import keyword
 import os
 from pathlib import Path
 import re
@@ -273,13 +274,15 @@ def run_python_in_docker_sandbox(
                     raw_out = f_out.result(timeout=timeout)
                     raw_err = f_err.result(timeout=timeout)
                     rc = client.wait(timeout=5)
-                except (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+                except (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
                     client.kill()
                     client.wait()
                     subprocess.run(
                         [*docker, "rm", "-f", name], env=env, check=False,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
                     )
+                    if isinstance(exc, KeyboardInterrupt):
+                        raise
                     return {
                         "sandbox_used": True,
                         "sandbox_unavailable": False,
@@ -423,10 +426,15 @@ def _exec_python_isolated(
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE,
 ) -> dict[str, Any]:
     """Run Python inside Docker or explicit Linux bwrap OS sandbox when required; fail closed if unavailable."""
+    timeout = local_deterministic_tools.bounded_timeout(timeout)
     if require_sandbox:
-        if _USE_BWRAP_SANDBOX or os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
-            return run_python_in_bwrap_sandbox(project_root, python_args, timeout=timeout)
-        return run_python_in_docker_sandbox(project_root, python_args, timeout=timeout, image=sandbox_image)
+        started = time.monotonic()
+        try:
+            if _USE_BWRAP_SANDBOX or os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
+                return run_python_in_bwrap_sandbox(project_root, python_args, timeout=timeout)
+            return run_python_in_docker_sandbox(project_root, python_args, timeout=timeout, image=sandbox_image)
+        finally:
+            local_deterministic_tools.observe_session_phase("sandbox_verification", started)
     env = provider_router.scrubbed_env()
     env["PYTHONPATH"] = str(project_root.resolve())
     env["PYTHONUTF8"] = "1"
@@ -721,8 +729,9 @@ def _check_symbol_extension_coherence(target_file: str, required_symbols: list[s
             if s.startswith(("def ", "class ", "import ", "<")) or re.fullmatch(r"[A-Z][a-zA-Z0-9]+", s):
                 issues.append(f"incoherent symbol {s!r} for JSON data file {target_file!r}")
         elif ext == ".py":
-            if s.startswith(("<", "@media", "/", ".")):
-                issues.append(f"incoherent non-Python symbol {s!r} for Python file {target_file!r}")
+            parts = _normalize_required_python_symbol(s).split(".")
+            if any(not part.isidentifier() or keyword.iskeyword(part) for part in parts):
+                issues.append(f"incoherent AST symbol {s!r} for Python file {target_file!r}")
         elif ext == ".css":
             if s.startswith(("def ", "class ", "import ", "<html", "<!doctype")):
                 issues.append(f"incoherent non-CSS symbol {s!r} for CSS file {target_file!r}")
@@ -1655,6 +1664,7 @@ def _call_model(
     measured_quality: dict | None = None,
 ) -> tuple[str, str, str, int, dict]:
     """Invoke local Ollama (CAS-leased, concurrence=1, role-routed) or optional free Groq mentor ($0.00)."""
+    local_deterministic_tools.bounded_timeout(1.0)
     eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
     fallback_local, _ = provider_router.resolve_local_model_for_role(
         role,
@@ -2007,7 +2017,7 @@ def generate_plan_with_coordinator(
         f"- Cover EVERY mandatory requirement cleanly (1..{MAX_PLAN_MISSIONS} focused files, no unnecessary bloat).\n"
         "- STRICT 1-to-1 file rule: EVERY mission MUST have a UNIQUE `target_file`. NEVER create two missions with the same `target_file`; combine all functions/symbols for a file into ONE single mission.\n"
         "- All dependencies MUST reference existing mission IDs in this plan (no unknown or cyclic IDs).\n"
-        "- required_symbols MUST match the file type (Python AST names for .py, HTML/JS tokens for web, empty [] for .json/.md/.ps1).\n"
+        "- required_symbols MUST match the file type (exact non-keyword Python AST names for .py, HTML/JS tokens for web, empty [] for .json/.md/.ps1).\n"
         "- Python 3.12 stdlib only; loopback 127.0.0.1 only (NEVER 0.0.0.0).\n"
         "- Web UI: separate `web/index.html` (NO inline <script>), `web/styles.css`, `web/app.js` (NO innerHTML).\n"
         "- Include `tests/test_*.py` unittest file. State exact function names, routes, and HTML IDs.\n"
@@ -2040,18 +2050,12 @@ def generate_plan_with_coordinator(
                 "and return ONLY valid JSON."
             )
         t0 = time.monotonic()
-        raw, prov, mdl, cc, _meta = _call_model(
-            system=sys_p,
-            prompt=prompt_now,
-            hybrid=hybrid,
-            confidential=confidential,
-            attempt=att,
-            role="coordination",
-            response_format="json",
-            estimated_lines=75,
-        )
-        dur = round(time.monotonic() - t0, 2)
         try:
+            raw, prov, mdl, cc, _meta = _call_model(
+                system=sys_p, prompt=prompt_now, hybrid=hybrid, confidential=confidential,
+                attempt=att, role="coordination", response_format="json", estimated_lines=75,
+            )
+            dur = round(time.monotonic() - t0, 2)
             cleaned = local_deterministic_tools.extract_clean_json(raw)
             last_cleaned = cleaned
             parsed = json.loads(cleaned)
@@ -2113,6 +2117,7 @@ def generate_plan_with_coordinator(
             }
             return plan, trace
         except Exception as exc:
+            dur = round(time.monotonic() - t0, 2)
             last_err = f"{type(exc).__name__}: {str(exc)[:260]}"
             print(json.dumps({"coordinator_plan": "retry", "att": att, "s": dur, "err": last_err}), flush=True)
 
@@ -2349,7 +2354,8 @@ def _identify_implicated_missions(
         for c in contracts
     )
 
-    if not post_ver.get("server_e2e_ok") and plan.get("server_entry"):
+    server_failed_probe = (post_ver.get("server_probe") or {}).get("probed") is True
+    if not post_ver.get("server_e2e_ok") and server_failed_probe and plan.get("server_entry"):
         for c in contracts:
             if c["target_file"] == plan["server_entry"]:
                 implicated.append(c["id"])
@@ -2395,6 +2401,7 @@ def run_autonomous_project(
     plan_override: dict[str, Any] | None = None,
     custom_executor=None,
     shared_memory_dir: Path | None = None,
+    preserve_accepted: bool = False,
 ) -> dict[str, Any]:
     """End-to-end autonomous project delivery via existing TEL99 Runtime, CAS, OS Sandbox, Memory, and Verifiers."""
     started = time.monotonic()
@@ -2497,7 +2504,8 @@ def run_autonomous_project(
                     "expected_goal_sha256": old_goal_sha,
                     "provided_goal_sha256": goal_sha,
                 }
-            if (goal_changed or scope_changed) and allow_plan_revision:
+            invalid_sealed_plan = allow_plan_revision and not verify_plan_independent(old_plan, manifest)["ok"]
+            if allow_plan_revision and (goal_changed or scope_changed or invalid_sealed_plan):
                 new_plan, coord_trace = generate_plan_with_coordinator(
                     goal_text=goal_text,
                     project_root=kit.root,
@@ -2540,6 +2548,7 @@ def run_autonomous_project(
                 "project": slug,
                 "workspace_root": str(kit.root),
                 "reason": "plan_verification_failed",
+                "requires_plan_revision": True,
                 "issues": plan_ver["issues"],
                 "plan_verification": plan_ver,
             }
@@ -2550,7 +2559,8 @@ def run_autonomous_project(
         resolved_shared_mem = _resolve_shared_memory_dir(shared_memory_dir)
         mem_store = MemoryStore(kit.memory)
         traj_rec = metacognition.TrajectoryRecorder(kit.artifacts)
-        flib = metacognition.FailureLibrary(kit.artifacts, memory_root=kit.memory)
+        # Failures are diagnostic evidence. The delivery gate below owns memory promotion.
+        flib = metacognition.FailureLibrary(kit.artifacts)
 
         missions_report: dict[str, Any] = dict(prior_delivery.get("missions") or {})
         total_cloud_calls = int(coord_trace.get("cloud_calls") or 0)
@@ -2697,18 +2707,19 @@ def run_autonomous_project(
                             sandbox_image=sandbox_image,
                         )
                         return bool(v.get("ok")), str(v.get("error") or "ok")
-                    hres = _ev_lab.halo_synthesize_regression_and_verify(
-                        failure_trace=str(last_ver.get("error") or "regression_failure"),
-                        target_path=target_rel,
-                        regression_test_code=repaired_txt,
-                        candidate_patch_code=repaired_txt,
-                        independent_verifier=_halo_verify,
-                        baseline_code=baseline_txt,
-                    )
-                    # Always restore final verified repaired_txt on disk
-                    tmp_r = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
-                    tmp_r.write_text(repaired_txt, encoding="utf-8")
-                    os.replace(tmp_r, target_path)
+                    try:
+                        hres = _ev_lab.halo_synthesize_regression_and_verify(
+                            failure_trace=str(last_ver.get("error") or "regression_failure"),
+                            target_path=target_rel,
+                            regression_test_code=repaired_txt,
+                            candidate_patch_code=repaired_txt,
+                            independent_verifier=_halo_verify,
+                            baseline_code=baseline_txt,
+                        )
+                    finally:
+                        tmp_r = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
+                        tmp_r.write_text(repaired_txt, encoding="utf-8")
+                        os.replace(tmp_r, target_path)
                     halo_verified = bool(hres.get("ok"))
                     if halo_verified:
                         deterministic_verifiers_run.add("halo_baseline_red_to_green")
@@ -2825,6 +2836,7 @@ def run_autonomous_project(
 
                 t0 = time.monotonic()
                 is_infra_err = False
+                _meta = {}
                 eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
                 planned_local_mdl, _ = provider_router.resolve_local_model_for_role(
                     role, exclude=tuple(excluded_models), fallback_model=eff_fb
@@ -2904,6 +2916,12 @@ def run_autonomous_project(
                     "model": mdl,
                     "cloud_calls": cc,
                     "seconds": round(time.monotonic() - t0, 2),
+                    "generation": {
+                        key: _meta[key] for key in (
+                            "done_reason", "eval_count", "load_duration_seconds",
+                            "prompt_eval_duration_seconds", "eval_duration_seconds",
+                        ) if key in _meta
+                    },
                     "code_sha256": fp,
                     "repeated": repeated,
                     "ok": bool(ver.get("ok")),
@@ -2980,10 +2998,10 @@ def run_autonomous_project(
                         category=meta_cat,
                         context_summary=f"{slug}:{target_rel}",
                         cause=first_err[:240],
-                        cause_confirmed=bool(last_ver.get("ok")),
+                        cause_confirmed=False,
                         evidence=f"attempts={len(attempts_log)} ok={bool(last_ver.get('ok'))}",
                         attempts=attempts_log,
-                        validated_solution=f"Repaired on attempt {len(attempts_log)}" if repaired else "",
+                        validated_solution="",
                         preventive_measure="Use AST dependency context + sandboxed deterministic verifier feedback",
                         model=last_mdl,
                         role=spec_name,
@@ -3102,9 +3120,17 @@ def run_autonomous_project(
             auto_recover_local_crash=True,
         )
 
+        def _run_window(window: list[dict[str, Any]]) -> None:
+            try:
+                rt.run_queue(window, approvals, max_tasks=len(window))
+            except (local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded):
+                interrupted = [item["id"] for item in window if rt.state(item).get("status") == "RUNNING"]
+                _requeue_ledger_missions(camp_dir, interrupted, reason="controlled_session_interruption")
+                raise
+
         def _run_batched_queue() -> None:
             if len(contracts) <= 20:
-                rt.run_queue(contracts, approvals, max_tasks=len(contracts))
+                _run_window(contracts)
                 return
             by_id_c = {c["id"]: c for c in contracts}
             idx = 0
@@ -3129,7 +3155,7 @@ def run_autonomous_project(
                     if progressed_chunk >= RUNTIME_BATCH_SIZE:
                         break
                 window = [by_id_c[mid] for mid in window_ids]
-                rt.run_queue(window, approvals, max_tasks=len(window))
+                _run_window(window)
 
         replan_rounds_used = 0
         replan_history: list[dict[str, Any]] = []
@@ -3165,6 +3191,8 @@ def run_autonomous_project(
                 for c in contracts:
                     if c["target_file"].endswith(".py") and c["id"] not in implicated:
                         implicated.append(c["id"])
+            if preserve_accepted:
+                implicated = [mid for mid in implicated if statuses.get(mid) != "ACCEPTED"]
             implicated = implicated[:4]
             if not implicated:
                 break
@@ -3196,9 +3224,34 @@ def run_autonomous_project(
 
         overall_ok = bool(all_accepted and tests_ok and server_e2e_ok and all_mandatory_verified)
         final_status = "DELIVERED" if overall_ok else ("PARTIAL" if accepted > 0 else "BLOCKED")
+        needs_revision = preserve_accepted and all_accepted and not overall_ok and (
+            (not server_e2e_ok and (post_ver.get("server_probe") or {}).get("probed") is True)
+            or (not tests_ok and type(post_ver.get("tests_rc")) is int and post_ver["tests_rc"] > 0)
+            or (tests_ok and server_e2e_ok)
+        )
+        for contract in contracts:
+            mid = contract["id"]
+            if statuses[mid] != "ACCEPTED" or (missions_report.get(mid) or {}).get("status") == "ACCEPTED":
+                continue
+            accepted_state = rt.state(contract)
+            result = accepted_state.get("result") or {}
+            verification = accepted_state.get("verification") or {}
+            missions_report[mid] = {
+                "id": mid,
+                "status": "ACCEPTED",
+                "target_file": contract["target_file"],
+                "specialist": contract["specialist"],
+                "model_used": result.get("model"),
+                "file_sha256": verification.get("artifact_sha256") or result.get("sha256"),
+                "checks_passed": verification.get("checks_passed") or [],
+                "sandbox_used": bool(verification.get("sandbox_used")),
+                "repaired": bool(result.get("repaired")),
+                "attempts": result.get("attempts", 1),
+            }
 
         # Memory Promotion Gate: promote verified lessons ONLY when full integration verification passes!
         promoted_lessons = 0
+        promoted_lesson_ids: list[str] = []
         shared_promoted = 0
         if overall_ok:
             if not pending_memory_entries:
@@ -3230,6 +3283,7 @@ def run_autonomous_project(
                 if mem_store.get(slug, entry.id) is None:
                     mem_store.record(entry, actor="autonomous-project-runner-verified")
                     promoted_lessons += 1
+                    promoted_lesson_ids.append(f"{slug}/{entry.id}")
             if pending_memory_entries and (shared_memory_dir is not None or resolved_shared_mem.parent.exists()):
                 shared_store = MemoryStore(resolved_shared_mem)
                 for entry in pending_memory_entries:
@@ -3297,6 +3351,7 @@ def run_autonomous_project(
             "schema_version": 2,
             "status": final_status,
             "ok": overall_ok,
+            **({"requires_plan_revision": True, "reason": "integration_verification_requires_revision"} if needs_revision else {}),
             "project": slug,
             "workspace_root": str(kit.root),
             "ptc_verification": ptc_ver,
@@ -3316,6 +3371,7 @@ def run_autonomous_project(
             "sandbox_required": bool(require_sandbox),
             "all_mandatory_requirements_verified": all_mandatory_verified,
             "promoted_memory_lessons": promoted_lessons,
+            "promoted_lesson_ids": promoted_lesson_ids,
             "shared_memory_lessons_promoted": shared_promoted,
             "models_used": sorted({str(m.get("model_used")) for m in missions_report.values() if m.get("model_used")}),
             "missions_accepted": accepted,

@@ -99,6 +99,7 @@ def retrieve_scoped_lessons(
     """Retrieve deduplicated lessons segmented by scope (individual/project/collective/procedural)."""
     empty = {
         "lessons": [],
+        "lesson_ids": [],
         "by_scope": {"individual": [], "project": [], "collective": [], "procedural": []},
         "total_bytes": 0,
         "verified_only": bool(verified_only),
@@ -134,6 +135,7 @@ def retrieve_scoped_lessons(
     by_scope: dict[str, list[str]] = {"individual": [], "project": [], "collective": [], "procedural": []}
     seen_ids: set[str] = set()
     lessons: list[str] = []
+    lesson_ids: list[str] = []
     total_bytes = 0
     for entry in entries:
         if entry.id in seen_ids:
@@ -157,10 +159,12 @@ def retrieve_scoped_lessons(
         encoded = len(line.encode("utf-8"))
         if len(lessons) < limit and total_bytes + encoded <= MAX_LESSONS_BYTES:
             lessons.append(line)
+            lesson_ids.append(entry.id)
             total_bytes += encoded
 
     return {
         "lessons": lessons,
+        "lesson_ids": lesson_ids,
         "by_scope": by_scope,
         "total_bytes": total_bytes,
         "verified_only": bool(verified_only),
