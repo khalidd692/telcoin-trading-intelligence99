@@ -151,6 +151,29 @@ def compute_adaptive_budget(
     }
 
 
+def _wait_for_thermal_headroom(*, max_wait_s: float = 90.0) -> None:
+    """Pause cleanly before Ollama inference if host CPU/GPU sensors are hot (preserves 85C/80C guard)."""
+    if os.environ.get("TEL99_DISABLE_THERMAL_PACING") == "1":
+        return
+    try:
+        from scripts.agents.automation import night_service_runner as nsr
+        cpu, gpu = nsr.read_temps()
+    except Exception:
+        return
+    if cpu < 74.0 and gpu < 68.0:
+        return
+    limit = float(local_deterministic_tools.bounded_timeout(max_wait_s))
+    deadline = time.monotonic() + max(0.0, limit)
+    while time.monotonic() < deadline:
+        time.sleep(min(4.0, max(0.2, deadline - time.monotonic())))
+        try:
+            cpu, gpu = nsr.read_temps()
+        except Exception:
+            return
+        if cpu < 70.0 and gpu < 64.0:
+            return
+
+
 class OllamaNativeProvider:
     name = "ollama-native-code"
 
@@ -204,6 +227,8 @@ class OllamaNativeProvider:
         from contextlib import nullcontext
 
         self.last_metadata = {}
+        if self.priority == "background":
+            _wait_for_thermal_headroom(max_wait_s=90.0)
         payload = {
             "model": self.model,
             "system": system,

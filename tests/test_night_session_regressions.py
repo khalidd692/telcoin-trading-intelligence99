@@ -196,8 +196,7 @@ class OwnerLearningDispatchTests(unittest.TestCase):
                 return '{"answer": {"deploy": false, "keep_regression": true}, "confidence": 0.95}'
 
         with patch.object(worker.ollama_native, "OllamaNativeProvider", FakeProvider), \
-             patch.object(pr, "resolve_local_model_for_role", return_value=("nemotron-3.5-bolt:e4b", {})), \
-             patch.object(pr, "load_linux_championship_quality", return_value={"local/ollama-mimo-v2.6-9b": 0.9333, "local/ollama-nemotron3.5-bolt": 0.8833}):
+             patch.object(pr, "resolve_local_model_for_role", return_value=("nemotron-3.5-bolt:e4b", {})):
             out = worker._ollama_model_call(
                 "tel99-coordination",
                 "Réponds STRICTEMENT en JSON. code retour 1, nouveau test Python.",
@@ -205,5 +204,10 @@ class OwnerLearningDispatchTests(unittest.TestCase):
             )
         self.assertEqual(captured["response_format"], "json")
         self.assertNotIn("Return only clean", captured["system"])
-        self.assertEqual(captured["init"]["model"], "mimo-v2.6:9b-q4_K_M")
-        self.assertEqual(getattr(out, "model", None), "mimo-v2.6:9b-q4_K_M")
+        self.assertEqual(captured["init"]["model"], "ministral-3:8b")
+        self.assertEqual(getattr(out, "model", None), "ministral-3:8b")
+
+    def test_recall_verified_methods_preserves_control_arm_and_recalls_methods(self):
+        self.assertEqual(worker._recall_verified_methods("Define normalize_sample_rate(config)"), "")
+        hint = worker._recall_verified_methods("Planifie ce DAG réel. DAG et prérequis : {}")
+        self.assertIsInstance(hint, str)

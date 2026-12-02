@@ -52,6 +52,38 @@ class NightServiceRunnerTests(unittest.TestCase):
             self.assertEqual(rc, 3)
             self.assertIn("THERMAL_ABORT", (td_p / "router.log").read_text(encoding="utf-8"))
 
+    def test_watchdog_bounded_thermal_cooldown_resumes_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            marker = td_p / "runs.txt"
+            # Cycle 1: precheck ok -> 3 hot readings -> SIGTERM -> cooldown cools to 58/55 -> Cycle 2 exits 0
+            seq = iter([
+                (60.0, 50.0), (86.0, 70.0), (86.5, 71.0), (87.0, 72.0),  # cycle 1 overheat
+                (58.0, 55.0),  # cooldown check passes (<65/<60)
+                (58.0, 55.0), (60.0, 55.0),  # cycle 2 precheck + clean exit
+            ])
+            cmd = [
+                sys.executable, "-c",
+                f"from pathlib import Path; import time; p=Path({str(marker)!r}); "
+                "n=len(p.read_text().splitlines()) if p.exists() else 0; "
+                "p.write_text((p.read_text() if p.exists() else '') + 'run\\n'); "
+                "time.sleep(5 if n == 0 else 0.05)",
+            ]
+            rc = nsr.run_guarded_worker(
+                worker_cmd=cmd,
+                temp_fn=lambda: next(seq, (58.0, 55.0)),
+                ac_fn=lambda: True,
+                lock_path=td_p / "profile.lock",
+                log_path=td_p / "router.log",
+                poll_interval_s=0.05,
+                max_thermal_resumes=1,
+                cooldown_wait_s=5.0,
+            )
+            self.assertEqual(rc, 0)
+            log_txt = (td_p / "router.log").read_text(encoding="utf-8")
+            self.assertIn("THERMAL_COOLDOWN_DONE", log_txt)
+            self.assertEqual(len(marker.read_text().splitlines()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

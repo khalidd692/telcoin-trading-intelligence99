@@ -76,64 +76,101 @@ def run_guarded_worker(
     lock_path: Path = DEFAULT_LOCK_PATH,
     log_path: Path = DEFAULT_LOG_PATH,
     poll_interval_s: float = 2.0,
+    max_thermal_resumes: int = 0,
+    cooldown_wait_s: float = 180.0,
+    session_budget_s: float | None = None,
 ) -> int:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX)
 
-        cpu, gpu = temp_fn()
-        sector = ac_fn()
-        if cpu >= CPU_MAX_C or gpu >= GPU_MAX_C:
-            _log_line(f"ABORT_THERMAL_PRECHECK CPU={cpu} GPU={gpu}", log_path)
-            return 3
+        t_start = time.monotonic()
+        resumes_done = 0
 
-        _log_line(f"MODE=ia_nosudo CPU={cpu} GPU={gpu} SECTEUR={sector}", log_path)
+        while True:
+            cpu, gpu = temp_fn()
+            sector = ac_fn()
+            if cpu >= CPU_MAX_C or gpu >= GPU_MAX_C:
+                _log_line(f"ABORT_THERMAL_PRECHECK CPU={cpu} GPU={gpu}", log_path)
+                return 3
 
-        env = dict(os.environ)
-        env.pop("TEL99_DISABLE_INFERENCE_LEASE", None)
-        env.setdefault("TEL99_BWRAP_SANDBOX", "1")
-        env.setdefault("TEL99_LINUX_LOCAL", "1")
-        env.setdefault("PYTHONUNBUFFERED", "1")
+            _log_line(f"MODE=ia_nosudo CPU={cpu} GPU={gpu} SECTEUR={sector} cycle={resumes_done + 1}", log_path)
 
-        proc = subprocess.Popen(worker_cmd, env=env)
-        stop_event = threading.Event()
-        thermal_tripped = False
+            env = dict(os.environ)
+            env.pop("TEL99_DISABLE_INFERENCE_LEASE", None)
+            env.setdefault("TEL99_BWRAP_SANDBOX", "1")
+            env.setdefault("TEL99_LINUX_LOCAL", "1")
+            env.setdefault("PYTHONUNBUFFERED", "1")
 
-        def _watchdog() -> None:
-            nonlocal thermal_tripped
-            warned = False
-            hot_streak = 0
-            while not stop_event.wait(poll_interval_s):
-                if proc.poll() is not None:
-                    break
-                try:
-                    c_cur, g_cur = temp_fn()
-                except Exception:
-                    continue
-                if c_cur >= CPU_MAX_C or g_cur >= GPU_MAX_C:
-                    hot_streak += 1
-                    if hot_streak >= 3:
-                        thermal_tripped = True
-                        _log_line(f"THERMAL_ABORT CPU={c_cur} GPU={g_cur} streak={hot_streak} sending SIGTERM", log_path)
-                        proc.send_signal(signal.SIGTERM)
+            cmd = list(worker_cmd)
+            if session_budget_s is not None and "--minutes" in cmd:
+                rem_min = max(1, int((session_budget_s - (time.monotonic() - t_start)) // 60))
+                idx = cmd.index("--minutes")
+                if idx + 1 < len(cmd):
+                    cmd[idx + 1] = str(rem_min)
+
+            proc = subprocess.Popen(cmd, env=env)
+            stop_event = threading.Event()
+            thermal_tripped = False
+
+            def _watchdog() -> None:
+                nonlocal thermal_tripped
+                warned = False
+                hot_streak = 0
+                while not stop_event.wait(poll_interval_s):
+                    if proc.poll() is not None:
                         break
-                else:
-                    hot_streak = 0
-                if not warned and (c_cur >= CPU_WARN_C or g_cur >= GPU_WARN_C or not ac_fn()):
-                    warned = True
-                    _log_line(f"THERMAL_OR_AC_WARN CPU={c_cur} GPU={g_cur}", log_path)
+                    try:
+                        c_cur, g_cur = temp_fn()
+                    except Exception:
+                        continue
+                    if c_cur >= CPU_MAX_C or g_cur >= GPU_MAX_C:
+                        hot_streak += 1
+                        if hot_streak >= 3:
+                            thermal_tripped = True
+                            _log_line(f"THERMAL_ABORT CPU={c_cur} GPU={g_cur} streak={hot_streak} sending SIGTERM", log_path)
+                            proc.send_signal(signal.SIGTERM)
+                            break
+                    else:
+                        hot_streak = 0
+                    if not warned and (c_cur >= CPU_WARN_C or g_cur >= GPU_WARN_C or not ac_fn()):
+                        warned = True
+                        _log_line(f"THERMAL_OR_AC_WARN CPU={c_cur} GPU={g_cur}", log_path)
 
-        wd = threading.Thread(target=_watchdog, daemon=True)
-        wd.start()
-        try:
-            rc = proc.wait()
-        finally:
-            stop_event.set()
-            wd.join(timeout=2.0)
+            wd = threading.Thread(target=_watchdog, daemon=True)
+            wd.start()
+            try:
+                rc = proc.wait()
+            finally:
+                stop_event.set()
+                wd.join(timeout=2.0)
 
-        if thermal_tripped:
-            return 3
-        return int(rc)
+            if not thermal_tripped:
+                return int(rc)
+
+            if resumes_done >= max_thermal_resumes:
+                return 3
+            if session_budget_s is not None and (time.monotonic() - t_start) >= session_budget_s - 90.0:
+                return 3
+
+            # Bounded cooldown pause until safe temperature before resuming from checkpoint
+            resumes_done += 1
+            _log_line(f"THERMAL_COOLDOWN_PAUSE resume={resumes_done}/{max_thermal_resumes}", log_path)
+            cool_deadline = time.monotonic() + max(5.0, float(cooldown_wait_s))
+            cooled = False
+            while time.monotonic() < cool_deadline:
+                time.sleep(min(5.0, max(0.2, cool_deadline - time.monotonic())))
+                try:
+                    c_cool, g_cool = temp_fn()
+                except Exception:
+                    break
+                if c_cool < 65.0 and g_cool < 60.0:
+                    _log_line(f"THERMAL_COOLDOWN_DONE CPU={c_cool} GPU={g_cool} resuming", log_path)
+                    cooled = True
+                    break
+            if not cooled:
+                _log_line("THERMAL_COOLDOWN_TIMEOUT stopping cleanly", log_path)
+                return 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -157,7 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.radar_input is not None:
         cmd.extend(["--radar-input", str(args.radar_input)])
-    return run_guarded_worker(worker_cmd=cmd)
+    return run_guarded_worker(
+        worker_cmd=cmd,
+        max_thermal_resumes=3,
+        cooldown_wait_s=180.0,
+        session_budget_s=float(args.minutes) * 60.0,
+    )
 
 
 if __name__ == "__main__":

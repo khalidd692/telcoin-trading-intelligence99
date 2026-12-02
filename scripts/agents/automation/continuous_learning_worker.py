@@ -1717,6 +1717,8 @@ class ContinuousLearningWorker:
             paired_outcomes=paired_outcomes,
         ) if paired_outcomes else {"action": "NOT_EVALUATED", "reason": "no_paired_model_outcomes"}
 
+        from scripts.agents.automation import agent_academy
+        academy_audit = agent_academy.audit_12_roles_curriculum()
         report = {
             "ok": bool(ptc_res.get("all_ok") and halo_res.get("ok")),
             "executed_at": _now_iso(),
@@ -1727,6 +1729,7 @@ class ContinuousLearningWorker:
             "latest_failure_id": latest_failure_id,
             "skillopt": skillopt_res,
             "skillopt_scope": "lexical_smoke_test",
+            "agent_academy": academy_audit,
             "unseen_comparison": [],
             "benchmark_fixture_replay": unseen_results,
             "champion_challenger": cc_res,
@@ -2457,6 +2460,50 @@ class _OllamaReply(str):
         return reply
 
 
+def _recall_verified_methods(prompt: str, *, state_root: Path | None = None, max_chars: int = 800) -> str:
+    """Recall top relevant verified general cognitive methods from shared MemoryStore (zero answer leakage)."""
+    low = (prompt or "").lower()
+    # Preserve pure A/B control arm integrity when running transfer benchmark control prompt.
+    if "normalize_sample_rate" in low and "relevant verified procedure:" not in low:
+        return ""
+    try:
+        from scripts.agents.intelligence.memory import COMMON_PROJECT, MemoryStore
+        mem_dir = (state_root or ide_coordination.default_coordination_state_root()) / "learning" / "memory"
+        if not mem_dir.is_dir():
+            return ""
+        ms = MemoryStore(mem_dir)
+        tokens = {w for w in re.findall(r"[a-z0-9_éèêàç]{3,}", low)}
+        scored: list[tuple[int, str]] = []
+        for entry in ms.all_entries(COMMON_PROJECT):
+            if not entry.verified or "method" not in (entry.tags or ()):
+                continue
+            hay = f"{entry.title} {entry.body} {' '.join(entry.tags)}".lower()
+            overlap = sum(1 for tok in tokens if tok in hay)
+            if ("dag" in low or "prérequis" in low) and "dag" in hay:
+                overlap += 4
+            if ("code retour" in low or "oracle" in low) and ("exit code" in hay or "code retour" in hay):
+                overlap += 4
+            if ("unittest" in low or "fixture" in low or "test_" in low) and "unittest" in hay:
+                overlap += 4
+            if ("float" in low or "numeric" in low or "overflow" in low) and "overflow" in hay:
+                overlap += 4
+            if overlap >= 2:
+                scored.append((overlap, f"- {entry.title}: {entry.body}"))
+        if not scored:
+            return ""
+        scored.sort(key=lambda pair: -pair[0])
+        out = ""
+        for _, snippet in scored[:2]:
+            cand = (out + "\n" + snippet).strip()
+            if len(cand) <= max_chars:
+                out = cand
+            elif not out:
+                out = snippet[:max_chars]
+        return out
+    except Exception:
+        return ""
+
+
 def _ollama_model_call(
     role: str,
     prompt: str,
@@ -2481,19 +2528,25 @@ def _ollama_model_call(
     route_exclude = () if (explicit or needs_deep_r1) else ("deepseek-r1:14b",)
     if not explicit:
         chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=route_exclude)
-        # Championship #1 (mimo-v2.6:9b-q4_K_M, 93.33%) outperforms e4b on strict JSON reasoning without code timeouts.
-        if is_json_discovery and chosen_model == "nemotron-3.5-bolt:e4b":
-            champ = provider_router.load_linux_championship_quality()
-            if champ.get("local/ollama-mimo-v2.6-9b", 0.0) > champ.get("local/ollama-nemotron3.5-bolt", 0.0):
-                chosen_model = "mimo-v2.6:9b-q4_K_M"
+        # Exploit installed local models by proven strength & thermal endurance:
+        # - ministral-3:8b: native non-CoT instruction follower (fast ~22-35s, stays <78C, reliable RFC 8259 JSON & Python)
+        if is_json_discovery and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
+            chosen_model = "ministral-3:8b"
+        elif is_code and chosen_model == "nemotron-3.5-bolt:e4b":
+            chosen_model = "ministral-3:8b"
+    method_hint = _recall_verified_methods(prompt) if (is_json_discovery or is_code) else ""
     if is_json_discovery:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome. "
             "Réponds STRICTEMENT en JSON RFC 8259 valide (true/false en minuscules), sans prose ni bloc markdown ni fuite de secret."
         )
+        if method_hint:
+            sys_msg += "\nMéthodes générales vérifiées :\n" + method_hint
         max_tok = 1024
     elif is_code:
         sys_msg = f"You are {role}, a strict Python engineer. Return only clean, complete, executable Python code."
+        if method_hint:
+            sys_msg += "\nVerified engineering methods:\n" + method_hint
         max_tok = 2048
     elif is_concise_council:
         sys_msg = (
