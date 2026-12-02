@@ -163,6 +163,7 @@ def run_guarded_worker(
             env.pop("TEL99_DISABLE_INFERENCE_LEASE", None)
             env.setdefault("TEL99_BWRAP_SANDBOX", "1")
             env.setdefault("TEL99_LINUX_LOCAL", "1")
+            env.setdefault("TEL99_OLLAMA_NUM_GPU", "0")
             env.setdefault("PYTHONUNBUFFERED", "1")
 
             cmd = list(worker_cmd)

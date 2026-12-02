@@ -27,7 +27,11 @@ class NightServiceRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             rc = nsr.run_guarded_worker(
-                worker_cmd=[sys.executable, "-c", "import os; assert 'TEL99_DISABLE_INFERENCE_LEASE' not in os.environ"],
+                worker_cmd=[
+                    sys.executable, "-c",
+                    "import os; assert 'TEL99_DISABLE_INFERENCE_LEASE' not in os.environ; "
+                    "assert os.environ.get('TEL99_OLLAMA_NUM_GPU') == '0'",
+                ],
                 temp_fn=lambda: (58.0, 52.0),
                 ac_fn=lambda: True,
                 lock_path=td_p / "profile.lock",

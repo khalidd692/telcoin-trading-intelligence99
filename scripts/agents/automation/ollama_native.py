@@ -247,6 +247,9 @@ class OllamaNativeProvider:
                 "temperature": 0,
             },
         }
+        raw_num_gpu = os.environ.get("TEL99_OLLAMA_NUM_GPU", "").strip()
+        if raw_num_gpu.isdigit():
+            payload["options"]["num_gpu"] = int(raw_num_gpu)
         if response_format is not None:
             if response_format != "json" and not isinstance(response_format, dict):
                 raise ProviderError("invalid Ollama response_format; expected 'json' or JSON schema dict")
