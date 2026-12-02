@@ -2650,6 +2650,10 @@ def run_autonomous_project(
 
             attempts_log: list[dict] = []
             excluded_models: list[str] = []
+            if os.environ.get("TEL99_OLLAMA_NUM_GPU", "").strip() == "0" and role != "security":
+                for slow_cpu_mdl in ("deepseek-r1:14b", "gemma4:12b-it-qat"):
+                    if slow_cpu_mdl not in excluded_models:
+                        excluded_models.append(slow_cpu_mdl)
             prior_hashes: list[str] = []
             last_code = ""
             prev_code = ""
@@ -2683,8 +2687,11 @@ def run_autonomous_project(
                     pass
             max_att = int(m.get("max_attempts") or 4)
             infra_failures = 0
+            timeout_failures = 0
+            seen_err_sigs: list[str] = []
             model_attempt = 0
             m_t0 = time.monotonic()
+            mission_retry_budget_s = 480.0
             halo_verified = False
 
             def _try_ptc_and_verify(candidate_text: str) -> dict[str, Any]:
@@ -2974,12 +2981,55 @@ def run_autonomous_project(
                     last_ver = ver
                     break
 
+                elapsed_m = time.monotonic() - m_t0
+                err_txt_now = str(ver.get("error") or "")
+                is_timeout_err = is_infra_err and ("timed out" in err_txt_now.lower() or "timeout" in err_txt_now.lower())
+
+                def _persist_terminal_error(tagged_err: str) -> None:
+                    ver["error"] = tagged_err
+                    entry_log["error"] = tagged_err
+                    local_deterministic_tools.write_json_atomic_locked(
+                        attempts_dir / f"{mid}.json",
+                        {"mission_id": mid, "target_file": target_rel, "specialist": spec_name, "attempts": attempts_log},
+                    )
+
                 if is_infra_err:
-                    # Do NOT burn a model attempt for transient infra errors up to MAX_INFRA_RETRIES
-                    if infra_failures <= MAX_INFRA_RETRIES:
+                    if is_timeout_err:
+                        timeout_failures += 1
+                        if timeout_failures >= 2 or elapsed_m >= mission_retry_budget_s:
+                            _persist_terminal_error(f"MISSION_TIMEOUT_CAP: {err_txt_now}")
+                            last_ver = ver
+                            break
+                        # Do NOT refund model_attempt on slow timeouts; switch model cleanly
+                        last_ver = ver
+                        continue
+                    # Only brief non-timeout infra errors get a free retry, still bounded by mission wall-clock budget
+                    if infra_failures <= MAX_INFRA_RETRIES and elapsed_m < mission_retry_budget_s:
                         model_attempt -= 1
                         time.sleep(min(2.0, 0.5 * infra_failures))
                         continue
+                    last_ver = ver
+                    break
+
+                # Stop early on identical repeated failing code (avoid burning remaining attempts/waves)
+                if repeated:
+                    last_code = code
+                    last_ver = ver
+                    break
+
+                # Detect identical repeated verification failure or upstream dependency defect
+                norm_sig = re.sub(r"\s+", " ", err_txt_now).strip()[:160]
+                if norm_sig and norm_sig in seen_err_sigs:
+                    _persist_terminal_error(f"UPSTREAM_OR_REPEATED_FAILURE: {err_txt_now}")
+                    last_code = code
+                    last_ver = ver
+                    break
+                if norm_sig:
+                    seen_err_sigs.append(norm_sig)
+
+                if elapsed_m >= mission_retry_budget_s:
+                    _persist_terminal_error(f"MISSION_BUDGET_CAP: {err_txt_now}")
+                    last_code = code
                     last_ver = ver
                     break
 
@@ -3234,7 +3284,24 @@ def run_autonomous_project(
                         implicated.append(c["id"])
             if preserve_accepted:
                 implicated = [mid for mid in implicated if statuses.get(mid) != "ACCEPTED"]
-            implicated = implicated[:4]
+            # Do not relaunch identical waves for missions that already hit terminal repetition/timeout/upstream caps
+            terminal_markers = ("REPEATED_ATTEMPT:", "MISSION_TIMEOUT_CAP:", "UPSTREAM_OR_REPEATED_FAILURE:", "MISSION_BUDGET_CAP:")
+            non_terminal_implicated: list[str] = []
+            for mid in implicated:
+                att_file = attempts_dir / f"{mid}.json"
+                is_terminal = False
+                if att_file.is_file():
+                    try:
+                        att_rows = json.loads(att_file.read_text(encoding="utf-8", errors="replace")).get("attempts") or []
+                        if att_rows:
+                            last_e = str(att_rows[-1].get("error") or "")
+                            if any(tok in last_e for tok in terminal_markers) or bool(att_rows[-1].get("repeated")):
+                                is_terminal = True
+                    except (OSError, ValueError, TypeError):
+                        pass
+                if not is_terminal:
+                    non_terminal_implicated.append(mid)
+            implicated = non_terminal_implicated[:4]
             if not implicated:
                 break
             replan_rounds_used += 1

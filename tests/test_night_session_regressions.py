@@ -385,3 +385,72 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
             self.assertEqual(len(daily_files), 1)
             daily = json.loads(daily_files[0].read_text(encoding="utf-8"))
             self.assertEqual(daily["sessions_count"], 2)
+
+    def test_timeout_cap_and_repeated_attempt_prevent_multi_wave_burn(self):
+        import os
+        from scripts.agents.native.provider import ProviderError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "stuck-tests"
+            plan = {"summary": "Core + stuck test", "missions": [
+                {"id": "m-core", "target_file": "core.py", "specialist": "tel99-dev",
+                 "objective": "Implement core.", "required_symbols": ["compute"], "dependencies": []},
+                {"id": "unit-tests", "target_file": "tests/test_app.py", "specialist": "tel99-verifier",
+                 "objective": "Test broken upstream module.", "required_symbols": ["unittest"], "dependencies": ["m-core"]},
+            ]}
+
+            # 1. Core accepted, then unit-tests hits 2 timeouts -> MISSION_TIMEOUT_CAP without refunding attempts or wave 2
+            test_calls = []
+
+            def timeout_call(**kwargs):
+                if "core.py" in kwargs.get("system", ""):
+                    return ("```python\ndef compute(x):\n    return x\n```",
+                            "ollama", "ministral-3:8b", 0, {"done_reason": "stop"})
+                test_calls.append(kwargs.get("exclude_models", ()))
+                raise ProviderError("Ollama request timed out")
+
+            def verify_core_ok_test_fail(root, target_rel, **kwargs):
+                if target_rel == "core.py":
+                    return {"ok": True, "security_ok": True, "sandbox_used": True, "error": None,
+                            "checks_passed": ["exists", "ast_syntax"], "verifiers_run": ["ast"]}
+                return {"ok": False, "security_ok": True, "sandbox_used": True,
+                        "error": "unittest failed (rc=1): AttributeError: no attribute 'rules'",
+                        "checks_passed": ["exists"], "verifiers_run": ["unittest"]}
+
+            with patch.dict(os.environ, {"TEL99_OLLAMA_NUM_GPU": "0"}), \
+                 patch.object(runner, "_call_model", side_effect=timeout_call), \
+                 patch.object(runner, "verify_delivered_file", side_effect=verify_core_ok_test_fail):
+                res_to = runner.run_autonomous_project(
+                    goal_text="Build a Python module with unittest.", project_dir=project, plan_override=plan,
+                    require_sandbox=False, max_replan_rounds=2, preserve_accepted=True,
+                )
+            self.assertFalse(res_to["ok"])
+            self.assertEqual(len(test_calls), 2)
+            # Slow 14B model excluded automatically under TEL99_OLLAMA_NUM_GPU=0
+            self.assertIn("deepseek-r1:14b", test_calls[0])
+            att_rows = json.loads((project / "artifacts" / "attempts" / "unit-tests.json").read_text(encoding="utf-8"))["attempts"]
+            self.assertIn("MISSION_TIMEOUT_CAP:", att_rows[-1]["error"])
+
+            # 2. Repeated identical failing test stops on attempt 2 without wave 2
+            project2 = Path(tmp) / "repeat-tests"
+            rep_calls = []
+
+            def repeat_call(**kwargs):
+                if "core.py" in kwargs.get("system", ""):
+                    return ("```python\ndef compute(x):\n    return x\n```",
+                            "ollama", "ministral-3:8b", 0, {"done_reason": "stop"})
+                rep_calls.append(1)
+                return ("```python\nimport unittest\nclass T(unittest.TestCase):\n    def test_x(self): self.assertTrue(False)\n```",
+                        "ollama", "ministral-3:8b", 0, {"done_reason": "stop"})
+
+            with patch.object(runner, "_call_model", side_effect=repeat_call), \
+                 patch.object(runner, "verify_delivered_file", side_effect=verify_core_ok_test_fail):
+                res_rep = runner.run_autonomous_project(
+                    goal_text="Build a Python module with unittest.", project_dir=project2, plan_override=plan,
+                    require_sandbox=False, max_replan_rounds=2, preserve_accepted=True,
+                )
+            self.assertFalse(res_rep["ok"])
+            self.assertEqual(len(rep_calls), 2)
+            att_rows2 = json.loads((project2 / "artifacts" / "attempts" / "unit-tests.json").read_text(encoding="utf-8"))["attempts"]
+            self.assertTrue(att_rows2[-1]["repeated"])
+            self.assertIn("REPEATED_ATTEMPT:", att_rows2[-1]["error"])
