@@ -255,3 +255,133 @@ class OwnerLearningDispatchTests(unittest.TestCase):
             with self.assertRaises(ProviderError):
                 worker._ollama_model_call("tel99-dev", "Return ONLY complete Python code.", model="auto")
         self.assertEqual(len(calls), 1)
+
+
+class CognitiveEvolutionWiringTests(unittest.TestCase):
+    def test_evolution_cycle_in_session_passes_model_call_and_separates_smoke_from_learning(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            seen_models = []
+
+            def fake_call(role, prompt, model="mock-ministral"):
+                seen_models.append((role, model))
+                if "parse_age" in prompt:
+                    return worker._OllamaReply(
+                        "def parse_age(val):\n"
+                        "    if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 130):\n"
+                        "        raise ValueError('bad')\n"
+                        "    return val\n",
+                        model,
+                    )
+                if "clamp_pct" in prompt:
+                    return worker._OllamaReply(
+                        "import math\n"
+                        "def clamp_pct(val):\n"
+                        "    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):\n"
+                        "        raise ValueError('bad')\n"
+                        "    return float(max(0.0, min(100.0, val)))\n",
+                        model,
+                    )
+                return worker._OllamaReply('{"answer": {}, "confidence": 0.5}', model)
+
+            st = w.load_state()
+            st["g6_chain_proven"] = True
+            st["transfer_verified"] = True
+            w.save_state(st)
+            fake_rec = {
+                "ok": True, "status": "VERIFIED", "model": "mock-ministral",
+                "failed_checks": [], "seconds": 0.1, "response_sha256": "0" * 64,
+            }
+            with patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(ie, "run_case", side_effect=[
+                     {**fake_rec, "ok": False, "status": "FAILED_VERIFICATION", "failed_checks": ["oracle"]},
+                     fake_rec,
+                     {**fake_rec, "ok": False, "status": "FAILED_VERIFICATION", "failed_checks": ["oracle"]},
+                     fake_rec,
+                 ]), \
+                 patch.object(worker, "_notify_owner_local"):
+                report = w.run_autonomous_session(
+                    authorized_snapshot={}, max_minutes=10, max_initiatives=2,
+                    model_call=lambda r, p: fake_call(r, p),
+                    pinned_model_call=fake_call,
+                    probe_engines=False,
+                    build_queued_projects=False,
+                )
+            self.assertTrue(any(a["mode"] == "learning_reserved_eval" for a in report["actions"]))
+            self.assertTrue(any(a["mode"] == "evolution" for a in report["actions"]))
+            evo_json = json.loads((Path(tmp) / "learning" / "evolution_report.json").read_text(encoding="utf-8"))
+            self.assertFalse(evo_json["smoke_checks_only"]["counted_as_learning"])
+            self.assertEqual(evo_json["smoke_checks_only"]["agent_academy_scope"], "curriculum_audit_only")
+            self.assertTrue(evo_json["real_learning_verified"]["counted_as_learning"])
+            self.assertTrue(evo_json["real_learning_verified"]["smoke_tests_excluded"])
+            self.assertNotEqual(evo_json["champion_challenger"].get("action"), "NOT_EVALUATED")
+            self.assertTrue(seen_models)
+
+    def test_reserved_eval_rotates_all_12_roles_and_preserves_control_purity(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        # Control arm purity for reserved Dossier prompts without Procédure à appliquer
+        self.assertEqual(worker._recall_verified_methods("Dossier 0123456. Planifie ce DAG et prérequis."), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            roles_seen = []
+            families_seen = set()
+
+            def stub_run_case(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "mock-8b", "ok": bool(method_context),
+                    "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
+                    "failed_checks": [] if method_context else ["oracle"],
+                    "seconds": 0.05, "response_sha256": "a" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_run_case):
+                for _ in range(12):
+                    res = w.run_reserved_intellectual_slot(
+                        model_call=lambda r, p: worker._OllamaReply("x", "mock-8b"),
+                        pinned_model_call=lambda r, p, model="mock-8b": worker._OllamaReply("x", model),
+                    )
+                    roles_seen.append(res["role"])
+                    families_seen.add(res["family"])
+                    self.assertTrue(res["paired_model"])
+                    self.assertTrue(res["observed_gain"])
+            self.assertEqual(len(set(roles_seen)), 12)
+            self.assertEqual(families_seen, set(ie.FAMILIES))
+            receipts_lines = (Path(tmp) / "learning" / "reserved_eval_receipts.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(receipts_lines), 12)
+
+    def test_session_history_and_daily_category_balance_prevent_overwriting_and_starvation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            w.enqueue_mission("Projet lourd 1", domain="project_build", priority=0.95)
+            w.enqueue_mission("Projet lourd 2", domain="project_build", priority=0.95)
+            w.enqueue_mission("Étude stratégique micro-SaaS", domain="research_business", priority=0.8)
+
+            def brief(**kwargs):
+                item_id = kwargs["authorized_snapshot"]["scheduled_queue_id"]
+                w._mark_queue_item_status(item_id, "DONE")
+                return {"ok": True, "status": "DONE", "brief_id": item_id}
+
+            with patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(w, "run_proactive_cycle", side_effect=brief) as briefs, \
+                 patch.object(worker, "_notify_owner_local"), \
+                 patch.object(runner, "check_docker_sandbox_ready", return_value=(True, "")), \
+                 patch.object(runner, "run_autonomous_project", return_value={"ok": True}):
+                s1 = w.run_autonomous_session(authorized_snapshot={}, max_minutes=5, max_initiatives=2)
+                s2 = w.run_autonomous_session(authorized_snapshot={}, max_minutes=5, max_initiatives=2)
+
+            self.assertGreaterEqual(briefs.call_count, 1)
+            self.assertIn("time_by_category_seconds", s1)
+            self.assertIn("daily_category_shares", s2)
+            self.assertTrue(s2["verified_learning_summary"]["smoke_tests_excluded"])
+            hist_dir = Path(tmp) / "learning" / "session_history"
+            session_files = sorted(hist_dir.glob("session-*.json"))
+            daily_files = sorted(hist_dir.glob("daily-*.json"))
+            self.assertEqual(len(session_files), 2)
+            self.assertEqual(len(daily_files), 1)
+            daily = json.loads(daily_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(daily["sessions_count"], 2)

@@ -57,14 +57,15 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sandbox(files: dict[str, str], args: list[str]) -> dict:
+def _sandbox(files: dict[str, str], args: list[str], *, test_discovery: bool = False) -> dict:
     with tempfile.TemporaryDirectory(prefix="tel99-mission-proof-") as directory:
         root = Path(directory)
         for name, source in files.items():
             (root / name).write_text(source, encoding="utf-8")
         result = runner.run_python_in_bwrap_sandbox(root, args, timeout=tools.bounded_timeout(30))
+    allowed_codes = (0, 1, 5) if test_discovery else (0, 1)
     if (result.get("sandbox_used") is not True or result.get("sandbox_unavailable")
-            or result.get("returncode") not in (0, 1)
+            or result.get("returncode") not in allowed_codes
             or "bwrap:" in (result.get("stderr") or "")):
         raise EvidenceUnavailable("Bubblewrap verification unavailable or interrupted")
     return result
