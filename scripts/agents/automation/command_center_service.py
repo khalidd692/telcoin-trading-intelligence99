@@ -1667,15 +1667,18 @@ class CommandCenterService:
 
         docker_ready, docker_reason = autonomous_project_runner.check_docker_sandbox_ready()
         bwrap_ready, bwrap_reason = autonomous_project_runner.check_bwrap_sandbox_ready()
-        thermals: dict[str, Any] = {"cpu_c": None, "gpu_c": None, "ac_online": None}
+        thermals: dict[str, Any] = {"cpu_c": None, "gpu_c": None, "ac_online": None, "battery_pct": None, "battery_status": None}
         if sys.platform.startswith("linux"):
             try:
                 from scripts.agents.automation import night_service_runner
                 c_t, g_t = night_service_runner.read_temps()
+                bat = night_service_runner.read_battery_status()
                 thermals = {
                     "cpu_c": round(float(c_t), 1),
                     "gpu_c": round(float(g_t), 1),
                     "ac_online": bool(night_service_runner.read_ac_online()),
+                    "battery_pct": bat.get("capacity"),
+                    "battery_status": bat.get("status"),
                 }
             except Exception:
                 pass
@@ -1685,6 +1688,7 @@ class CommandCenterService:
         active_task = _read_json_safe(learning_dir / "active_task_status.json") or {}
         latest_session = _read_json_safe(learning_dir / "session_summary.json") or {}
         adaptive_cadence = _read_json_safe(learning_dir / "adaptive_cadence_state.json") or {}
+        capitalization_report = _read_json_safe(learning_dir / "capitalization_report.json") or {}
         evolution_report = _read_json_safe(learning_dir / "evolution_report.json") or {}
         if not isinstance(evolution_report, dict):
             evolution_report = {}
@@ -1892,6 +1896,7 @@ class CommandCenterService:
                 "active_task": active_task if isinstance(active_task, dict) else {},
                 "latest_session": latest_session if isinstance(latest_session, dict) else {},
                 "adaptive_cadence": adaptive_cadence if isinstance(adaptive_cadence, dict) else {},
+                "capitalization_report": capitalization_report if isinstance(capitalization_report, dict) else {},
                 "daily_reports": daily_reports,
                 "mission_queue": {
                     "total": len(q_items),

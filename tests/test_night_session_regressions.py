@@ -597,3 +597,42 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
         }
         up = runner._find_behavioral_upstream_implicated(contracts, post_ver, statuses)
         self.assertEqual(up, ["core-app"])
+
+    def test_offline_resilience_blocked_pivot_and_local_capitalization(self):
+        import os
+        from scripts.agents.automation import technology_watch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            p1 = w.enqueue_mission("Projet bloqué", domain="project_build", priority=0.95)
+            build_calls = []
+
+            def failing_build(**kwargs):
+                build_calls.append(kwargs.get("project_dir"))
+                return {"ok": False, "status": "BLOCKED", "error": "upstream_bug"}
+
+            def offline_boom(_day):
+                raise OSError("Network is unreachable")
+
+            with patch.dict(os.environ, {"TEL99_OFFLINE_ONLY": "1", "TEL99_POWER_MODE": "BATTERY_ADAPTED"}), \
+                 patch.object(w, "can_run_background", return_value=(True, "ready")), \
+                 patch.object(worker, "_notify_owner_local"), \
+                 patch.object(runner, "check_docker_sandbox_ready", return_value=(True, "")), \
+                 patch.object(runner, "run_autonomous_project", side_effect=failing_build):
+                # 1. Offline radar degrades cleanly without hanging or raising
+                rad = technology_watch.run_daily(Path(tmp) / "learning", day=worker.datetime.now(worker.timezone.utc).date(), notify=lambda *a: None, collector=offline_boom)
+                self.assertTrue(rad.get("offline"))
+                self.assertEqual(rad.get("status"), "offline_skipped")
+
+                # 2. Session tries blocked project ONCE, immediately pivots to evolution + local capitalization instead of repeating!
+                summ = w.run_autonomous_session(
+                    authorized_snapshot={}, max_minutes=5, max_initiatives=4,
+                    model_call=None, probe_engines=False, build_queued_projects=True,
+                    radar_collector=offline_boom,
+                )
+            self.assertEqual(len(build_calls), 1)
+            self.assertTrue(summ["offline_mode"])
+            self.assertEqual(summ["power_mode"], "BATTERY_ADAPTED")
+            self.assertEqual(summ["session_classification"], "PRODUCTIVE")
+            self.assertTrue(any(a["mode"] == "local_capitalization" and a["ok"] for a in summ["actions"]))
+            self.assertTrue((Path(tmp) / "learning" / "capitalization_report.json").is_file())

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -90,6 +91,12 @@ def build_agent_passports(
     ev_map = role_evidence or {}
     specs = specialist_dispatch.list_specialists()
     passports: list[dict[str, Any]] = []
+    cached_inventory = (
+        provider_router._probe_ollama()
+        if os.environ.get("TEL99_LINUX_LOCAL") != "0" and os.environ.get("TEL99_LIVE_PROBES") != "0"
+        else {"available": False, "models": []}
+    )
+    has_linux_models = provider_router.has_linux_local_models(inventory=cached_inventory)
 
     for row in specs:
         role = row["role"]
@@ -121,8 +128,8 @@ def build_agent_passports(
             "recommended_models": list(
                 ev.get("models")
                 or (
-                    [provider_router.resolve_local_model_for_role(role)[0]]
-                    if provider_router.has_linux_local_models()
+                    [provider_router.resolve_local_model_for_role(role, inventory=cached_inventory)[0]]
+                    if has_linux_models
                     else ["gemma4:e4b-tel99-8k"]
                 )
             ),

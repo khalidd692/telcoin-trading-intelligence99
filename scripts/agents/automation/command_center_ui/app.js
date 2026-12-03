@@ -630,16 +630,25 @@
       const cad = sup.adaptive_cadence || {};
       const mq = sup.mission_queue || {};
       const byS = mq.by_status || {};
+      const th = cc.thermals || {};
       const liveLines = [];
+      const sessCls = sess.session_classification || cad.last_session_classification || "N/A";
+      const clsStyle = sessCls === "PRODUCTIVE" ? "status-ok" : (sessCls === "FAILED" || sessCls === "ABORTED" ? "status-err" : "status-warn");
+      const pwrStr = th.ac_online === false
+        ? `Batterie ${th.battery_pct ?? "?"}% (${cad.power_mode || sess.power_mode || "BATTERY_ADAPTED"})`
+        : `Secteur (${cad.power_mode || sess.power_mode || "AC"})`;
       if (act.active) {
-        liveLines.push(mk("div", "status-warn", `Session EN COURS · Agent : ${act.agent || act.role || "?"} · Modèle : ${act.model || "auto"} · Mission : ${act.mission || "en cours"} (depuis ${act.started_at || "?"})`));
+        liveLines.push(mk("div", "status-warn", `Session EN COURS · Agent : ${act.agent || act.role || "?"} · Modèle : ${act.model || "auto"} · Mission : ${act.mission || "en cours"} · Énergie : ${pwrStr} (depuis ${act.started_at || "?"})`));
       } else {
-        liveLines.push(mk("div", "status-ok", `En veille adaptative · Dernière session : ${sess.session_at || "aucune"} · Durée : ${sess.elapsed_seconds ?? "?"} s · Arrêt : ${sess.stop_reason || "—"} · Initiatives : ${sess.initiatives_executed ?? 0}`));
+        liveLines.push(mk("div", clsStyle, `Dernière session [${sessCls}] · ${sess.session_at || "aucune"} · Durée : ${sess.elapsed_seconds ?? "?"} s · Arrêt : ${sess.stop_reason || "—"} · Initiatives : ${sess.initiatives_executed ?? 0} · Énergie : ${pwrStr}${sess.offline_mode ? " · HORS-LIGNE" : ""}`));
+      }
+      if (cad.inactivity_alert && cad.inactivity_alert.active) {
+        liveLines.push(mk("div", "status-err", `ALERTE INACTIVITÉ ANORMALE : ${cad.inactivity_alert.consecutive_non_productive_runs ?? "?"} cycle(s) sans progrès vérifié (${cad.inactivity_alert.reason || "—"}) · Dernière session productive : ${cad.last_productive_at || "aucune"}`));
       }
       if (cad.last_outcome) {
-        liveLines.push(mk("div", "muted", `Cadence adaptative : ${cad.last_outcome} (${cad.last_reason || "—"}) · Blocages consécutifs : ${cad.consecutive_blocks ?? 0} · Délai : ${cad.backoff_seconds ?? 180} s · Prochain créneau autorisé : ${cad.next_allowed_iso || "dès que prêt"}`));
+        liveLines.push(mk("div", "muted", `Cadence adaptative : ${cad.last_outcome} / ${cad.last_session_classification || "—"} (${cad.last_reason || "—"}) · Blocages : ${cad.consecutive_blocks ?? 0} · Dernier progrès vérifié : ${cad.last_productive_at || "N/A"} · Prochain créneau : ${cad.next_allowed_iso || "dès que prêt"}`));
       } else {
-        liveLines.push(mk("div", "muted", "Cadence adaptative : active (réévaluation 180 s après chaque session, backoff progressif 5→60 min si blocage)."));
+        liveLines.push(mk("div", "muted", "Cadence adaptative : active (réévaluation 180 s, reprise rapide dès disponibilité ressource, adaptation batterie >=35%)."));
       }
       liveLines.push(mk("div", "muted", `File dynamique (${mq.total ?? 0} missions) : DONE=${byS.DONE ?? 0} · PENDING=${byS.PENDING ?? 0} · BLOCKED=${(byS.BLOCKED ?? 0) + (byS.BLOCKED_SKIPPED ?? 0)}`));
       if (sess.daily_category_shares) {

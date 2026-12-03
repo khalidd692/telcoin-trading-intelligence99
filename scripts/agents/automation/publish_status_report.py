@@ -316,7 +316,7 @@ def build_status_report(
         "available_memory_mib": None,
         "active_inference_leases_count": 0,
     }
-    groq_raw = provider_router.CloudBudgetLedger().status("groq")
+    groq_raw = provider_router.CloudBudgetLedger(st_root / "cloud_free_budgets.json").status("groq")
     memory_counts = _collect_memory_counts(bench_state, st_root)
     projects = _collect_projects(desk_dir)
     dialogue_latest = _find_latest_dialogue_report(desk_dir / "TEL99_FINALISATION")

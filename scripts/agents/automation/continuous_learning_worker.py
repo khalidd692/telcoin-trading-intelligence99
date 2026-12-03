@@ -1863,20 +1863,28 @@ class ContinuousLearningWorker:
         practice_items = meta.get("practice") or [f"Expliquer la méthode générale et les pièges de la famille {target_family}."]
         practice_prompt = practice_items[(round_num + slot_idx) % len(practice_items)]
 
-        # 1. Distinct practice exercise (NEVER touches reserved eval cases or answers!)
+        # 1. Distinct practice exercise requiring critical thinking & blind-spot anticipation (NEVER touches reserved cases!)
         practice_ok = False
         practice_cause = "none"
         practice_model = None
         practice_reply = ""
+        blind_spot_identified = False
         try:
             raw_prac = model_call(
                 target_role,
                 f"Exercice d'entraînement ({target_family}, distinct de toute évaluation réservée) : {practice_prompt}\n"
-                "Réponds de façon concise et structurée (max 10 lignes) : contrat, étapes, pièges et contre-exemple.",
+                "Réponds de façon concise et critique (max 12 lignes) en couvrant 4 points : "
+                "1) contrat et bornes, 2) étapes générales réutilisables, "
+                "3) un angle mort ou risque silencieux non explicitement demandé, "
+                "4) un contre-exemple concret qui ferait échouer une implémentation naïve.",
             )
             practice_model = getattr(raw_prac, "model", None)
             practice_reply = str(raw_prac or "").strip()
             practice_ok = len(practice_reply) >= 40
+            low_pr = practice_reply.lower()
+            blind_spot_identified = practice_ok and any(
+                k in low_pr for k in ("angle mort", "risque", "contre-exemple", "limite", "piège", "silencieux", "edge")
+            )
             if not practice_ok:
                 practice_cause = "reasoning"
         except Exception as exc:
@@ -1893,9 +1901,10 @@ class ContinuousLearningWorker:
             try:
                 crit_raw = model_call(
                     critic_role,
-                    f"Critique indépendante de cet exercice d'entraînement ({target_family}). "
-                    f"Identifie en 4 lignes max : 1) défaut de contrat ou de raisonnement éventuel, "
-                    f"2) règle méthodologique générale à retenir (sans solution d'un cas particulier).\n\n"
+                    f"Critique indépendante et esprit critique sur cet exercice d'entraînement ({target_family}). "
+                    f"Identifie en 5 lignes max : 1) défaut de contrat, d'hypothèse ou de raisonnement, "
+                    f"2) angle mort ou interaction de panne oubliée, "
+                    f"3) règle méthodologique générale préventive à retenir (sans solution d'un cas particulier).\n\n"
                     f"Production à critiquer :\n{practice_reply[:900]}",
                 )
                 critique_text = str(crit_raw or "").strip()
@@ -1996,6 +2005,8 @@ class ContinuousLearningWorker:
             "family": target_family,
             "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
             "practice_ok": practice_ok,
+            "critical_thinking_checked": True,
+            "blind_spot_identified": blind_spot_identified,
             "causal_diagnosis": critique_cause,
             "critique_recorded": bool(critique_text),
             "method_version": meta["version"],
@@ -2121,6 +2132,77 @@ class ContinuousLearningWorker:
         except OSError:
             return []
         return rows
+
+    def run_local_capitalization(self) -> dict[str, Any]:
+        """Offline deterministic capitalization: synthesize recurring FailureLibrary causes, reserved eval gaps & retention status."""
+        fl_path = self.learning_dir / "failure_library.json"
+        failures: list[dict[str, Any]] = []
+        if fl_path.is_file():
+            try:
+                raw = json.loads(fl_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    failures = [x for x in raw if isinstance(x, dict)]
+            except (OSError, ValueError):
+                pass
+        cause_counts: dict[str, int] = {}
+        cat_counts: dict[str, int] = {}
+        for f in failures[-60:]:
+            cat = str(f.get("category") or "UNKNOWN")
+            cat_counts[cat] = cat_counts.get(cat, 0) + 1
+            cause = str(f.get("cause") or "")[:80].strip()
+            if cause:
+                cause_counts[cause] = cause_counts.get(cause, 0) + 1
+        top_causes = sorted(cause_counts.items(), key=lambda kv: -kv[1])[:5]
+
+        comparable = self._load_comparable_reserved_receipts()
+        fam_stats: dict[str, dict[str, int]] = {}
+        for r in comparable:
+            fam = str(r.get("family") or "unknown")
+            st = fam_stats.setdefault(fam, {"pairs": 0, "control_ok": 0, "assisted_ok": 0, "gains": 0, "regressions": 0})
+            st["pairs"] += 1
+            if (r.get("control") or {}).get("ok"):
+                st["control_ok"] += 1
+            if (r.get("assisted") or {}).get("ok"):
+                st["assisted_ok"] += 1
+            if r.get("observed_gain"):
+                st["gains"] += 1
+            if r.get("regression"):
+                st["regressions"] += 1
+
+        ret_path = self.learning_dir / "retention_schedule.json"
+        ret_pending = ret_due = ret_passed = 0
+        if ret_path.is_file():
+            try:
+                ret_items = (json.loads(ret_path.read_text(encoding="utf-8")) or {}).get("items") or []
+                now_ts = time.time()
+                for x in ret_items:
+                    if not isinstance(x, dict):
+                        continue
+                    if x.get("status") in ("PENDING", "SCHEDULED"):
+                        ret_pending += 1
+                        if float(x.get("due_at_ts") or 0.0) <= now_ts:
+                            ret_due += 1
+                    elif x.get("status") == "PASSED":
+                        ret_passed += 1
+            except (OSError, ValueError):
+                pass
+
+        report = {
+            "schema_version": 1,
+            "ok": True,
+            "generated_at": _now_iso(),
+            "offline_capable": True,
+            "failures_analyzed": len(failures),
+            "failure_categories": cat_counts,
+            "top_recurring_causes": [{"cause": c, "count": n} for c, n in top_causes],
+            "comparable_reserved_pairs": len(comparable),
+            "family_performance": fam_stats,
+            "retention": {"pending": ret_pending, "due_now": ret_due, "passed": ret_passed},
+            "deliverable_rel_path": "learning/capitalization_report.json",
+        }
+        out_path = self.learning_dir / "capitalization_report.json"
+        local_deterministic_tools.write_json_atomic_locked(out_path, report)
+        return report
 
     def run_evolution_cycle(
         self,
@@ -2476,7 +2558,7 @@ class ContinuousLearningWorker:
                 return "learning"
             if mode == "project_build":
                 return "production"
-            if mode == "evolution":
+            if mode in ("evolution", "local_capitalization"):
                 return "verification"
             if item is not None:
                 dom = str(item.get("domain") or "").lower()
@@ -2504,8 +2586,12 @@ class ContinuousLearningWorker:
         consecutive_failures = 0
         g6_attempted_in_session = False
         reserved_eval_slots_done = 0
+        capitalization_done = False
         refill_attempted = False
         evolution_attempted = set()
+        session_blocked_ids: set[str] = set()
+        offline_mode = str(os.environ.get("TEL99_OFFLINE_ONLY", "")).strip().lower() in {"1", "true", "yes", "on"}
+        power_mode = str(os.environ.get("TEL99_POWER_MODE") or "AC")
         radar_result = None
         stop_reason = "completed_backlog"
         sig_flag: list[str] = []
@@ -2690,12 +2776,56 @@ class ContinuousLearningWorker:
                     if a.get("role") and (a.get("comparable_pair") or (a.get("mode") in ("learning_evolution", "learning_g6") and a.get("ok")))
                 }),
             }
+            productive_evidence = {
+                "comparable_pairs": verified_learning_summary["comparable_pairs"],
+                "verified_learning_actions": verified_learning_summary["verified_learning_actions"],
+                "acquisitions_verified": verified_learning_summary["acquisitions_verified"],
+                "projects_delivered": sum(1 for a in actions_log if a.get("mode") == "project_build" and a.get("ok")),
+                "verified_briefs": sum(1 for a in actions_log if a.get("mode") == "proactivity_curiosity" and a.get("ok")),
+                "reflection_capitalized": sum(1 for a in actions_log if a.get("mode") == "local_capitalization" and a.get("ok")),
+                "errors_repaired": errors_repaired,
+                "lessons_learned": len(set(lessons_learned)),
+                "files_produced": len(set(files_produced)),
+            }
+            has_verified_progress = bool(
+                productive_evidence["comparable_pairs"] > 0
+                or productive_evidence["verified_learning_actions"] > 0
+                or productive_evidence["acquisitions_verified"] > 0
+                or productive_evidence["projects_delivered"] > 0
+                or productive_evidence["verified_briefs"] > 0
+                or productive_evidence["reflection_capitalized"] > 0
+                or productive_evidence["errors_repaired"] > 0
+                or productive_evidence["lessons_learned"] > 0
+            )
+            base_ok = (
+                final_stop_reason not in {"circuit_breaker_consecutive_failures"}
+                and not final_stop_reason.startswith("error_recoverable:")
+                and not final_stop_reason.startswith("critical_stop:")
+            )
+            defer_reasons = {
+                "yielded_to_owner_priority",
+                "stopped_by_owner",
+                "paused_by_owner",
+                "yielded_to_active_inference_lease",
+                "battery_power_deferred",
+            }
+            if len(actions_log) == 0 and (
+                final_stop_reason in defer_reasons
+                or final_stop_reason.startswith("ram_guard_")
+                or final_stop_reason.startswith("battery_")
+            ):
+                session_classification = "DEFERRED"
+            elif base_ok and has_verified_progress:
+                session_classification = "PRODUCTIVE"
+            else:
+                session_classification = "FAILED"
+
             summ = {
-                "ok": (
-                    final_stop_reason not in {"circuit_breaker_consecutive_failures"}
-                    and not final_stop_reason.startswith("error_recoverable:")
-                    and not final_stop_reason.startswith("critical_stop:")
-                ),
+                "ok": base_ok,
+                "session_classification": session_classification,
+                "productive_evidence": productive_evidence,
+                "power_mode": power_mode,
+                "offline_mode": bool(offline_mode or (isinstance(radar_result, dict) and radar_result.get("offline"))),
                 "session_at": _now_iso(),
                 "started_at": started_iso,
                 "trigger": trigger,
@@ -2823,6 +2953,7 @@ class ContinuousLearningWorker:
             shares = summ["daily_category_shares"]
             md_lines = [
                 f"# Bilan Autonome TEL99 ({summ['session_at']})",
+                f"- **Classification vérifiée** : `{session_classification}` (mode énergie : `{power_mode}`, hors-ligne : `{summ['offline_mode']}`)",
                 f"- **Déclencheur** : `{trigger}`",
                 f"- **Arrêt** : `{final_stop_reason}`",
                 f"- **Temps écoulé** : {dur} s",
@@ -2885,6 +3016,8 @@ class ContinuousLearningWorker:
                         )
                     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                         radar_result = {"ok": False, "status": "collector_failed", "error": type(exc).__name__}
+                    if isinstance(radar_result, dict) and radar_result.get("offline"):
+                        offline_mode = True
                     if radar_result.get("ok"):
                         try:
                             technology_watch.export_benchmark_candidates(self.state_root)
@@ -2902,8 +3035,14 @@ class ContinuousLearningWorker:
                                 and x.get("status") == "BLOCKED" and int(x.get("repair_cycles") or 0) < 2)
                 eligible.extend(x for x in q_items if x.get("status") == "AWAITING_EVIDENCE"
                                 and x["id"] in learning_missions.MISSION_IDS)
-                eligible = [x for x in eligible if x["id"] not in evolution_attempted
-                            and (model_call is not None or x["id"] not in learning_missions.MISSION_IDS)]
+                now_loop_ts = time.time()
+                eligible = [
+                    x for x in eligible
+                    if x["id"] not in evolution_attempted
+                    and x["id"] not in session_blocked_ids
+                    and float(x.get("stagnation_cooldown_until") or 0.0) <= now_loop_ts
+                    and (model_call is not None or x["id"] not in learning_missions.MISSION_IDS)
+                ]
                 owner_ready = any(x.get("source") == "owner" for x in eligible)
 
                 # G6 uses an idle slot while the owner has no executable queue item.
@@ -3117,6 +3256,30 @@ class ContinuousLearningWorker:
                         )
                     if evidence["ok"]:
                         self._mark_queue_item_status(mission_id, "DONE")
+                    elif evidence.get("status") != "DEFERRED":
+                        # Detect deterministic stagnation (identical failing response_sha256) to avoid endless identical replays
+                        session_blocked_ids.add(mission_id)
+                        contribs = evidence.get("contributions") or []
+                        last_sha = str(contribs[-1].get("response_sha256") or "") if contribs and isinstance(contribs[-1], dict) else ""
+                        q_cur = self.load_mission_queue()
+                        stagnant = False
+                        for qi in q_cur.get("items") or []:
+                            if qi.get("id") == mission_id:
+                                prev_sha = str(qi.get("last_failed_sha256") or "")
+                                if last_sha and prev_sha == last_sha:
+                                    stagnant = True
+                                    qi["stagnation_cooldown_until"] = time.time() + 12 * 3600.0
+                                    qi["stagnation_reason"] = f"identical_deterministic_failure:{last_sha[:12]}"
+                                qi["last_failed_sha256"] = last_sha
+                                qi["updated_at"] = _now_iso()
+                                break
+                        self.save_mission_queue(q_cur)
+                        if stagnant:
+                            _record_recoverable_mission_error(
+                                mission_id=mission_id, category="VERIFICATION_ERROR",
+                                context_summary=f"learning_evolution_stagnation:{mission_id}",
+                                err_msg=f"Identical deterministic failure sha={last_sha[:12]}; cooling down 12h to pivot to pedagogical learning.",
+                            )
                     if evidence.get("deliverable_rel_path"):
                         files_produced.append(evidence["deliverable_rel_path"])
                     _record_action({"mode": "learning_evolution", "id": mission_id, "ok": evidence["ok"],
@@ -3160,6 +3323,7 @@ class ContinuousLearningWorker:
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                         head_np = selected
                         if head_np:
+                            session_blocked_ids.add(str(head_np["id"]))
                             cycles_np = self._mark_queue_item_status(
                                 str(head_np["id"]), "BLOCKED", increment_repairs=True, last_error=err_txt
                             )
@@ -3252,6 +3416,7 @@ class ContinuousLearningWorker:
                         self._mark_queue_item_status(mid, "DONE")
                         consecutive_failures = 0
                     else:
+                        session_blocked_ids.add(mid)
                         err_reason = proj_err_txt or str(res_proj.get("error") or res_proj.get("reason") or "project_blocked")
                         cycles = self._mark_queue_item_status(
                             mid, "BLOCKED", increment_repairs=True, last_error=err_reason
@@ -3349,7 +3514,78 @@ class ContinuousLearningWorker:
                     did_work = True
                     continue
 
+                # 5. Exploit remaining availability instead of going idle when backlog is empty or temporarily blocked:
+                # pivot to additional bounded pedagogical learning (12-role rotation / due retention) or offline capitalization.
                 if not did_work:
+                    rem_after_s = max(0.0, stop_at - time.monotonic())
+                    if model_call is not None and rem_after_s >= 120.0 and reserved_eval_slots_done < 3:
+                        reserved_eval_slots_done += 1
+                        _begin_action("learning_reserved_eval")
+                        _update_live_status(
+                            self.state_root, active=True, status="RUNNING", agent="tel99-academy/12-roles",
+                            role="evaluation", model="router-auto",
+                            mission="Bascule cognitive (boucle pédagogique / rotation 12 rôles sur disponibilité)",
+                            started_at=started_iso, started_monotonic=t0,
+                            deliverables=files_produced, lessons_learned=lessons_learned,
+                        )
+                        try:
+                            res_extra = self._run_due_retention_check(
+                                model_call=model_call, pinned_model_call=pinned_model_call,
+                            )
+                            if res_extra is None:
+                                res_extra = self.run_pedagogical_learning_cycle(
+                                    model_call=model_call, pinned_model_call=pinned_model_call,
+                                )
+                        except Exception as exc:
+                            if _is_critical_session_error(exc):
+                                raise
+                            err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
+                            _record_action({
+                                "mode": "learning_reserved_eval", "ok": False,
+                                "comparable_pair": False, "transport_errors": 1, "error": err_txt,
+                            })
+                            consecutive_failures += 1
+                            did_work = True
+                            continue
+                        is_comp_ex = bool(res_extra.get("comparable_pair"))
+                        _record_action({
+                            "mode": "learning_reserved_eval",
+                            "ok": bool(res_extra.get("ok")),
+                            "role": res_extra.get("role") if is_comp_ex else None,
+                            "attempted_role": res_extra.get("role"),
+                            "family": res_extra.get("family"),
+                            "case_id": res_extra.get("case_id"),
+                            "paired_model": bool(res_extra.get("paired_model")),
+                            "comparable_pair": is_comp_ex,
+                            "transport_errors": int(res_extra.get("transport_errors") or 0),
+                            "observed_gain": bool(res_extra.get("observed_gain")),
+                            "regression": bool(res_extra.get("regression")),
+                            "acquisition_verified": bool(res_extra.get("acquisition_verified")),
+                            "retention_scheduled": [x.get("horizon") for x in (res_extra.get("retention_scheduled") or [])],
+                        })
+                        if res_extra.get("deliverable_rel_path"):
+                            files_produced.append(str(res_extra["deliverable_rel_path"]))
+                        if res_extra.get("promoted_memory_id"):
+                            lessons_learned.append(str(res_extra["promoted_memory_id"]))
+                        consecutive_failures = 0 if is_comp_ex else (consecutive_failures + 1)
+                        did_work = True
+                        continue
+                    if not capitalization_done:
+                        capitalization_done = True
+                        _begin_action("local_capitalization")
+                        cap_rep = self.run_local_capitalization()
+                        _record_action({
+                            "mode": "local_capitalization",
+                            "ok": bool(cap_rep.get("ok")),
+                            "failures_analyzed": cap_rep.get("failures_analyzed"),
+                            "comparable_reserved_pairs": cap_rep.get("comparable_reserved_pairs"),
+                            "retention_due_now": (cap_rep.get("retention") or {}).get("due_now"),
+                        })
+                        if cap_rep.get("deliverable_rel_path"):
+                            files_produced.append(str(cap_rep["deliverable_rel_path"]))
+                        consecutive_failures = 0
+                        did_work = True
+                        continue
                     stop_reason = "no_more_useful_tasks"
                     break
             else:

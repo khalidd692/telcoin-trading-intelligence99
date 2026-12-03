@@ -204,9 +204,29 @@ class NightServiceRunnerTests(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn("ollama_lease_busy", reason)
 
-                # Deferred on battery power
+                # Allowed on battery >= 35% in energy-adapted mode
+                ok, reason, info = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: False,
+                    battery_fn=lambda: {"present": True, "capacity": 75, "status": "Discharging"},
+                    probe_fn=ok_probe,
+                )
+                self.assertTrue(ok)
+                self.assertEqual(reason, "ready_battery_adapted")
+                self.assertEqual(info.get("power_mode"), "BATTERY_ADAPTED")
+
+                # Deferred on low battery (< 35%)
                 ok, reason, _ = nsr.check_adaptive_readiness(
-                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: False, probe_fn=ok_probe,
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: False,
+                    battery_fn=lambda: {"present": True, "capacity": 20, "status": "Discharging"},
+                    probe_fn=ok_probe,
+                )
+                self.assertFalse(ok)
+                self.assertIn("battery_low_20pct", reason)
+
+                # Deferred when battery adapted is explicitly disabled
+                ok, reason, _ = nsr.check_adaptive_readiness(
+                    state_root=state_root, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: False,
+                    probe_fn=ok_probe, allow_battery_adapted=False,
                 )
                 self.assertFalse(ok)
                 self.assertEqual(reason, "battery_power_deferred")
@@ -246,9 +266,9 @@ class NightServiceRunnerTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             st1 = json.loads(state_p.read_text(encoding="utf-8"))
             self.assertEqual(st1["consecutive_blocks"], 1)
-            self.assertEqual(st1["backoff_seconds"], 300)
+            self.assertEqual(st1["backoff_seconds"], nsr.ADAPTIVE_BACKOFF_SCHEDULE_S[0])
 
-            # Call during backoff window (100s later) -> skips cleanly without incrementing blocks
+            # Call during backoff window (100s later) while still blocked -> skips cleanly without incrementing blocks
             clock[0] += 100.0
             rc_wait = nsr.run_guarded_worker(
                 worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
@@ -260,7 +280,7 @@ class NightServiceRunnerTests(unittest.TestCase):
             self.assertIn("ADAPTIVE_BACKOFF_WAIT", log_p.read_text(encoding="utf-8"))
             self.assertEqual(json.loads(state_p.read_text(encoding="utf-8"))["consecutive_blocks"], 1)
 
-            # Block #2 after backoff expires -> escalates to 600s
+            # Block #2 after backoff expires -> escalates to schedule[1]
             clock[0] += 250.0
             nsr.run_guarded_worker(
                 worker_cmd=cmd, temp_fn=lambda: (50.0, 48.0), ac_fn=lambda: True,
@@ -270,7 +290,7 @@ class NightServiceRunnerTests(unittest.TestCase):
             )
             st2 = json.loads(state_p.read_text(encoding="utf-8"))
             self.assertEqual(st2["consecutive_blocks"], 2)
-            self.assertEqual(st2["backoff_seconds"], 600)
+            self.assertEqual(st2["backoff_seconds"], nsr.ADAPTIVE_BACKOFF_SCHEDULE_S[1])
 
             # Ready after backoff expires -> runs worker and resets consecutive_blocks to 0 (180s cooldown)
             clock[0] += 650.0
@@ -384,6 +404,74 @@ class NightServiceRunnerTests(unittest.TestCase):
                 )
                 self.assertFalse(ok2)
                 self.assertIn("engine_reprobe_error:", reason2)
+
+    def test_battery_adapted_mode_fast_recovery_and_inactivity_alert(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            (td_p / "learning").mkdir(parents=True, exist_ok=True)
+            state_p = td_p / "learning" / "adaptive_cadence_state.json"
+            summ_p = td_p / "learning" / "session_summary.json"
+            log_p = td_p / "router.log"
+            env_dump = td_p / "env_dump.json"
+            clock = [10000.0]
+
+            # 1. Deferred on RAM -> 15s later resource recovers -> FAST RECOVERY resumes immediately!
+            nsr.run_guarded_worker(
+                worker_cmd=[sys.executable, "-c", "pass"], temp_fn=lambda: (50.0, 45.0), ac_fn=lambda: False,
+                battery_fn=lambda: {"present": True, "capacity": 80, "status": "Discharging"},
+                lock_path=td_p / "p.lock", log_path=log_p, adaptive_state_path=state_p,
+                readiness_fn=lambda: (False, "ram_low_2000mib", {}), now_fn=lambda: clock[0],
+                unload_fn=lambda: True, state_root=td_p,
+            )
+            clock[0] += 15.0  # well inside 180s backoff!
+            cmd_bat = [
+                sys.executable, "-c",
+                f"import json, os, sys; from pathlib import Path; "
+                f"Path({str(env_dump)!r}).write_text(json.dumps({{'mode': os.environ.get('TEL99_POWER_MODE'), 'argv': sys.argv[1:]}})); "
+                f"Path({str(summ_p)!r}).write_text(json.dumps({{'ok': True, 'stop_reason': 'completed', 'initiatives_executed': 1, 'session_classification': 'PRODUCTIVE', 'productive_evidence': {{'comparable_pairs': 1}}}}))",
+                "--minutes", "65", "--max-initiatives", "8",
+            ]
+            rc = nsr.run_guarded_worker(
+                worker_cmd=cmd_bat, temp_fn=lambda: (50.0, 45.0), ac_fn=lambda: False,
+                battery_fn=lambda: {"present": True, "capacity": 80, "status": "Discharging"},
+                lock_path=td_p / "p.lock", log_path=log_p, adaptive_state_path=state_p,
+                readiness_fn=lambda: (True, "ready_battery_adapted", {"ac": False, "power_mode": "BATTERY_ADAPTED", "battery_pct": 80}),
+                now_fn=lambda: clock[0], unload_fn=lambda: True, summary_path=summ_p, state_root=td_p,
+                session_budget_s=3900.0,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("ADAPTIVE_FAST_RECOVERY", log_p.read_text(encoding="utf-8"))
+            dumped = json.loads(env_dump.read_text(encoding="utf-8"))
+            self.assertEqual(dumped["mode"], "BATTERY_ADAPTED")
+            self.assertEqual(dumped["argv"][dumped["argv"].index("--minutes") + 1], str(nsr.BATTERY_MAX_SESSION_MINUTES))
+            self.assertEqual(dumped["argv"][dumped["argv"].index("--max-initiatives") + 1], str(nsr.BATTERY_MAX_INITIATIVES))
+            st_ok = json.loads(state_p.read_text(encoding="utf-8"))
+            self.assertEqual(st_ok["last_session_classification"], "PRODUCTIVE")
+            self.assertFalse(st_ok["inactivity_alert"]["active"])
+
+            # 2. Empty rc=0 sessions with ZERO verified progress are classified FAILED and trigger inactivity_alert after 3 runs
+            cmd_empty = [
+                sys.executable, "-c",
+                f"import json; from pathlib import Path; "
+                f"Path({str(summ_p)!r}).write_text(json.dumps({{'ok': True, 'stop_reason': 'completed_backlog', 'initiatives_executed': 1, 'actions': [{{'mode': 'project_build', 'ok': False}}]}}))",
+            ]
+            for _ in range(3):
+                clock[0] += 4000.0
+                nsr.run_guarded_worker(
+                    worker_cmd=cmd_empty, temp_fn=lambda: (50.0, 45.0), ac_fn=lambda: True,
+                    lock_path=td_p / "p.lock", log_path=log_p, adaptive_state_path=state_p,
+                    readiness_fn=lambda: (True, "ready", {"ac": True, "power_mode": "AC"}),
+                    now_fn=lambda: clock[0], unload_fn=lambda: True, summary_path=summ_p, state_root=td_p,
+                )
+            st_bad = json.loads(state_p.read_text(encoding="utf-8"))
+            self.assertEqual(st_bad["last_session_classification"], "FAILED")
+            self.assertTrue(st_bad["inactivity_alert"]["active"])
+            self.assertGreaterEqual(st_bad["consecutive_non_productive_runs"], 3)
+            notif_path = td_p / "learning" / "notifications.jsonl"
+            self.assertTrue(notif_path.is_file())
+            self.assertIn("inactivity_alert", notif_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

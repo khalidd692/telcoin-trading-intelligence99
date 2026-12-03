@@ -250,6 +250,8 @@ RELEASE_REPOSITORIES = {
 
 
 def _github_metadata(endpoint: str):
+    if _is_offline_env():
+        raise OSError("offline_mode_enabled")
     from scripts.agents.automation.github_mission_source import gh_json
     return gh_json(endpoint, timeout=tools.bounded_timeout(6.0))
 
@@ -303,8 +305,33 @@ def collect_release_batch(day: date, *, fetch=_github_metadata) -> dict:
     return {"schema_version": 1, "reviewed_on": day.isoformat(), "discoveries": rows}
 
 
+def _is_offline_env() -> bool:
+    return str(os.environ.get("TEL99_OFFLINE_ONLY", "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_network_unavailable_error(exc: BaseException) -> bool:
+    if isinstance(exc, (OSError, TimeoutError)):
+        return True
+    msg = str(exc or "").lower()
+    markers = (
+        "network is unreachable",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "nodename nor servname",
+        "connection refused",
+        "failed to resolve",
+        "could not resolve host",
+        "dial tcp",
+        "timed out",
+        "offline",
+        "no route to host",
+        "error connecting to api.github.com",
+    )
+    return any(m in msg for m in markers)
+
+
 def run_daily(learning_dir: Path, *, day: date, notify, source: Path | None = None, collector=None) -> dict:
-    """Use a reviewed export when present, otherwise collect on the live entry point."""
+    """Use a reviewed export when present, otherwise collect on the live entry point (fail-fast offline)."""
     default_source = learning_dir / "radar-input.json"
     existing = (learning_dir / "radar" / f"{day.isoformat()}.json").is_file()
     if source is not None or existing:
@@ -316,9 +343,17 @@ def run_daily(learning_dir: Path, *, day: date, notify, source: Path | None = No
     if collector is None:
         retry_alerts(learning_dir, notify)
         return {"ok": False, "status": "collector_input_missing"}
+    if _is_offline_env():
+        retry_alerts(learning_dir, notify)
+        return {"ok": False, "status": "offline_skipped", "offline": True}
 
     retry_alerts(learning_dir, notify)
-    batch = collector(day)
+    try:
+        batch = collector(day)
+    except Exception as exc:
+        if _is_network_unavailable_error(exc):
+            return {"ok": False, "status": "offline_skipped", "offline": True, "error": type(exc).__name__}
+        raise
     learning_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="radar-collect-", dir=learning_dir) as temporary:
         transfer = Path(temporary) / "collected.json"
