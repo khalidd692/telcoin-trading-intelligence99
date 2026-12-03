@@ -1757,8 +1757,10 @@ class CommandCenterService:
             "comparable_pairs": len(comparable_rows),
             "paired_models": sum(1 for r in comparable_rows if r.get("paired_model")),
             "transport_errors": sum(_row_transport_errors(r) for r in reserved_rows),
+            "already_competent": sum(1 for r in comparable_rows if r.get("already_competent") or ((r.get("control") or {}).get("ok") and (r.get("assisted") or {}).get("ok"))),
             "observed_gains": sum(1 for r in comparable_rows if r.get("observed_gain")),
             "regressions": sum(1 for r in comparable_rows if r.get("regression") or ((r.get("control") or {}).get("ok") and not (r.get("assisted") or {}).get("ok"))),
+            "both_failed": sum(1 for r in comparable_rows if r.get("both_failed") or ((not (r.get("control") or {}).get("ok")) and (not (r.get("assisted") or {}).get("ok")))),
             "roles_evaluated_comparable": sorted({str(r.get("role")) for r in comparable_rows if r.get("role")}),
             "recent": list(reversed(reserved_rows[-10:])),
         }

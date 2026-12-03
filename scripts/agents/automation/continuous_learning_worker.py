@@ -1577,16 +1577,42 @@ class ContinuousLearningWorker:
     # Historical Evolution Runtime Bridge (SkillOpt, HALO, PTC, AlphaEvolve, Champion-Challenger)
     # ------------------------------------------------------------------
     def _load_reserved_method_meta(self, family: str) -> dict[str, Any]:
-        """Load ONLY the versioned pedagogical method & distinct practice prompts (never answers or oracles)."""
+        """Load ONLY the versioned general pedagogical method (method + worked example + counterexample, NEVER answers or oracles)."""
         cand_path = ROOT / "docs" / "agents" / "verification" / "intellectual-2026-12-02" / "curriculum-candidat.json"
         if not cand_path.is_file():
             return {"method": "", "version": "none", "method_sha256": None, "practice": []}
         try:
             data = json.loads(cand_path.read_text(encoding="utf-8"))
             lesson = (data.get("lessons") or {}).get(family) or {}
-            method = str(lesson.get("method") or "").strip()
+            base_method = str(lesson.get("method") or "").strip()
+            example = str(lesson.get("example") or "").strip()
+            counterexample = str(lesson.get("counterexample") or "").strip()
             practice = [str(p).strip() for p in (lesson.get("practice") or []) if isinstance(p, str) and p.strip()]
-            version = f"{family}-method-v1"
+            extra_general = {
+                "plan": (
+                    "Vérification arithmétique obligatoire avant de répondre : calcule séparément le coût exact de chaque route candidate, "
+                    "compare chaque coût au budget utilisable (budget total - réserve intouchable), choisis la route complète faisable la plus courte "
+                    "puis calcule remaining = budget total - coût exact des tâches planifiées (ou order=[], pause=true, remaining=budget total si aucune ne tient)."
+                ),
+                "test_repair": (
+                    "Règle de contrat public : crée toujours une fixture réelle isolée par cas dans un dossier temporaire ; "
+                    "vérifie le type d'exception et le comportement du contrat public sans figer un libellé interne non garanti par le contrat."
+                ),
+                "transfer": (
+                    "Ordre de contrôle strict et sans débordement : 1) vérifier le type exact du conteneur (`type(x) is list` si liste native exigée) et qu'il est non vide, "
+                    "2) rejeter `bool` avant `int`/`float`, 3) pour un `int`, comparer aux bornes exactes AVANT toute conversion `float()`/`math.isfinite()` "
+                    "(qui lèvent `OverflowError` sur grand entier — sinon convertir `OverflowError` en `ValueError`), "
+                    "4) pour un `float`, vérifier `math.isfinite()` puis les bornes, 5) retourner une nouvelle structure sans muter l'entrée."
+                ),
+            }.get(family, "")
+            parts = [p for p in (
+                base_method,
+                f"Exemple général : {example}" if example else "",
+                f"Contre-exemple à éviter : {counterexample}" if counterexample else "",
+                extra_general,
+            ) if p]
+            method = "\n".join(parts)
+            version = f"{family}-method-v2"
             sha = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else None
             return {"method": method, "version": version, "method_sha256": sha, "practice": practice}
         except (OSError, ValueError, TypeError):
@@ -1773,6 +1799,8 @@ class ContinuousLearningWorker:
                 success=assisted_ok, evidence=",".join(rec_b.get("failed_checks") or []) or "ok",
             ))
 
+        already_competent = bool(comparable_pair and control_ok and assisted_ok)
+        both_failed = bool(comparable_pair and (not control_ok) and (not assisted_ok))
         receipt_row = {
             "at": _now_iso(),
             "round": round_num,
@@ -1791,8 +1819,10 @@ class ContinuousLearningWorker:
             "transport_errors": transport_errors,
             "paired_model": paired_model,
             "comparable_pair": comparable_pair,
+            "already_competent": already_competent,
             "observed_gain": observed_gain,
             "regression": regression,
+            "both_failed": both_failed,
             "control": {k: rec_a.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
             "assisted": {k: rec_b.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
         }
@@ -1833,8 +1863,10 @@ class ContinuousLearningWorker:
             "paired_model": paired_model,
             "control_ok": control_ok,
             "assisted_ok": assisted_ok,
+            "already_competent": already_competent,
             "observed_gain": observed_gain,
             "regression": regression,
+            "both_failed": both_failed,
             "outcomes": outcomes,
             "receipt": receipt_row,
             "deliverable_rel_path": "learning/reserved_eval_receipts.jsonl",
@@ -1848,7 +1880,7 @@ class ContinuousLearningWorker:
         role: str | None = None,
         family: str | None = None,
     ) -> dict[str, Any]:
-        """Full cognitive learning loop: distinct practice -> causal diagnosis -> independent critique -> versioned method -> unseen transfer -> J+1/J+7 retention."""
+        """Full cognitive learning loop: distinct practice -> substantive independent JSON critique -> causal diagnosis -> unseen transfer -> qualified promotion & J+1/J+7 retention."""
         from scripts.agents.automation import intellectual_evaluation as ie
 
         st = self.load_state()
@@ -1863,29 +1895,24 @@ class ContinuousLearningWorker:
         practice_items = meta.get("practice") or [f"Expliquer la méthode générale et les pièges de la famille {target_family}."]
         practice_prompt = practice_items[(round_num + slot_idx) % len(practice_items)]
 
-        # 1. Distinct practice exercise requiring critical thinking & blind-spot anticipation (NEVER touches reserved cases!)
-        practice_ok = False
+        # 1. Distinct practice exercise (NEVER touches reserved cases or answers!)
+        practice_produced = False
         practice_cause = "none"
         practice_model = None
         practice_reply = ""
-        blind_spot_identified = False
         try:
             raw_prac = model_call(
                 target_role,
                 f"Exercice d'entraînement ({target_family}, distinct de toute évaluation réservée) : {practice_prompt}\n"
-                "Réponds de façon concise et critique (max 12 lignes) en couvrant 4 points : "
-                "1) contrat et bornes, 2) étapes générales réutilisables, "
+                "Réponds de façon concise et rigoureuse (max 12 lignes) en couvrant 4 points : "
+                "1) contrat et bornes exactes, 2) étapes générales vérifiables, "
                 "3) un angle mort ou risque silencieux non explicitement demandé, "
-                "4) un contre-exemple concret qui ferait échouer une implémentation naïve.",
+                "4) un contre-exemple concret qui ferait échouer une approche naïve.",
             )
             practice_model = getattr(raw_prac, "model", None)
             practice_reply = str(raw_prac or "").strip()
-            practice_ok = len(practice_reply) >= 40
-            low_pr = practice_reply.lower()
-            blind_spot_identified = practice_ok and any(
-                k in low_pr for k in ("angle mort", "risque", "contre-exemple", "limite", "piège", "silencieux", "edge")
-            )
-            if not practice_ok:
+            practice_produced = bool(practice_reply)
+            if not practice_produced:
                 practice_cause = "reasoning"
         except Exception as exc:
             if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
@@ -1893,36 +1920,58 @@ class ContinuousLearningWorker:
             practice_cause = "infra"
             practice_reply = f"ERROR:{type(exc).__name__}:{str(exc)[:100]}"
 
-        # 2. Independent critique by a distinct role (strictly on the practice response, zero reserved exposure)
+        # 2. Substantive independent critique with evidence by a distinct role (NO length or keyword proxy!)
         critic_role = "tel99-evaluation" if target_role != "tel99-evaluation" else "tel99-verifier"
+        valid_axes = {"contract", "reasoning", "tool", "context", "model", "infra", "none"}
         critique_text = ""
+        critique_structured: dict[str, Any] | None = None
         critique_cause = practice_cause
-        if practice_ok:
+        practice_ok = False
+        blind_spot_identified = False
+        preventive_rule = ""
+        defect_evidence = ""
+        if practice_produced:
             try:
                 crit_raw = model_call(
                     critic_role,
-                    f"Critique indépendante et esprit critique sur cet exercice d'entraînement ({target_family}). "
-                    f"Identifie en 5 lignes max : 1) défaut de contrat, d'hypothèse ou de raisonnement, "
-                    f"2) angle mort ou interaction de panne oubliée, "
-                    f"3) règle méthodologique générale préventive à retenir (sans solution d'un cas particulier).\n\n"
-                    f"Production à critiquer :\n{practice_reply[:900]}",
+                    "Réponds STRICTEMENT en JSON RFC 8259 valide (sans texte hors JSON) avec exactement les clés : "
+                    '{"verdict": "PASS"|"REVISE", "causal_axis": "contract"|"reasoning"|"tool"|"context"|"model"|"infra"|"none", '
+                    '"defect_evidence": str, "blind_spot_evidence": str, "preventive_rule": str}.\n'
+                    f"Tâche : critique de fond indépendante de cet exercice d'entraînement ({target_family}). "
+                    "Appuie ton verdict sur des preuves concrètes tirées du texte (défaut de contrat/logique/calcul, "
+                    "validité du contre-exemple et de l'angle mort). Formule une règle préventive générale "
+                    "(sans jamais donner la solution d'un cas particulier).\n\n"
+                    f"Consigne d'exercice : {practice_prompt}\n"
+                    f"Production à évaluer :\n{practice_reply[:1100]}",
                 )
                 critique_text = str(crit_raw or "").strip()
-                low_c = critique_text.lower()
-                if any(k in low_c for k in ("contrat", "borne", "type", "exception")):
-                    critique_cause = "contract"
-                elif any(k in low_c for k in ("outil", "fixture", "test")):
-                    critique_cause = "tool"
-                elif any(k in low_c for k in ("contexte", "portée", "version")):
-                    critique_cause = "context"
-                else:
-                    critique_cause = "reasoning"
+                cleaned_c = local_deterministic_tools.extract_clean_json(critique_text)
+                parsed_c = json.loads(cleaned_c)
+                if isinstance(parsed_c, dict):
+                    verdict = str(parsed_c.get("verdict") or "").strip().upper()
+                    axis = str(parsed_c.get("causal_axis") or "").strip().lower()
+                    defect_evidence = str(parsed_c.get("defect_evidence") or "").strip()[:240]
+                    bs_ev = str(parsed_c.get("blind_spot_evidence") or "").strip()[:240]
+                    preventive_rule = str(parsed_c.get("preventive_rule") or "").strip()[:240]
+                    if verdict in ("PASS", "REVISE") and axis in valid_axes and (defect_evidence or preventive_rule):
+                        critique_structured = {
+                            "verdict": verdict,
+                            "causal_axis": axis,
+                            "defect_evidence": defect_evidence,
+                            "blind_spot_evidence": bs_ev,
+                            "preventive_rule": preventive_rule,
+                        }
+                        practice_ok = verdict == "PASS"
+                        blind_spot_identified = len(bs_ev) >= 15 and bs_ev.lower() not in ("aucun", "none", "n/a")
+                        critique_cause = "none" if (practice_ok and axis == "none") else (axis if axis != "none" else "reasoning")
+                    else:
+                        critique_cause = "reasoning"
             except Exception as exc:
                 if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
                     raise
-                critique_cause = "infra"
+                critique_cause = "infra" if not critique_text else "reasoning"
 
-        # Record causal diagnosis in FailureLibrary when a gap or infra error occurred
+        # Record causal diagnosis in FailureLibrary when a substantive gap or infra error occurred
         if critique_cause != "none":
             try:
                 flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
@@ -1931,11 +1980,11 @@ class ContinuousLearningWorker:
                     mission_id=f"pedagogical-{target_family}-{target_role}",
                     category="PROGRAMMING_ERROR" if critique_cause in ("contract", "tool") else "SYSTEM_ERROR",
                     context_summary=f"Practice diagnostic ({target_family}/{target_role}): {practice_prompt[:140]}",
-                    cause=f"causal_axis={critique_cause}",
-                    cause_confirmed=False,
-                    evidence="practice_independent_critique",
-                    validated_solution=meta["method"][:240],
-                    preventive_measure="Apply versioned procedural method before independent unseen transfer.",
+                    cause=f"causal_axis={critique_cause}" + (f" | {defect_evidence[:140]}" if defect_evidence else ""),
+                    cause_confirmed=bool(critique_structured is not None),
+                    evidence=defect_evidence or "practice_independent_critique",
+                    validated_solution=(preventive_rule or meta["method"])[:240],
+                    preventive_measure=(preventive_rule or "Apply versioned procedural method before independent unseen transfer.")[:240],
                     model=str(practice_model or "auto"),
                     role=target_role,
                 )
@@ -1953,13 +2002,13 @@ class ContinuousLearningWorker:
             advance_cursor=True,
         )
 
-        # 4. Controlled promotion & J+1 / J+7 retention scheduling (ONLY after comparable verified pass without regression)
+        # 4. Strict qualification: separate already_competent (A=OK/B=OK) from observed_gain (A=KO/B=OK)!
         promoted_entry_id = None
-        acquisition_verified = bool(
-            transfer.get("comparable_pair")
-            and transfer.get("assisted_ok")
-            and not transfer.get("regression")
-        )
+        already_competent = bool(transfer.get("already_competent"))
+        observed_gain = bool(transfer.get("observed_gain"))
+        regression = bool(transfer.get("regression"))
+        method_confirmed = bool(transfer.get("comparable_pair") and transfer.get("assisted_ok") and not regression)
+        acquisition_verified = bool(transfer.get("comparable_pair") and observed_gain and not regression)
         scheduled_retention: list[dict[str, Any]] = []
         if acquisition_verified and meta["method"]:
             try:
@@ -1970,9 +2019,9 @@ class ContinuousLearningWorker:
                     id=entry_id,
                     project=COMMON_PROJECT,
                     kind="procedure",
-                    title=f"Méthode vérifiée {target_family} ({meta['version']})",
+                    title=f"Méthode vérifiée par gain {target_family} ({meta['version']})",
                     body=meta["method"],
-                    tags=("method", target_family, meta["version"], "academy-verified"),
+                    tags=("method", target_family, meta["version"], "academy-verified", "observed-gain"),
                     source=f"pedagogical_transfer:{transfer['case_id']}",
                     author=target_role,
                     verified=True,
@@ -1981,15 +2030,7 @@ class ContinuousLearningWorker:
                 promoted_entry_id = entry_id
             except Exception:
                 pass
-            scheduled_retention = self._schedule_retention_checks(
-                role=target_role,
-                family=target_family,
-                method_version=meta["version"],
-                method_sha256=meta["method_sha256"],
-                base_seed=int(transfer["seed"]),
-            )
-        elif transfer.get("comparable_pair"):
-            # Even when transfer did not pass yet, schedule J+1/J+7 tracking if method is under evaluation
+        if transfer.get("comparable_pair"):
             scheduled_retention = self._schedule_retention_checks(
                 role=target_role,
                 family=target_family,
@@ -2005,7 +2046,8 @@ class ContinuousLearningWorker:
             "family": target_family,
             "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
             "practice_ok": practice_ok,
-            "critical_thinking_checked": True,
+            "critique_structured": critique_structured,
+            "critical_thinking_checked": bool(critique_structured is not None),
             "blind_spot_identified": blind_spot_identified,
             "causal_diagnosis": critique_cause,
             "critique_recorded": bool(critique_text),
@@ -2015,8 +2057,11 @@ class ContinuousLearningWorker:
             "comparable_pair": bool(transfer.get("comparable_pair")),
             "control_ok": bool(transfer.get("control_ok")),
             "assisted_ok": bool(transfer.get("assisted_ok")),
-            "observed_gain": bool(transfer.get("observed_gain")),
-            "regression": bool(transfer.get("regression")),
+            "already_competent": already_competent,
+            "observed_gain": observed_gain,
+            "regression": regression,
+            "both_failed": bool(transfer.get("both_failed")),
+            "method_confirmed": method_confirmed,
             "transport_errors": int(transfer.get("transport_errors") or 0),
             "acquisition_verified": acquisition_verified,
             "promoted_memory_id": promoted_entry_id,
@@ -2030,6 +2075,7 @@ class ContinuousLearningWorker:
         return {
             **transfer,
             "pedagogical_cycle": cycle_row,
+            "method_confirmed": method_confirmed,
             "acquisition_verified": acquisition_verified,
             "promoted_memory_id": promoted_entry_id,
             "retention_scheduled": scheduled_retention,
@@ -3773,7 +3819,12 @@ def _ollama_model_call(
             chosen_model = "ministral-3:8b"
         elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
             chosen_model = "ministral-3:8b"
-    method_hint = _recall_verified_methods(prompt) if (is_json_discovery or is_code) else ""
+    # Never double-inject MemoryStore recall when an explicit A/B evaluation procedure is already being tested
+    method_hint = (
+        _recall_verified_methods(prompt)
+        if ((is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
+        else ""
+    )
     if is_json_discovery:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome. "

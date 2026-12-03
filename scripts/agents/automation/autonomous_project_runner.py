@@ -2046,6 +2046,7 @@ def generate_plan_with_coordinator(
         "- STRICT 1-to-1 file rule: EVERY mission MUST have a UNIQUE `target_file`. NEVER create two missions with the same `target_file`; combine all functions/symbols for a file into ONE single mission.\n"
         "- All dependencies MUST reference existing mission IDs in this plan (no unknown or cyclic IDs).\n"
         "- required_symbols MUST match the file type (exact non-keyword Python AST names for .py, HTML/JS tokens for web, empty [] for .json/.md/.ps1).\n"
+        "- Valid Python required_symbols examples: `[\"compute_sha256\", \"DocumentClassifier\", \"main\"]`. INVALID examples (NEVER use): `[\"def\", \"class\", \"FunctionDef\", \"ClassDef\", \"Import\"]`.\n"
         "- Python 3.12 stdlib only; loopback 127.0.0.1 only (NEVER 0.0.0.0).\n"
         "- Web UI: separate `web/index.html` (NO inline <script>), `web/styles.css`, `web/app.js` (NO innerHTML).\n"
         "- Include `tests/test_*.py` unittest file. State exact function names, routes, and HTML IDs.\n"
@@ -2066,7 +2067,15 @@ def generate_plan_with_coordinator(
     last_err = ""
     last_cleaned = ""
     cycle_incidents: list[str] = []
+    total_plan_dur = 0.0
+    attempt_durations: list[float] = []
+    timeout_count = 0
+    attempts_executed = 0
     for att in range(1, 4):
+        if timeout_count >= 2:
+            # Stop burning another 240s after 2 consecutive timeouts; switch to minimal validated deterministic DAG
+            break
+        attempts_executed = att
         if att == 1:
             prompt_now = usr_p
         else:
@@ -2074,7 +2083,8 @@ def generate_plan_with_coordinator(
             prompt_now = (
                 f"{usr_p}\nPrevious plan validation error: {last_err}{prev_block}\n"
                 "Fix the JSON plan (enforce strict acyclic DAG layering: core .py -> tests/*.py -> README.md; "
-                "NEVER make core depend on tests or README.md; merge duplicate target_file entries) "
+                "NEVER make core depend on tests or README.md; merge duplicate target_file entries; "
+                "use ONLY real Python function/class names in required_symbols, NEVER 'def'/'FunctionDef'/'ClassDef') "
                 "and return ONLY valid JSON."
             )
         t0 = time.monotonic()
@@ -2084,6 +2094,8 @@ def generate_plan_with_coordinator(
                 attempt=att, role="coordination", response_format="json", estimated_lines=75,
             )
             dur = round(time.monotonic() - t0, 2)
+            total_plan_dur += dur
+            attempt_durations.append(dur)
             cleaned = local_deterministic_tools.extract_clean_json(raw)
             last_cleaned = cleaned
             parsed = json.loads(cleaned)
@@ -2130,6 +2142,7 @@ def generate_plan_with_coordinator(
                 "att": att,
                 "missions": len(plan["contracts"]),
                 "s": dur,
+                "total_s": round(total_plan_dur, 2),
                 "model": mdl,
                 "cycle_repaired": repaired_cycle,
             }), flush=True)
@@ -2139,17 +2152,23 @@ def generate_plan_with_coordinator(
                 "provider": prov,
                 "model": mdl,
                 "cloud_calls": cc,
-                "attempts": att,
-                "duration_seconds": dur,
+                "attempts": attempts_executed,
+                "duration_seconds": round(total_plan_dur, 2),
+                "attempt_durations_seconds": attempt_durations,
                 "cycle_repaired_deterministically": repaired_cycle,
             }
             return plan, trace
         except Exception as exc:
             dur = round(time.monotonic() - t0, 2)
+            total_plan_dur += dur
+            attempt_durations.append(dur)
             last_err = f"{type(exc).__name__}: {str(exc)[:260]}"
-            print(json.dumps({"coordinator_plan": "retry", "att": att, "s": dur, "err": last_err}), flush=True)
+            if "timed out" in last_err.lower() or "timeout" in last_err.lower():
+                timeout_count += 1
+            print(json.dumps({"coordinator_plan": "retry", "att": att, "s": dur, "total_s": round(total_plan_dur, 2), "err": last_err}), flush=True)
 
     # Deterministic minimal validated fallback plan so coordinator formatting/cycle errors never abort the mission
+    t_fb = time.monotonic()
     try:
         fallback_plan = _build_deterministic_fallback_plan(
             goal_text=goal_text,
@@ -2159,15 +2178,19 @@ def generate_plan_with_coordinator(
             confidential=confidential,
             explicit_specialist=explicit_specialist,
         )
+        fb_dur = round(time.monotonic() - t_fb, 2)
+        total_plan_dur += fb_dur
         _record_coordinator_planning_lesson(
             project_root=project_root,
             project_slug=project_slug,
-            cause=last_err or "coordinator_plan_invalid_after_3_attempts",
+            cause=last_err or "coordinator_plan_invalid_after_attempts",
             repaired_way="Constructed and verified minimal acyclic deterministic fallback DAG plan",
         )
         print(json.dumps({
             "coordinator_plan": "deterministic_fallback",
             "missions": len(fallback_plan["contracts"]),
+            "attempts": attempts_executed,
+            "total_s": round(total_plan_dur, 2),
             "prior_err": last_err[:160],
         }), flush=True)
         trace = {
@@ -2176,21 +2199,236 @@ def generate_plan_with_coordinator(
             "provider": "deterministic_fallback",
             "model": "validated_dag_fallback",
             "cloud_calls": 0,
-            "attempts": 3,
-            "duration_seconds": 0.0,
+            "attempts": attempts_executed,
+            "duration_seconds": round(total_plan_dur, 2),
+            "attempt_durations_seconds": attempt_durations,
             "fallback_deterministic_plan": True,
             "prior_error": last_err[:220],
         }
         return fallback_plan, trace
     except Exception as fb_exc:
-        raise RuntimeError(f"Coordinator failed to produce valid plan after 3 attempts ({last_err}); fallback error: {fb_exc}") from fb_exc
+        raise RuntimeError(f"Coordinator failed to produce valid plan after {attempts_executed} attempts ({last_err}); fallback error: {fb_exc}") from fb_exc
+
+
+def _extract_python_public_contract(project_root: Path, rel_path: str) -> dict[str, Any]:
+    """Deterministically extract exact Python public contract (import path, arities, exceptions, sys.exit/sys.argv)."""
+    p = project_root / rel_path
+    mod_path = rel_path.replace("\\", "/").removesuffix(".py").replace("/", ".")
+    stem = Path(rel_path).stem
+    contract: dict[str, Any] = {
+        "rel_path": rel_path,
+        "module_path": mod_path,
+        "stem": stem,
+        "functions": {},
+        "classes": {},
+        "raises": [],
+        "calls_sys_exit": False,
+        "reads_sys_argv": False,
+        "import_collision_names": [],
+        "parse_ok": False,
+    }
+    if not p.is_file() or not rel_path.endswith(".py"):
+        return contract
+    src = p.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = ast.parse(src, filename=rel_path)
+    except SyntaxError:
+        return contract
+    contract["parse_ok"] = True
+
+    def _fn_info(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
+        args = fn_node.args
+        pos_args = [a.arg for a in args.posonlyargs] + [a.arg for a in args.args]
+        n_defaults = len(args.defaults or [])
+        min_pos = max(0, len(pos_args) - n_defaults)
+        max_pos = None if args.vararg is not None else len(pos_args)
+        kwonly = [a.arg for a in args.kwonlyargs]
+        reads_argv = False
+        raises_here: set[str] = set()
+        uses_exit = False
+        for node in ast.walk(fn_node):
+            if isinstance(node, ast.Attribute) and node.attr == "argv" and isinstance(node.value, ast.Name) and node.value.id == "sys":
+                reads_argv = True
+            elif isinstance(node, ast.Raise) and node.exc is not None:
+                if isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name):
+                    raises_here.add(node.exc.func.id)
+                elif isinstance(node.exc, ast.Name):
+                    raises_here.add(node.exc.id)
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "exit" and isinstance(node.func.value, ast.Name) and node.func.value.id == "sys":
+                    uses_exit = True
+                elif isinstance(node.func, ast.Name) and node.func.id in ("exit", "SystemExit"):
+                    uses_exit = True
+        return {
+            "args": pos_args,
+            "min_pos": min_pos,
+            "max_pos": max_pos,
+            "kwonly": kwonly,
+            "has_vararg": args.vararg is not None,
+            "has_kwarg": args.kwarg is not None,
+            "reads_sys_argv": reads_argv,
+            "raises": sorted(raises_here),
+            "calls_sys_exit": uses_exit,
+        }
+
+    all_raises: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            info = _fn_info(node)
+            contract["functions"][node.name] = info
+            all_raises.update(info["raises"])
+            if info["calls_sys_exit"]:
+                contract["calls_sys_exit"] = True
+            if info["reads_sys_argv"]:
+                contract["reads_sys_argv"] = True
+            if "." in mod_path and node.name == stem:
+                contract["import_collision_names"].append(node.name)
+        elif isinstance(node, ast.ClassDef):
+            methods: dict[str, dict[str, Any]] = {}
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    minfo = _fn_info(item)
+                    methods[item.name] = minfo
+                    all_raises.update(minfo["raises"])
+                    if minfo["calls_sys_exit"]:
+                        contract["calls_sys_exit"] = True
+            contract["classes"][node.name] = {"methods": methods}
+            if "." in mod_path and node.name == stem:
+                contract["import_collision_names"].append(node.name)
+    contract["raises"] = sorted(all_raises)
+    return contract
+
+
+def _format_public_contract_card(contract: dict[str, Any]) -> str:
+    """Format a compact, high-signal Public Contract Card for downstream specialists/verifiers."""
+    if not contract.get("parse_ok"):
+        return ""
+    lines = [f"[PUBLIC CONTRACT `{contract['rel_path']}` | module=`{contract['module_path']}`]"]
+    fn_parts: list[str] = []
+    for name, info in list((contract.get("functions") or {}).items())[:10]:
+        sig = f"{name}({', '.join(info['args'])})"
+        arity = f"{info['min_pos']}..{info['max_pos'] if info['max_pos'] is not None else '*'} pos args"
+        notes = []
+        if info.get("reads_sys_argv"):
+            notes.append("reads sys.argv")
+        if info.get("raises"):
+            notes.append("raises " + "/".join(info["raises"]))
+        if info.get("calls_sys_exit"):
+            notes.append("calls sys.exit")
+        fn_parts.append(f"{sig} [{arity}" + ("; " + ", ".join(notes) if notes else "") + "]")
+    if fn_parts:
+        lines.append("  Functions: " + "; ".join(fn_parts))
+    cls_parts: list[str] = []
+    for cname, cinfo in list((contract.get("classes") or {}).items())[:6]:
+        ms = [f"{m}({', '.join(mi['args'])})" for m, mi in list((cinfo.get("methods") or {}).items())[:6]]
+        cls_parts.append(f"{cname}{{{', '.join(ms)}}}")
+    if cls_parts:
+        lines.append("  Classes: " + "; ".join(cls_parts))
+    lines.append(
+        f"  Behavior: raises={contract.get('raises') or ['none']} | calls_sys_exit={contract.get('calls_sys_exit')} | reads_sys_argv={contract.get('reads_sys_argv')}"
+    )
+    for col_name in contract.get("import_collision_names") or []:
+        pkg = contract["module_path"].rsplit(".", 1)[0]
+        lines.append(
+            f"  CRITICAL IMPORT RULE: Use `from {contract['module_path']} import {col_name}` "
+            f"(NEVER `from {pkg} import {col_name}` then `{col_name}()`, which raises TypeError: 'module' object is not callable!)"
+        )
+    return "\n".join(lines)
+
+
+def _precheck_test_contract_coherence(
+    project_root: Path,
+    test_code: str,
+    deps: list[str],
+    meta_by_id: dict[str, dict],
+) -> list[str]:
+    """Deterministic AST feasibility check of a generated test file against its dependency public contracts."""
+    issues: list[str] = []
+    try:
+        tree = ast.parse(test_code or "")
+    except SyntaxError:
+        return []
+
+    contracts: list[dict[str, Any]] = []
+    for dep_id in deps:
+        rel = (meta_by_id.get(dep_id) or {}).get("target_file")
+        if rel and rel.endswith(".py") and not rel.startswith("tests/"):
+            c = _extract_python_public_contract(project_root, rel)
+            if c.get("parse_ok"):
+                contracts.append(c)
+    if not contracts:
+        return []
+
+    # Map imported aliases -> (kind: 'module' | 'symbol', contract, sym_name)
+    alias_map: dict[str, tuple[str, dict[str, Any], str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                local_name = alias.asname or alias.name
+                for c in contracts:
+                    mod_path = c["module_path"]
+                    pkg = mod_path.rsplit(".", 1)[0] if "." in mod_path else ""
+                    if pkg and node.module == pkg and alias.name == c["stem"]:
+                        alias_map[local_name] = ("module", c, alias.name)
+                    elif node.module == mod_path and alias.name in (c.get("functions") or {}):
+                        alias_map[local_name] = ("function", c, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                local_name = alias.asname or alias.name.split(".")[-1]
+                for c in contracts:
+                    if alias.name == c["module_path"]:
+                        alias_map[local_name] = ("module", c, c["stem"])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            # 1. Calling an imported module directly: e.g. `from app import main; main()`
+            if isinstance(node.func, ast.Name) and node.func.id in alias_map:
+                kind, c, sym = alias_map[node.func.id]
+                if kind == "module":
+                    issues.append(
+                        f"precheck_contract: `{node.func.id}()` calls MODULE `{c['module_path']}` as a function; "
+                        f"import the callable via `from {c['module_path']} import {sym}` instead."
+                    )
+                elif kind == "function":
+                    finfo = (c.get("functions") or {}).get(sym) or {}
+                    n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
+                    has_star = any(isinstance(a, ast.Starred) for a in node.args)
+                    max_p = finfo.get("max_pos")
+                    if not has_star and max_p is not None and n_pos > max_p:
+                        issues.append(
+                            f"precheck_contract: `{node.func.id}(...)` passed {n_pos} positional arg(s), "
+                            f"but `{c['rel_path']}:{sym}` accepts at most {max_p} (args={finfo.get('args')})."
+                        )
+            # 2. Calling module.func(...) with wrong positional arity: e.g. `main.main(str(path))`
+            elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id in alias_map:
+                kind, c, _sym = alias_map[node.func.value.id]
+                if kind == "module" and node.func.attr in (c.get("functions") or {}):
+                    finfo = c["functions"][node.func.attr]
+                    n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
+                    has_star = any(isinstance(a, ast.Starred) for a in node.args)
+                    max_p = finfo.get("max_pos")
+                    if not has_star and max_p is not None and n_pos > max_p:
+                        issues.append(
+                            f"precheck_contract: `{node.func.value.id}.{node.func.attr}(...)` passed {n_pos} positional arg(s), "
+                            f"but `{c['rel_path']}:{node.func.attr}` accepts at most {max_p} (args={finfo.get('args')})."
+                        )
+            # 3. Expecting SystemExit when none of the dependency contracts call sys.exit
+            if isinstance(node.func, ast.Attribute) and node.func.attr in ("assertRaises", "assertRaisesRegex") and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Name) and arg0.id == "SystemExit":
+                    if all(not c.get("calls_sys_exit") for c in contracts):
+                        all_r = sorted({r for c in contracts for r in (c.get("raises") or [])})
+                        issues.append(
+                            f"precheck_contract: `assertRaises(SystemExit)` expected, but dependency code has calls_sys_exit=False "
+                            f"(actual raised exceptions: {all_r or ['none']})."
+                        )
+    return issues[:4]
 
 
 def _build_dependency_context(project_root: Path, deps: list[str], meta_by_id: dict[str, dict]) -> str:
-    """Provide exact AST signatures + concise excerpts of already-delivered dependency files."""
-    parts: list[str] = []
-    cg = context_engine.build_code_graph(project_root)
-    files_map = cg.get("files") or {}
+    """Provide non-truncated AST Public Contract Cards + concise excerpts of already-delivered dependency files."""
+    contract_cards: list[str] = []
+    excerpts: list[str] = []
     for dep_id in deps:
         rel = (meta_by_id.get(dep_id) or {}).get("target_file")
         if not rel:
@@ -2198,15 +2436,21 @@ def _build_dependency_context(project_root: Path, deps: list[str], meta_by_id: d
         p = project_root / rel
         if not p.is_file():
             continue
-        if rel in files_map and (files_map[rel].get("functions") or files_map[rel].get("classes")):
-            sigs = [f"{fn['name']}({', '.join(fn['args'])})" for fn in files_map[rel].get("functions", [])[:12]]
-            cls = [c["name"] for c in files_map[rel].get("classes", [])[:6]]
-            parts.append(f"- {rel} [AST]: classes={cls} functions={sigs}")
+        if rel.endswith(".py"):
+            c = _extract_python_public_contract(project_root, rel)
+            card = _format_public_contract_card(c)
+            if card:
+                contract_cards.append(card)
         excerpt = p.read_text(encoding="utf-8", errors="replace").strip()
-        if len(excerpt) > 2400:
-            excerpt = excerpt[:2400] + "\n... [truncated]"
-        parts.append(f"--- Existing dependency file `{rel}` ---\n{excerpt}")
-    return "\n\n".join(parts)[:3800]
+        if len(excerpt) > 2200:
+            excerpt = excerpt[:2200] + "\n... [truncated]"
+        excerpts.append(f"--- Existing dependency file `{rel}` ---\n{excerpt}")
+    header = "\n".join(contract_cards)
+    body = "\n\n".join(excerpts)
+    if header and body:
+        budget_body = max(800, 4200 - len(header) - 4)
+        return header + "\n\n" + body[:budget_body]
+    return (header or body)[:4200]
 
 
 def _requeue_ledger_missions(camp_dir: Path, mission_ids: list[str], reason: str) -> list[str]:
@@ -2873,6 +3117,15 @@ def run_autonomous_project(
                         st_chk = smart_repair.suggest_repair_strategy(attempts_log, attempts_log[-1].get("model") or "")
                         if st_chk.get("error_pattern_repeated"):
                             strat_hint = f"\nSTRATEGY SHIFT REQUIRED: {st_chk['reason']}. Abandon the failing pattern completely.\n"
+                    repair_lessons = list(shared_lessons[:4])
+                    try:
+                        fl_hits = flib.find_similar(prev_err[:160], limit=2) if hasattr(flib, "find_similar") else []
+                        for fh in fl_hits:
+                            sol = str(fh.get("validated_solution") or fh.get("preventive_measure") or "").strip()
+                            if sol and sol not in repair_lessons:
+                                repair_lessons.append(sol[:220])
+                    except Exception:
+                        pass
                     usr_p = (
                         f"Target file: {target_rel}\n"
                         f"Required symbols/tokens: {req_syms}\n"
@@ -2889,7 +3142,7 @@ def run_autonomous_project(
                                 f"Ensure required symbols/tokens exist: {req_syms}",
                             ],
                             prior_attempts=attempts_log,
-                            memory_lessons=[],
+                            memory_lessons=repair_lessons,
                             previous_diff=diff,
                             target_file=target_rel,
                             role=spec_name,
@@ -2942,7 +3195,23 @@ def run_autonomous_project(
                     tmp_promote.write_text(code, encoding="utf-8")
                     os.replace(tmp_promote, target_path)
 
-                    ver = _try_ptc_and_verify(code)
+                    pre_contract_issues = (
+                        _precheck_test_contract_coherence(kit.root, code, m.get("dependencies") or [], meta_by_id)
+                        if (ext == ".py" and target_rel.startswith("tests/"))
+                        else []
+                    )
+                    if pre_contract_issues:
+                        deterministic_verifiers_run.add("ast_contract_precheck")
+                        ver = {
+                            "ok": False,
+                            "security_ok": True,
+                            "sandbox_used": False,
+                            "error": "; ".join(pre_contract_issues),
+                            "checks_passed": ["exists", "ast_syntax"],
+                            "verifiers_run": ["ast_contract_precheck"],
+                        }
+                    else:
+                        ver = _try_ptc_and_verify(code)
                     if not ver.get("ok") and ext == ".py":
                         det = smart_repair.try_deterministic_targeted_repair(
                             code, str(ver.get("error") or ""), target_rel, dep_ctx

@@ -529,6 +529,17 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
 
             def fake_call(role, prompt, model="ministral-3:8b"):
                 calls_roles.append(role)
+                if "Réponds STRICTEMENT en JSON" in prompt:
+                    return worker._OllamaReply(
+                        json.dumps({
+                            "verdict": "PASS",
+                            "causal_axis": "contract",
+                            "defect_evidence": "Contrat vérifié, manque de borne supérieure explicite.",
+                            "blind_spot_evidence": "Risque silencieux: bool sous-classe de int en Python.",
+                            "preventive_rule": "Toujours rejeter bool avant tout contrôle numérique.",
+                        }),
+                        model,
+                    )
                 return worker._OllamaReply(
                     "Contrat: vérifier types et bornes. Étapes: valider, exécuter, prouver. Piège: bool sous-type de int.",
                     model,
@@ -636,3 +647,115 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
             self.assertEqual(summ["session_classification"], "PRODUCTIVE")
             self.assertTrue(any(a["mode"] == "local_capitalization" and a["ok"] for a in summ["actions"]))
             self.assertTrue((Path(tmp) / "learning" / "capitalization_report.json").is_file())
+
+    def test_ffb362bd_public_contract_card_precheck_and_smart_repair_diagnostics(self):
+        from scripts.agents.automation import smart_repair
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir(parents=True, exist_ok=True)
+            (root / "app" / "main.py").write_text(
+                "import hashlib, sys\nfrom pathlib import Path\n\n"
+                "def main():\n"
+                "    if len(sys.argv) != 2:\n"
+                "        raise ValueError('Usage')\n"
+                "    p = Path(sys.argv[1]).resolve()\n"
+                "    if not p.is_file():\n"
+                "        raise ValueError('Not found')\n"
+                "    print(hashlib.sha256(str(p.stat().st_size).encode()).hexdigest())\n",
+                encoding="utf-8",
+            )
+            meta_by_id = {"core-app": {"target_file": "app/main.py"}}
+
+            # 1. Public Contract Card extracts module path, arity, exceptions, sys.exit=False & collision rule
+            contract = runner._extract_python_public_contract(root, "app/main.py")
+            self.assertTrue(contract["parse_ok"])
+            self.assertEqual(contract["module_path"], "app.main")
+            self.assertEqual(contract["functions"]["main"]["max_pos"], 0)
+            self.assertTrue(contract["reads_sys_argv"])
+            self.assertFalse(contract["calls_sys_exit"])
+            self.assertEqual(contract["raises"], ["ValueError"])
+            self.assertEqual(contract["import_collision_names"], ["main"])
+
+            dep_ctx = runner._build_dependency_context(root, ["core-app"], meta_by_id)
+            self.assertIn("from app.main import main", dep_ctx)
+            self.assertIn("calls_sys_exit=False", dep_ctx)
+
+            # 2. Deterministic AST precheck catches ALL 3 real 02:06-02:41 failure modes
+            bad_mod_call = "import unittest\nfrom app import main\nclass T(unittest.TestCase):\n    def test_x(self): main()\n"
+            bad_arity = "import unittest\nfrom app import main\nclass T(unittest.TestCase):\n    def test_x(self): main.main('a.txt')\n"
+            bad_sysexit = "import unittest\nfrom app.main import main\nclass T(unittest.TestCase):\n    def test_x(self):\n        with self.assertRaises(SystemExit): main()\n"
+            good_test = "import sys, unittest\nfrom unittest.mock import patch\nfrom app.main import main\nclass T(unittest.TestCase):\n    def test_x(self):\n        with patch.object(sys, 'argv', ['prog']), self.assertRaises(ValueError): main()\n"
+
+            self.assertTrue(any("MODULE" in x for x in runner._precheck_test_contract_coherence(root, bad_mod_call, ["core-app"], meta_by_id)))
+            self.assertTrue(any("positional arg" in x for x in runner._precheck_test_contract_coherence(root, bad_arity, ["core-app"], meta_by_id)))
+            self.assertTrue(any("SystemExit" in x for x in runner._precheck_test_contract_coherence(root, bad_sysexit, ["core-app"], meta_by_id)))
+            self.assertEqual(runner._precheck_test_contract_coherence(root, good_test, ["core-app"], meta_by_id), [])
+
+            # 3. Smart repair diagnoses all 3 error classes cleanly
+            self.assertIn("from app.main import main", smart_repair.diagnose_error_pattern("TypeError: 'module' object is not callable"))
+            self.assertIn("sys.argv", smart_repair.diagnose_error_pattern("TypeError: main() takes 0 positional arguments but 1 was given"))
+            self.assertIn("sys.exit", smart_repair.diagnose_error_pattern("AssertionError: SystemExit not raised"))
+
+    def test_coordinator_fallback_measures_real_duration_and_stops_after_2_timeouts(self):
+        import time as _t
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calls = []
+
+            def slow_timeout(**kwargs):
+                calls.append(kwargs.get("attempt"))
+                _t.sleep(0.05)
+                raise RuntimeError("ResourceUnavailableError: Ollama request timed out")
+
+            manifest = runner.build_requirements_manifest("Outil CLI Python stdlib de hachage avec tests unitaires et README.md", project_slug="demo-dup")
+            with patch.object(runner, "_call_model", side_effect=slow_timeout):
+                plan, trace = runner.generate_plan_with_coordinator(
+                    goal_text="Outil CLI Python stdlib de hachage avec tests unitaires et README.md",
+                    project_root=root,
+                    project_slug="demo-dup",
+                    manifest=manifest,
+                )
+            self.assertTrue(trace.get("fallback_deterministic_plan"))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(trace["attempts"], 2)
+            self.assertGreater(trace["duration_seconds"], 0.0)
+            self.assertEqual(len(trace["attempt_durations_seconds"]), 2)
+            self.assertTrue(plan.get("contracts"))
+
+    def test_substantive_json_critique_and_already_competent_vs_observed_gain_separation(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+
+            # 1. Plain prose (no valid JSON critique) must NEVER pass practice_ok via length/keywords!
+            def prose_only(role, prompt, model="ministral-3:8b"):
+                return worker._OllamaReply("Angle mort risque contre-exemple contrat bornes limite piège silencieux " * 4, model)
+
+            def stub_already_ok(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "ministral-3:8b", "ok": True, "status": "VERIFIED",
+                    "failed_checks": [], "seconds": 0.05, "response_sha256": "d" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_already_ok):
+                res = w.run_pedagogical_learning_cycle(
+                    model_call=lambda r, p: prose_only(r, p),
+                    pinned_model_call=prose_only,
+                    role="tel99-audit",
+                    family="audit",
+                )
+            cyc = res["pedagogical_cycle"]
+            # Prose-only critic response rejected as non-structured
+            self.assertFalse(cyc["practice_ok"])
+            self.assertFalse(cyc["critical_thinking_checked"])
+            self.assertFalse(cyc["blind_spot_identified"])
+            # A=OK & B=OK is strictly already_competent, NOT observed_gain or acquisition_verified!
+            self.assertTrue(res["already_competent"])
+            self.assertFalse(res["observed_gain"])
+            self.assertFalse(res["acquisition_verified"])
+            self.assertTrue(res["method_confirmed"])
+            self.assertIsNone(res["promoted_memory_id"])

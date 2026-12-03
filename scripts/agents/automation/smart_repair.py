@@ -208,6 +208,22 @@ def diagnose_error_pattern(exact_error: str, previous_code: str = "") -> str:
         hints.append(
             "Numeric bounds MUST check `if isinstance(x, bool): raise TypeError`, `if not isinstance(x, (int, float)): raise TypeError`, `val = float(x)`, and `if not math.isfinite(val): raise ValueError` (rejecting NaN/Inf)."
         )
+    if "'module' object is not callable" in low or "module' object is not callable" in low:
+        hints.append(
+            "You imported a MODULE and called it like a function (e.g. `from app import main` imports module `app.main`, NOT function `main`). Use `from app.main import main` (or `import app.main as app_mod; app_mod.main()`)."
+        )
+    if ("positional argument" in low and ("takes " in low or "were given" in low or "missing " in low)) or "unexpected keyword argument" in low:
+        hints.append(
+            "Function signature/arity mismatch: match the EXACT AST parameter count from the Public Contract Card. If `main()` takes 0 positional arguments and reads `sys.argv`, set `sys.argv` with `unittest.mock.patch.object(sys, 'argv', ['prog', arg])` instead of passing arguments to `main()`."
+        )
+    if "systemexit not raised" in low:
+        hints.append(
+            "The target code does NOT call `sys.exit()` (check `calls_sys_exit=False` and `raises=[...]` in the Public Contract Card): assert the actual exception raised by the contract (e.g. `assertRaises(ValueError)`)."
+        )
+    if "precheck_contract:" in low:
+        hints.append(
+            "Fix EVERY contract mismatch reported by the deterministic AST precheck (exact import path, exact positional arity, and actual raised exception type) before submitting."
+        )
     if "raised_valid:" in low:
         hints.append(
             "A valid out-of-range input raised an exception instead of clamping/accepting cleanly as specified (check clamping vs raising rules)."
