@@ -38,6 +38,7 @@ BILLING_FREE_CLOUD_VERIFIED = "FREE_CLOUD_VERIFIED"
 BILLING_SUBSCRIPTION_VERIFIED = "SUBSCRIPTION_VERIFIED"
 BILLING_SUBSCRIPTION_OPT_IN = "SUBSCRIPTION_OPT_IN"
 BILLING_FREE_GATEWAY = "FREE_GATEWAY"
+BILLING_PAID_API_DISABLED = "PAID_API_DISABLED"
 BILLING_UNVERIFIED = "BILLING_UNVERIFIED"
 BILLING_NOT_INSTALLED = "NOT_INSTALLED"
 
@@ -95,6 +96,7 @@ DEFAULT_CLOUD_DAILY_BUDGETS: dict[str, dict[str, int]] = {
     # Aggregate display ceiling, not a reservation bucket for new Groq calls.
     "groq": {"max_requests_per_day": 3000, "max_tokens_per_day": 600_000},
     "openrouter": {"max_requests_per_day": 45, "max_tokens_per_day": 45_000},
+    "gemini_api": {"max_requests_per_day": 100, "max_tokens_per_day": 150_000},
 }
 
 # Organization limits confirmed by the owner (2026-11-25).
@@ -1085,12 +1087,15 @@ def _probe_openrouter(*, budget_ledger: CloudBudgetLedger | None = None) -> dict
 
 def probe_all_providers(*, probes: dict | None = None) -> dict:
     """Inspect all configured model/CLI providers in read-only mode."""
+    from scripts.agents.automation import google_ai_pro
     p = probes or {}
     ollama = p["ollama"]() if "ollama" in p else _probe_ollama()
     groq = p["groq"]() if "groq" in p else _probe_groq()
     openrouter = p["openrouter"]() if "openrouter" in p else _probe_openrouter()
     codex = p["codex"]() if "codex" in p else _probe_codex()
     agy = p["agy"]() if "agy" in p else _probe_agy()
+    colab = p["colab"]() if "colab" in p else google_ai_pro.probe_colab()
+    gemini_api = p["gemini_api"]() if "gemini_api" in p else google_ai_pro.probe_gemini_api()
     claude = p["claude"]() if "claude" in p else _probe_cmd_cli(
         "claude", BILLING_UNVERIFIED, "no RPC subscription-only guarantee; excluded to prevent API billing"
     )
@@ -1110,6 +1115,8 @@ def probe_all_providers(*, probes: dict | None = None) -> dict:
             "openrouter": openrouter,
             "codex": codex,
             "agy": agy,
+            "colab": colab,
+            "gemini_api": gemini_api,
             "claude": claude,
             "gemini": gemini,
             "kilo": kilo,
@@ -1153,6 +1160,9 @@ def select_executor(task_kind: str = "code", *, difficulty: str = "medium",
             continue
         if bclass == BILLING_UNVERIFIED or bclass == BILLING_NOT_INSTALLED:
             rejected.append({"provider": pname, "reason": f"billing_class={bclass}"})
+            continue
+        if bclass == BILLING_PAID_API_DISABLED:
+            rejected.append({"provider": pname, "reason": "paid API disabled pending owner validation"})
             continue
         if bclass == BILLING_FREE_GATEWAY and task_kind == "code":
             rejected.append({"provider": pname, "reason": "synthetic-only gateway cannot execute code"})
@@ -1591,6 +1601,20 @@ def build_adapter(selection: dict, *, allow_subscription_cli: bool = False,
         if not allow_subscription_cli:
             raise PermissionError("subscription CLI adapter requires explicit allow_subscription_cli=True")
         return AgyPrintAdapter(model=model)
+    if provider == "colab":
+        if not allow_subscription_cli or confidential:
+            raise PermissionError("Colab adapter requires allow_subscription_cli=True and confidential=False")
+        from scripts.agents.automation import google_ai_pro
+        return google_ai_pro.ColabAdapter(hardware_profile=model or "cpu-standard", confidential=confidential)
+    if provider == "gemini_api":
+        from scripts.agents.automation import google_ai_pro
+        return google_ai_pro.GeminiAPIAdapter(
+            model=selection.get("id") or model or "google/gemini-3.5-flash-lite",
+            confidential=confidential,
+            simulation_mode=True,
+            allow_paid_api=False,
+            fallback_ollama_model=fallback_ollama_model,
+        )
     raise PermissionError(f"provider {provider!r} has no authorized direct code adapter")
 
 

@@ -449,6 +449,74 @@ def run_local_cross_domain_eval(
     return matrix
 
 
+GENERALIST_DIMENSIONS_10: tuple[str, ...] = (
+    "reasoning",
+    "programming",
+    "critical_thinking",
+    "research",
+    "data_analysis",
+    "planning",
+    "writing",
+    "business",
+    "security",
+    "tool_use",
+)
+
+
+def build_hybrid_provider_comparison(
+    *,
+    providers: tuple[str, ...] = ("ollama", "colab", "gemini_api"),
+    run_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compare local and remote providers across the 10 generalist dimensions without fabricating metrics."""
+    matrix: dict[str, dict[str, dict[str, Any]]] = {
+        prov: {
+            dim: {
+                "passed": 0,
+                "total": 0,
+                "rate": None,
+                "status": "PENDING",
+                "verified": False,
+                "avg_seconds": None,
+                "total_cost_eur": 0.0,
+            }
+            for dim in GENERALIST_DIMENSIONS_10
+        }
+        for prov in providers
+    }
+    durations: dict[tuple[str, str], list[float]] = {}
+    for row in (run_records or []):
+        prov = row.get("provider")
+        dim = row.get("dimension")
+        if prov not in matrix or dim not in matrix[prov]:
+            continue
+        cell = matrix[prov][dim]
+        cell["total"] += 1
+        if row.get("ok"):
+            cell["passed"] += 1
+        cell["total_cost_eur"] = round(cell["total_cost_eur"] + float(row.get("cost_eur") or 0.0), 6)
+        durations.setdefault((prov, dim), []).append(float(row.get("seconds") or 0.0))
+
+    for prov in providers:
+        for dim in GENERALIST_DIMENSIONS_10:
+            cell = matrix[prov][dim]
+            if cell["total"] > 0:
+                cell["rate"] = round(cell["passed"] / cell["total"], 4)
+                cell["status"] = "VERIFIED"
+                cell["verified"] = True
+                dlist = durations.get((prov, dim)) or [0.0]
+                cell["avg_seconds"] = round(sum(dlist) / len(dlist), 3)
+
+    return {
+        "schema_version": 1,
+        "generated_at": _now_iso(),
+        "dimensions": list(GENERALIST_DIMENSIONS_10),
+        "providers": list(providers),
+        "matrix": matrix,
+        "lora_training_triggered": False,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--rotations", type=int, default=2, help="Cross-domain probes per agent (2=24 probes, 11=full 132 off-diagonal)")
