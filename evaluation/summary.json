@@ -1,8 +1,8 @@
 {
-  "generated_at": 1796491611,
-  "observations": 616,
-  "valid_observations": 567,
-  "latest_decision": "ALERTE PR\u00c9COCE",
+  "generated_at": 1796493547,
+  "observations": 617,
+  "valid_observations": 568,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -160,48 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1796319230,
-      "previous_decision": "ATTENDRE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ convergence",
-        "\u2212 zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1796319000",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001969,
-        "price_at": 1796319000,
-        "candle_closed_at": 1796319000,
-        "snapshot_at": 1796319183.528307,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001741,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.001636,
-          "unit": "4h"
-        },
-        "scenario_id": "support",
-        "technical_condition": "D\u00e9fense du support sur bougie 4h cl\u00f4tur\u00e9e, puis 1h et 15m au-dessus de leur EMA20, volume 15m non nul.",
-        "factors": [
-          "convergence"
-        ],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
-    {
       "observed_at": 1796323921,
       "previous_decision": "CONFIRMATION TECHNIQUE",
       "decision": "DONN\u00c9ES INSUFFISANTES",
@@ -351,6 +309,17 @@
           "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
         ]
       }
+    },
+    {
+      "observed_at": 1796493547,
+      "previous_decision": "ALERTE PR\u00c9COCE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 volume",
+        "\u2212 zone"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
