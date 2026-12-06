@@ -536,22 +536,85 @@ _LINUX_ROLE_PREFERENCE = {
 }
 
 
+_STATION_RTX_MODELS = (
+    "local/station-qwen4",
+    "local/station-gemma4",
+    "local/station-qwen36",
+    "local/station-qwen4-llamacpp",
+    "local/station-inkling2-llamacpp",
+    "local/station-bonsai27b-llamacpp",
+    "local/station-nemotron74b-llamacpp",
+)
+_STATION_RTX_OLLAMA_MODELS = (
+    "local/station-qwen4",
+    "local/station-gemma4",
+    "local/station-qwen36",
+)
+# Cross-family role specialization on RTX 5060 Ti:
+# - qwen4: heavy coding, planning, coordination, quant, cloud, release, monitoring
+# - gemma4: independent critique, evaluation, security, quality, docs, mobile (distinct architecture!)
+# - qwen36: market_data, research, second-opinion analysis (distinct family!)
+_STATION_RTX_ROLE_PREFERENCE = {
+    "development": "local/station-qwen4",
+    "quant": "local/station-qwen4",
+    "coordination": "local/station-qwen4",
+    "cloud": "local/station-qwen4",
+    "release": "local/station-qwen4",
+    "monitoring": "local/station-qwen4",
+    "business": "local/station-qwen4",
+    "strategy": "local/station-qwen4",
+    "security": "local/station-gemma4",
+    "evaluation": "local/station-gemma4",
+    "quality": "local/station-gemma4",
+    "documentation": "local/station-gemma4",
+    "mobile": "local/station-gemma4",
+    "research": "local/station-qwen36",
+    "market_data": "local/station-qwen36",
+}
+
+
+def model_family_for(model_id_or_served: str | None) -> str:
+    """Resolve the model family tag (e.g. 'qwen4', 'gemma4', 'qwen35', 'inkling2') for diversity checks."""
+    raw = str(model_id_or_served or "").strip()
+    if not raw:
+        return ""
+    spec = catalog.by_id(raw)
+    if spec is None:
+        for cand in catalog.MODEL_CATALOG:
+            if raw in cand.served_ids:
+                spec = cand
+                break
+    if spec is not None:
+        for tag in spec.tags:
+            if tag.startswith("family:"):
+                return tag.split(":", 1)[1]
+        return spec.id.split("/")[-1].split("-")[0].lower()
+    low = raw.lower()
+    for fam in ("qwen4", "qwen3.6", "qwen35", "gemma4", "inkling", "bonsai", "nemotron", "ministral", "deepseek", "mimo"):
+        if fam in low:
+            return "qwen35" if fam == "qwen3.6" else fam
+    return low.split(":")[0]
+
+
 def load_linux_championship_quality() -> dict[str, float]:
-    """Load verified Linux championship quality rates without inventing scores."""
+    """Load verified Linux & RTX station championship quality rates without inventing scores."""
     rates: dict[str, float] = {}
-    champ_path = ROOT / "memory" / "linux_championship_measured_quality.json"
-    if champ_path.is_file():
-        try:
-            payload = json.loads(champ_path.read_text(encoding="utf-8"))
-            models = payload.get("models") if isinstance(payload, dict) else None
-            if isinstance(models, dict):
-                for mid, row in models.items():
-                    if isinstance(row, dict) and row.get("complete") is True:
-                        val = row.get("success_rate")
-                        if type(val) in (float, int) and 0.0 <= val <= 1.0:
-                            rates[mid] = float(val)
-        except (OSError, ValueError):
-            pass
+    champ_files = [ROOT / "memory" / "linux_championship_measured_quality.json"]
+    if os.environ.get("TEL99_STATION_RTX") == "1":
+        champ_files.append(ROOT / "memory" / "station_rtx_championship_quality.json")
+    for champ_path in champ_files:
+        if champ_path.is_file():
+            try:
+                payload = json.loads(champ_path.read_text(encoding="utf-8"))
+                models = payload.get("models") if isinstance(payload, dict) else None
+                if isinstance(models, dict):
+                    for mid, row in models.items():
+                        if isinstance(row, dict) and row.get("complete") is True:
+                            val = row.get("success_rate")
+                            if type(val) in (float, int) and 0.0 <= val <= 1.0:
+                                rates[mid] = float(val)
+            except (OSError, ValueError):
+                pass
     # Overlay any live measured_quality.json from the canonical state root
     state_mq = ide_coordination.default_coordination_state_root() / "learning" / "measured_quality.json"
     if state_mq.is_file():
@@ -579,11 +642,19 @@ def _normalize_linux_role(role: str | None) -> str:
     return r
 
 
-def route_local_agent(task, *, role="general", quota_remaining, exclude=(), measured_quality=None, inventory=None):
-    """Use the existing deterministic router on verified, approved local inventory.
+def route_local_agent(
+    task,
+    *,
+    role="general",
+    quota_remaining,
+    exclude=(),
+    exclude_families=(),
+    measured_quality=None,
+    inventory=None,
+):
+    """Use the existing deterministic router on verified, approved local inventory (Ollama + optional loopback llama.cpp).
 
-    This is selection only, not a tool runner or execution permission. Quota,
-    context, difficulty, quality and tool requirements remain enforced by route().
+    Supports ``exclude_families`` so independent critics/verifiers/panels use genuinely distinct model architectures.
     """
     from dataclasses import replace
     from scripts.agents.intelligence import router
@@ -591,18 +662,26 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
     norm_role = _normalize_linux_role(role)
     inventory = _probe_ollama() if inventory is None else inventory
     station = os.environ.get("TEL99_STATION_RTX") == "1"
-    approved = (
-        ("local/station-qwen4", "local/station-qwen36",
-         "local/station-gemma4")
-        if station else _LINUX_AGENT_MODELS
-    )
-    allowed = frozenset(approved) - frozenset(exclude)
+    approved = _STATION_RTX_MODELS if station else _LINUX_AGENT_MODELS
+
+    excl_ids = set(exclude)
+    excl_fams = {str(f).strip().lower() for f in (exclude_families or ()) if str(f).strip()}
+    if excl_fams:
+        for mid in approved:
+            if model_family_for(mid) in excl_fams:
+                excl_ids.add(mid)
+    allowed = frozenset(approved) - frozenset(excl_ids)
+
     verified = []
     if inventory.get("available"):
         for row in inventory.get("models", []):
             spec = catalog.by_id(row.get("id"))
-            if (spec is not None and spec.id in allowed and spec.provider == "ollama"
-                    and row.get("served_model") in spec.served_ids):
+            if (
+                spec is not None
+                and spec.id in allowed
+                and spec.provider in ("ollama", "llama.cpp")
+                and row.get("served_model") in spec.served_ids
+            ):
                 verified.append(replace(spec, verified=True))
     eff_quality = dict(load_linux_championship_quality())
     if isinstance(measured_quality, dict):
@@ -618,13 +697,11 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
         approved_models=allowed, quota_remaining=quota_remaining,
         measured_quality=eff_quality or None,
     )
-    preferred = _LINUX_ROLE_PREFERENCE.get(norm_role, _LINUX_AGENT_MODELS[0])
-    if station:
-        preferred = {
-            "documentation": "local/station-gemma4",
-            "research": "local/station-qwen36",
-            "market_data": "local/station-qwen36",
-        }.get(norm_role, "local/station-qwen4")
+    preferred = (
+        _STATION_RTX_ROLE_PREFERENCE.get(norm_role, "local/station-qwen4")
+        if station
+        else _LINUX_ROLE_PREFERENCE.get(norm_role, _LINUX_AGENT_MODELS[0])
+    )
     candidates = ([decision.chosen] + decision.fallbacks) if decision.ok else []
     # Respect explicit caller measured_quality override, while keeping qualified
     # role specialization across the championship-verified survivors.
@@ -646,6 +723,7 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
         decision.fallbacks = [m for m in candidates if m.id != chosen.id]
     result = decision.to_dict()
     result["served_model"] = chosen.served_ids[0] if chosen else None
+    result["model_family"] = model_family_for(chosen.id) if chosen else ""
     result["role_preference"] = preferred
     result["normalized_role"] = norm_role
     result["preference_basis"] = basis
@@ -654,7 +732,7 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
 
 
 def has_linux_local_models(inventory: dict | None = None) -> bool:
-    """Return True if Linux catalog local models are installed and legacy gemma4:e4b-tel99-8k is absent."""
+    """Return True if approved Linux or RTX Station local models are installed and legacy gemma4:e4b-tel99-8k is absent."""
     if inventory is None and os.environ.get("TEL99_LINUX_LOCAL") == "0":
         return False
     inv = inventory if inventory is not None else _probe_ollama()
@@ -662,7 +740,8 @@ def has_linux_local_models(inventory: dict | None = None) -> bool:
         return False
     ids = {row.get("id") for row in (inv.get("models") or []) if isinstance(row, dict)}
     served = {row.get("served_model") for row in (inv.get("models") or []) if isinstance(row, dict)}
-    return bool(ids & set(_LINUX_AGENT_MODELS)) and "gemma4:e4b-tel99-8k" not in served
+    valid_ids = set(_STATION_RTX_MODELS) | set(_LINUX_AGENT_MODELS) if os.environ.get("TEL99_STATION_RTX") == "1" else set(_LINUX_AGENT_MODELS)
+    return bool(ids & valid_ids) and "gemma4:e4b-tel99-8k" not in served
 
 
 def resolve_local_model_for_role(
@@ -671,17 +750,15 @@ def resolve_local_model_for_role(
     kind: str | None = None,
     estimated_tokens: int = 4096,
     exclude: tuple[str, ...] | list[str] = (),
+    exclude_families: tuple[str, ...] | list[str] = (),
     measured_quality: dict | None = None,
     fallback_model: str = "gemma4:e4b-tel99-8k",
     inventory: dict | None = None,
 ) -> tuple[str, dict | None]:
-    """Select an eligible local Ollama served model for ``role`` via the central router.
-
-    Returns ``(served_model, route_dict)``. Preserves ``fallback_model`` when
-    the legacy Windows model is present or when Ollama inventory is offline.
-    """
+    """Select an eligible local served model for ``role`` via the central router (with optional family exclusion)."""
     from scripts.agents.intelligence.router import TaskProfile
 
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
     norm_role = _normalize_linux_role(role)
     if kind is None:
         kind = (
@@ -702,24 +779,91 @@ def resolve_local_model_for_role(
             for cand in catalog.MODEL_CATALOG:
                 if item in cand.served_ids:
                     excl_ids.add(cand.id)
+    ctx_cap = 32768 if station else 8192
     task = TaskProfile(
         kind=kind,
         confidential=True,
         needs_tools=False,
-        estimated_tokens=max(512, min(8192, int(estimated_tokens))),
+        estimated_tokens=max(512, min(ctx_cap, int(estimated_tokens))),
     )
     route_info = route_local_agent(
         task,
         role=norm_role,
         quota_remaining=1,
         exclude=tuple(sorted(excl_ids)),
+        exclude_families=tuple(exclude_families),
         measured_quality=measured_quality,
         inventory=inventory,
     )
     served = route_info.get("served_model")
     if served:
         return served, route_info
+    # If strict family exclusion exhausted all available models, gracefully retry with only model-ID exclusion
+    if exclude_families:
+        route_info = route_local_agent(
+            task,
+            role=norm_role,
+            quota_remaining=1,
+            exclude=tuple(sorted(excl_ids)),
+            measured_quality=measured_quality,
+            inventory=inventory,
+        )
+        served = route_info.get("served_model")
+        if served:
+            route_info["family_diversity_fallback"] = True
+            return served, route_info
     return fallback_model, route_info
+
+
+def resolve_diverse_panel_for_roles(
+    roles: list[str] | tuple[str, ...],
+    *,
+    inventory: dict | None = None,
+    measured_quality: dict | None = None,
+    fallback_model: str = "gemma4:e4b-tel99-8k",
+) -> dict:
+    """Assign genuinely distinct model families across a multi-agent panel using the existing router."""
+    inv = inventory if inventory is not None else _probe_ollama()
+    used_families: list[str] = []
+    used_models: list[str] = []
+    assignments: list[dict] = []
+    for role in roles:
+        mdl, route = resolve_local_model_for_role(
+            role,
+            exclude=tuple(used_models),
+            exclude_families=tuple(used_families),
+            measured_quality=measured_quality,
+            fallback_model=fallback_model,
+            inventory=inv,
+        )
+        # If excluding all prior models left nothing, fall back to unconstrained role preference
+        if not route or not route.get("served_model"):
+            mdl, route = resolve_local_model_for_role(
+                role,
+                measured_quality=measured_quality,
+                fallback_model=fallback_model,
+                inventory=inv,
+            )
+        fam = (route or {}).get("model_family") or model_family_for(mdl)
+        assignments.append({
+            "role": role,
+            "model": mdl,
+            "family": fam,
+            "catalog_id": (route or {}).get("chosen"),
+            "independent_family": fam not in used_families,
+        })
+        if fam and fam not in used_families:
+            used_families.append(fam)
+        if mdl and mdl not in used_models:
+            used_models.append(mdl)
+    distinct_models = sorted({a["model"] for a in assignments if a.get("model")})
+    distinct_fams = sorted({a["family"] for a in assignments if a.get("family")})
+    return {
+        "assignments": assignments,
+        "distinct_models": distinct_models,
+        "distinct_families": distinct_fams,
+        "model_diversity_achieved": len(distinct_fams) >= min(2, len(roles)),
+    }
 
 
 def _probe_ollama() -> dict:
@@ -1313,6 +1457,22 @@ class AgyPrintAdapter:
 
 # Evidence-backed local specialty priors (updated from TEL99 57-min endurance & A-E functional ablation).
 LOCAL_SPECIALTY_BONUS: dict[str, dict[str, float]] = {
+    "local/station-qwen4": {
+        "python": 0.24, "javascript": 0.20, "analysis": 0.20, "planning": 0.24,
+        "repair": 0.22, "documentation": 0.16, "reasoning": 0.24, "tools": 0.20,
+    },
+    "local/station-qwen4-llamacpp": {
+        "python": 0.26, "javascript": 0.22, "analysis": 0.22, "planning": 0.26,
+        "repair": 0.24, "documentation": 0.18, "reasoning": 0.26, "tools": 0.22,
+    },
+    "local/station-gemma4": {
+        "python": 0.20, "javascript": 0.18, "analysis": 0.18, "planning": 0.14,
+        "repair": 0.20, "documentation": 0.24, "reasoning": 0.20, "tools": 0.18,
+    },
+    "local/station-qwen36": {
+        "python": 0.16, "javascript": 0.16, "analysis": 0.22, "planning": 0.20,
+        "repair": 0.16, "documentation": 0.18, "reasoning": 0.20, "tools": 0.18,
+    },
     "local/ollama-gemma4-e4b": {
         "python": 0.18, "javascript": 0.16, "analysis": 0.16, "planning": 0.16,
         "repair": 0.16, "documentation": 0.18, "reasoning": 0.14, "tools": 0.06,

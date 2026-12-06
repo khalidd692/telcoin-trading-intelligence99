@@ -57,31 +57,38 @@ def _write_atomic(path: Path, payload: dict) -> None:
 
 
 def sync_cross_agent_shared_knowledge(memory_dir: Path = MEM_DIR) -> dict[str, Any]:
-    """Promote verified role procedures into native MemoryStore `common` pool so ALL 12 agents share proven knowledge."""
+    """Promote verified role procedures across bench/academy/tel99 namespaces into native MemoryStore `common` pool."""
     ms = MemoryStore(memory_dir)
     promoted = 0
-    raw_entries = (ms._load("tel99-bench") or {}).get("entries") or []
-    src_entries = [Entry.from_dict(d) for d in raw_entries if d.get("verified") is True]
-    for entry in src_entries:
-        shared_id = f"shared-{entry.id}"
-        if ms.get(COMMON_PROJECT, shared_id) is None:
-            ms.record(
-                Entry(
-                    id=shared_id,
-                    project=COMMON_PROJECT,
-                    kind=entry.kind,
-                    title=entry.title[:100],
-                    body=entry.body[:220],
-                    tags=tuple(sorted(set(entry.tags) | {"shared-core", "cross-agent"})),
-                    source=entry.source,
-                    author=entry.author,
-                    verified=True,
-                    verified_by=entry.verified_by or "benchmark_suite_100",
-                    confidence=entry.confidence,
-                ),
-                actor="cross-agent-knowledge-sync",
-            )
-            promoted += 1
+    for src_proj in ("tel99-bench", "tel99-academy", "tel99"):
+        raw_entries = (ms._load(src_proj) or {}).get("entries") or []
+        src_entries = [
+            Entry.from_dict(d)
+            for d in raw_entries
+            if d.get("verified") is True
+            and not d.get("superseded_by")
+            and str(d.get("verified_by") or "").strip() != str(d.get("author") or "").strip()
+        ]
+        for entry in src_entries:
+            shared_id = f"shared-{entry.id}"
+            if ms.get(COMMON_PROJECT, shared_id) is None:
+                ms.record(
+                    Entry(
+                        id=shared_id,
+                        project=COMMON_PROJECT,
+                        kind=entry.kind,
+                        title=entry.title[:140],
+                        body=entry.body[:320],
+                        tags=tuple(sorted(set(entry.tags) | {"shared-core", "cross-agent", src_proj})),
+                        source=entry.source,
+                        author=entry.author,
+                        verified=True,
+                        verified_by=entry.verified_by or "benchmark_suite_100",
+                        confidence=entry.confidence,
+                    ),
+                    actor="cross-agent-knowledge-sync",
+                )
+                promoted += 1
     total_shared = sum(
         1 for d in ((ms._load(COMMON_PROJECT) or {}).get("entries") or []) if d.get("verified") is True
     )
@@ -318,18 +325,30 @@ def run_local_cross_domain_eval(
         prev_out = ""
         last_ver: dict[str, Any] = {"ok": False, "error": "not run", "passed": [], "failed": []}
 
+        from scripts.agents.automation import provider_router
+        routed_model, _ = provider_router.resolve_local_model_for_role(
+            item["agent_role"], fallback_model=LOCAL_MODEL
+        )
+        active_model = routed_model or LOCAL_MODEL
+        recalled_for_repair = [
+            f"{m.get('title', '')}: {m.get('body', '')}"
+            for m in (ctx.get("memories") or [])[:3]
+            if isinstance(m, dict)
+        ]
+
         for att in range(1, 4):
             eng = ide_coordination.probe_local_engines()
-            resident = LOCAL_MODEL in ((eng.get("ollama") or {}).get("loaded_models") or [])
+            resident = active_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
             budget = ollama_native.compute_adaptive_budget(
-                LOCAL_MODEL,
+                active_model,
                 task_profile="module",
                 estimated_lines=55,
                 available_memory_mib=eng.get("available_memory_mib"),
+                measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(active_model),
                 model_is_resident=resident,
             )
             provider = ollama_native.OllamaNativeProvider(
-                model=LOCAL_MODEL,
+                model=active_model,
                 timeout=budget["timeout"],
                 max_tokens=budget["max_tokens"],
                 keep_alive="120s",
@@ -368,7 +387,7 @@ def run_local_cross_domain_eval(
                             "ZERO docstrings, ZERO comments, ZERO example blocks (<= 30 lines).",
                         ],
                         prior_attempts=attempts_log,
-                        memory_lessons=[],
+                        memory_lessons=recalled_for_repair,
                         previous_diff=diff,
                     )
                 )

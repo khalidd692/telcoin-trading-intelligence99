@@ -30,6 +30,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 ALLOWED_KEEP_ALIVE = frozenset({"0s", "60s", "90s", "120s"})
+ALLOWED_THINK_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
 TASK_PROFILE_LIMITS: dict[str, tuple[int, int]] = {
     "patch": (1024, 90),
     "module": (2048, 240),
@@ -41,6 +42,79 @@ if os.environ.get("TEL99_STATION_RTX") == "1":
     TASK_PROFILE_LIMITS["academy_test_repair"] = (12288, 420)
 
 MAX_RESPONSE_BYTES_CAP = 512 * 1024
+
+_RTX_DEFAULT_TOK_PER_SEC: dict[str, float] = {
+    "qwen4": 55.0,
+    "gemma4:26b": 80.0,
+    "qwen3.6": 82.0,
+    "inkling": 60.0,
+    "bonsai": 42.0,
+    "nemotron": 42.0,
+}
+
+
+def _effective_task_profile_limits() -> dict[str, tuple[int, int]]:
+    """Return active task profile limits, checking TEL99_STATION_RTX dynamically at runtime."""
+    limits = dict(TASK_PROFILE_LIMITS)
+    if os.environ.get("TEL99_STATION_RTX") == "1":
+        limits["academy_test_repair"] = (12288, 420)
+    return limits
+
+
+def _throughput_store_path(state_root: Path | str | None = None) -> Path:
+    root = Path(state_root) if state_root is not None else ide_coordination.default_coordination_state_root()
+    return root / "learning" / "model_throughput.json"
+
+
+def record_model_throughput(model: str, tok_per_sec: float, *, state_root: Path | str | None = None) -> None:
+    """Persist EMA-smoothed observed decode throughput (tok/s) so compute_adaptive_budget uses real speeds."""
+    if not model or not isinstance(tok_per_sec, (int, float)) or not (0.2 <= float(tok_per_sec) <= 500.0):
+        return
+    try:
+        path = _throughput_store_path(state_root)
+        data: dict = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = raw
+            except (OSError, ValueError):
+                data = {}
+        models = data.get("models") if isinstance(data.get("models"), dict) else {}
+        prev = models.get(model) if isinstance(models.get(model), dict) else {}
+        old_ema = prev.get("ema_tok_per_sec")
+        n = int(prev.get("samples") or 0) + 1
+        new_ema = round(0.35 * float(tok_per_sec) + 0.65 * float(old_ema), 2) if isinstance(old_ema, (int, float)) else round(float(tok_per_sec), 2)
+        models[model] = {
+            "ema_tok_per_sec": new_ema,
+            "last_tok_per_sec": round(float(tok_per_sec), 2),
+            "samples": n,
+            "station_rtx": os.environ.get("TEL99_STATION_RTX") == "1",
+        }
+        data["schema_version"] = 1
+        data["models"] = models
+        local_deterministic_tools.write_json_atomic_locked(path, data)
+    except Exception:
+        pass
+
+
+def get_measured_tok_per_sec(model: str, *, state_root: Path | str | None = None) -> float | None:
+    """Read EMA-smoothed measured decode speed for ``model`` matching the active RTX/non-RTX mode."""
+    if not model:
+        return None
+    try:
+        path = _throughput_store_path(state_root)
+        if not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        row = ((raw.get("models") or {}).get(model)) if isinstance(raw, dict) else None
+        if isinstance(row, dict) and bool(row.get("station_rtx")) == (os.environ.get("TEL99_STATION_RTX") == "1"):
+            val = row.get("ema_tok_per_sec")
+            if isinstance(val, (int, float)) and 0.2 <= float(val) <= 500.0:
+                return float(val)
+    except Exception:
+        pass
+    return None
 
 
 def optimal_cpu_threads() -> int:
@@ -90,15 +164,19 @@ def compute_adaptive_budget(
     available_memory_mib: float | None = None,
     measured_tok_per_sec: float | None = None,
     model_is_resident: bool | None = None,
+    state_root: Path | str | None = None,
 ) -> dict:
     """Compute bounded adaptive max_tokens, num_ctx, threads & timeout.
 
     Explicitly distinguishes pre-load free RAM (model_is_resident=False) from
-    already-resident model headroom (model_is_resident=True) on 16 GB hosts.
+    already-resident model headroom (model_is_resident=True), uses persisted
+    measured tok/s when available, and honors TEL99_STATION_RTX=1 (32K ctx, 12288 test_repair).
     """
-    if task_profile not in TASK_PROFILE_LIMITS:
+    limits = _effective_task_profile_limits()
+    if task_profile not in limits:
         raise ValueError(f"unknown task_profile: {task_profile!r}")
-    max_cap, timeout_cap = TASK_PROFILE_LIMITS[task_profile]
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
+    max_cap, timeout_cap = limits[task_profile]
     ram_clamped = False
     effective_profile = task_profile
 
@@ -113,11 +191,11 @@ def compute_adaptive_budget(
     insufficient_ram = available_memory_mib is not None and available_memory_mib < min_safe
     if effective_profile == "large_module" and available_memory_mib is not None and available_memory_mib < large_thresh:
         effective_profile = "module"
-        max_cap, timeout_cap = TASK_PROFILE_LIMITS[effective_profile]
+        max_cap, timeout_cap = limits[effective_profile]
         ram_clamped = True
     if effective_profile == "module" and available_memory_mib is not None and available_memory_mib < mod_thresh:
         effective_profile = "patch"
-        max_cap, timeout_cap = TASK_PROFILE_LIMITS[effective_profile]
+        max_cap, timeout_cap = limits[effective_profile]
         ram_clamped = True
 
     est_tokens = max(256, int(max(10, estimated_lines) * 22))
@@ -125,16 +203,31 @@ def compute_adaptive_budget(
         chosen_tokens = min(max_cap, max(512, est_tokens))
     elif effective_profile == "module":
         chosen_tokens = min(max_cap, max(1024, 2048 if estimated_lines >= 75 else est_tokens))
+    elif effective_profile == "academy_test_repair":
+        chosen_tokens = max_cap
     else:
         chosen_tokens = min(max_cap, max(2048, 4096 if estimated_lines >= 120 else est_tokens))
 
-    tok_s = float(measured_tok_per_sec) if (measured_tok_per_sec and measured_tok_per_sec > 0.5) else (
-        5.5 if "9b" in model.lower() else 9.5
-    )
-    cold_load_pad = 40 if model_is_resident is False else 0
+    persisted_tok_s = get_measured_tok_per_sec(model, state_root=state_root) if measured_tok_per_sec is None else None
+    eff_measured = measured_tok_per_sec if (measured_tok_per_sec and measured_tok_per_sec > 0.5) else persisted_tok_s
+    if eff_measured and eff_measured > 0.5:
+        tok_s = float(eff_measured)
+        tok_source = "measured"
+    elif station:
+        low_m = model.lower()
+        tok_s = next((spd for key, spd in _RTX_DEFAULT_TOK_PER_SEC.items() if key in low_m), 50.0)
+        tok_source = "rtx_station_prior"
+    else:
+        tok_s = 5.5 if "9b" in model.lower() else 9.5
+        tok_source = "cpu_prior"
+
+    cold_load_pad = (12 if station else 40) if model_is_resident is False else 0
     computed_timeout = int(round((chosen_tokens / tok_s) * 1.35 + 35 + cold_load_pad))
     chosen_timeout = max(30, min(timeout_cap, computed_timeout))
-    num_ctx = 4096 if (effective_profile == "patch" and available_memory_mib is not None and available_memory_mib < 1400) else 8192
+    if station:
+        num_ctx = 32768
+    else:
+        num_ctx = 4096 if (effective_profile == "patch" and available_memory_mib is not None and available_memory_mib < 1400) else 8192
 
     ram_state = (
         "insufficient_ram" if insufficient_ram
@@ -148,6 +241,8 @@ def compute_adaptive_budget(
         "timeout": chosen_timeout,
         "num_ctx": num_ctx,
         "num_thread": optimal_cpu_threads(),
+        "tok_per_sec_used": round(tok_s, 2),
+        "tok_per_sec_source": tok_source,
         "model_is_resident": model_is_resident,
         "ram_state": ram_state,
         "ram_clamped": ram_clamped,
@@ -200,16 +295,17 @@ class OllamaNativeProvider:
         use_coordination_lease: bool = True,
         lease_wait_timeout: float = 120.0,
         priority: str = "background",
-        think: bool | None = None,
+        think: bool | str | None = None,
     ):
         approved = [
             spec for spec in catalog.MODEL_CATALOG
             if spec.provider == "ollama" and spec.is_local and spec.is_free
             and model in spec.served_ids
         ]
-        if task_profile not in TASK_PROFILE_LIMITS:
+        limits = _effective_task_profile_limits()
+        if task_profile not in limits:
             raise ProviderError("unapproved Ollama task profile")
-        max_tok_limit, max_timeout_limit = TASK_PROFILE_LIMITS[task_profile]
+        max_tok_limit, max_timeout_limit = limits[task_profile]
         if (
             len(approved) != 1
             or not (1 <= max_tokens <= max_tok_limit)
@@ -217,6 +313,14 @@ class OllamaNativeProvider:
             or keep_alive not in ALLOWED_KEEP_ALIVE
         ):
             raise ProviderError("unapproved Ollama model or generation limit")
+        if isinstance(think, str):
+            norm_think: bool | str | None = think.strip().lower()
+            if norm_think not in ALLOWED_THINK_LEVELS:
+                raise ProviderError(f"unapproved Ollama think level: {think!r}")
+        elif think is None:
+            norm_think = None
+        else:
+            norm_think = bool(think)
         self.model = model
         self.timeout = timeout
         self.max_tokens = max_tokens
@@ -229,7 +333,7 @@ class OllamaNativeProvider:
         self.use_coordination_lease = bool(use_coordination_lease) and os.environ.get("TEL99_DISABLE_INFERENCE_LEASE", "") != "1"
         self.lease_wait_timeout = float(lease_wait_timeout)
         self.priority = str(priority or "background")
-        self.think = None if think is None else bool(think)
+        self.think: bool | str | None = norm_think
         self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, max_tokens * 32))
         self.last_metadata = {}
 
@@ -296,10 +400,20 @@ class OllamaNativeProvider:
             else nullcontext(None)
         )
         lease_started = time.monotonic()
+        request_started: float | None = None
         acquired = False
+        err_base_meta = {
+            "model": self.model,
+            "task_profile": self.task_profile,
+            "num_ctx": self.num_ctx,
+            "max_tokens": self.max_tokens,
+            "think": self.think,
+        }
         try:
             with lease_cm:
                 acquired = True
+                lease_wait_s = round(time.monotonic() - lease_started, 3)
+                err_base_meta["lease_wait_seconds"] = lease_wait_s
                 if self.use_coordination_lease:
                     local_deterministic_tools.observe_session_phase("ollama_lease_wait", lease_started)
                 timeout = local_deterministic_tools.bounded_timeout(self.timeout)
@@ -308,7 +422,15 @@ class OllamaNativeProvider:
                 try:
                     with client.open(request, timeout=timeout) as response:
                         if response.status != 200:
-                            raise ProviderError("Ollama returned a non-success HTTP status")
+                            self.last_metadata = {
+                                **err_base_meta,
+                                "error_stage": "http_status",
+                                "http_status": response.status,
+                                "request_seconds": round(time.monotonic() - request_started, 3),
+                            }
+                            err = ProviderError("Ollama returned a non-success HTTP status")
+                            err.metadata = dict(self.last_metadata)
+                            raise err
                         raw = response.read(self.max_response_bytes + 1)
                     request_ok = True
                 finally:
@@ -316,13 +438,32 @@ class OllamaNativeProvider:
                         "ollama_request", request_started, model=self.model, completed=request_ok,
                     )
         except ide_coordination.LeaseConflict as exc:
-            raise ResourceUnavailableError(f"Local inference resource busy: {exc}") from exc
+            self.last_metadata = {**err_base_meta, "error_stage": "lease_wait", "lease_wait_seconds": round(time.monotonic() - lease_started, 3)}
+            err = ResourceUnavailableError(f"Local inference resource busy: {exc}")
+            err.metadata = dict(self.last_metadata)
+            raise err from exc
         except TimeoutError as exc:
-            raise ResourceUnavailableError("Ollama request timed out") from exc
+            self.last_metadata = {
+                **err_base_meta,
+                "error_stage": "request_timeout",
+                "request_seconds": round(time.monotonic() - (request_started or lease_started), 3),
+            }
+            err = ResourceUnavailableError("Ollama request timed out")
+            err.metadata = dict(self.last_metadata)
+            raise err from exc
         except OSError as exc:
+            self.last_metadata = {
+                **err_base_meta,
+                "error_stage": "transport_error",
+                "request_seconds": round(time.monotonic() - (request_started or lease_started), 3),
+            }
             if isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower():
-                raise ResourceUnavailableError("Ollama request timed out") from exc
-            raise ProviderError(f"Ollama native API unavailable ({type(exc).__name__}: {str(exc)[:100]})") from exc
+                err = ResourceUnavailableError("Ollama request timed out")
+                err.metadata = dict(self.last_metadata)
+                raise err from exc
+            err = ProviderError(f"Ollama native API unavailable ({type(exc).__name__}: {str(exc)[:100]})")
+            err.metadata = dict(self.last_metadata)
+            raise err from exc
         finally:
             if self.use_coordination_lease and not acquired:
                 local_deterministic_tools.observe_session_phase("ollama_lease_wait", lease_started)
@@ -374,6 +515,8 @@ class OllamaNativeProvider:
             self.last_metadata["task_profile"] = self.task_profile
             if self.last_tokens_per_second is not None:
                 self.last_metadata["tokens_per_second"] = self.last_tokens_per_second
+        if self.last_tokens_per_second is not None and self.coordination_state_root is not None:
+            record_model_throughput(self.model, self.last_tokens_per_second, state_root=self.coordination_state_root)
         return answer
 
     def complete_with_continuation(

@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "station": "Ryzen 7 8700F + RTX 5060 Ti 16GB + 32GB DDR5 5600 + Xubuntu",
+  "source_reports": [
+    "~/station-ia/rapports/championnat-pro-20261205-233751/resultats.json",
+    "~/station-ia/rapports/championnat-pro-suite-20261206-000922/resultats.json",
+    "~/station-ia/rapports/championnat-pro-suite-20261206-005859/resultats.json",
+    "~/station-ia/rapports/championnat-pro-suite-20261206-011542/resultats.json"
+  ],
+  "notes": "Measured 7-test championship suite (PLANIFICATION, PROGRAMMATION, AUTONOMIE_OUTILS, APPRENTISSAGE_TRANSFERT, ESPRIT_CRITIQUE, BUSINESS, MEMOIRE_LONGUE) at 32768 ctx. Note: pre-fix 233751/000922 runs compared str==int on MEMOIRE_LONGUE even when all 4 exact codes matched; corrected_success_rate reflects verified content match while raw_logged_rate preserves original report count. Conservative router quality rates cap below 1.0 pending live 20-case Codex unseen reception.",
+  "models": {
+    "local/station-qwen4": {
+      "served_model": "qwen4:35b-a3b-q4_K_M",
+      "family": "qwen4",
+      "engine": "ollama",
+      "complete": true,
+      "raw_logged_passed": 6,
+      "corrected_passed": 7,
+      "max_evalue": 7,
+      "success_rate": 0.92,
+      "duration_seconds": 350.0,
+      "measured_tok_per_sec": 59.0,
+      "peak_vram_mib": 15300,
+      "strengths": ["planning", "coding", "reasoning", "tools", "transfer", "long_memory"]
+    },
+    "local/station-qwen4-llamacpp": {
+      "served_model": "qwen4-35b-a3b-q4_K_M.gguf",
+      "family": "qwen4",
+      "engine": "llama.cpp",
+      "profile": "llama-moe-8g",
+      "complete": true,
+      "raw_logged_passed": 7,
+      "corrected_passed": 7,
+      "max_evalue": 7,
+      "success_rate": 0.94,
+      "duration_seconds": 269.18,
+      "measured_tok_per_sec": 78.0,
+      "peak_vram_mib": 11372,
+      "strengths": ["planning", "coding", "reasoning", "tools", "transfer", "long_memory"]
+    },
+    "local/station-gemma4": {
+      "served_model": "gemma4:26b-a4b-it-qat",
+      "family": "gemma4",
+      "engine": "ollama",
+      "complete": true,
+      "raw_logged_passed": 5,
+      "corrected_passed": 6,
+      "max_evalue": 7,
+      "success_rate": 0.85,
+      "duration_seconds": 404.24,
+      "measured_tok_per_sec": 85.0,
+      "peak_vram_mib": 14800,
+      "strengths": ["coding", "critique", "security", "documentation", "tools", "transfer"]
+    },
+    "local/station-qwen36": {
+      "served_model": "qwen3.6:35b",
+      "family": "qwen35",
+      "engine": "ollama",
+      "complete": true,
+      "raw_logged_passed": 5,
+      "corrected_passed": 6,
+      "max_evalue": 7,
+      "success_rate": 0.84,
+      "duration_seconds": 536.06,
+      "measured_tok_per_sec": 88.0,
+      "peak_vram_mib": 15300,
+      "strengths": ["planning", "analysis", "research", "market_data", "critique", "tools"]
+    },
+    "local/station-inkling2-llamacpp": {
+      "served_model": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+      "family": "inkling2",
+      "engine": "llama.cpp",
+      "complete": true,
+      "raw_logged_passed": 6,
+      "corrected_passed": 7,
+      "max_evalue": 7,
+      "success_rate": 0.90,
+      "duration_seconds": 360.96,
+      "measured_tok_per_sec": 63.5,
+      "peak_vram_mib": 12460,
+      "strengths": ["coding", "critique", "planning", "transfer", "tools"]
+    },
+    "local/station-bonsai27b-llamacpp": {
+      "served_model": "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+      "family": "bonsai",
+      "engine": "llama.cpp",
+      "complete": true,
+      "raw_logged_passed": 6,
+      "corrected_passed": 7,
+      "max_evalue": 7,
+      "success_rate": 0.88,
+      "duration_seconds": 736.25,
+      "measured_tok_per_sec": 44.0,
+      "peak_vram_mib": 9020,
+      "strengths": ["coding", "planning", "transfer", "critique", "low_vram"]
+    },
+    "local/station-nemotron74b-llamacpp": {
+      "served_model": "Nemotron-Bolt-74B.gguf",
+      "family": "nemotron",
+      "engine": "llama.cpp",
+      "complete": true,
+      "raw_logged_passed": 6,
+      "corrected_passed": 7,
+      "max_evalue": 7,
+      "success_rate": 0.89,
+      "duration_seconds": 719.94,
+      "measured_tok_per_sec": 44.0,
+      "peak_vram_mib": 14960,
+      "strengths": ["reasoning", "coding", "planning", "critique", "mamba_diversity"]
+    }
+  }
+}
