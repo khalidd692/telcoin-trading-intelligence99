@@ -585,6 +585,52 @@ def _rejected_strategies_path(state_root: Path | str) -> Path:
     return dest
 
 
+def load_rejected_strategies(
+    state_root: Path | str,
+    *,
+    kind: str | None = None,
+    target: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read previously rejected strategies so SkillOpt/AlphaEvolve/Critique loops never repeat failed mutations."""
+    path = _rejected_strategies_path(state_root)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rows = data if isinstance(data, list) else []
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if kind and row.get("kind") != kind:
+            continue
+        if target and row.get("target") != target:
+            continue
+        out.append(row)
+    return out
+
+
+def is_strategy_rejected(
+    state_root: Path | str,
+    *,
+    candidate_id: str | None = None,
+    fingerprint: str | None = None,
+    kind: str | None = None,
+    target: str | None = None,
+) -> bool:
+    """Return True if an identical candidate_id or content fingerprint was already rejected."""
+    for row in load_rejected_strategies(state_root, kind=kind, target=target):
+        if candidate_id and row.get("candidate_id") == candidate_id:
+            return True
+        if fingerprint:
+            m = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+            if row.get("fingerprint") == fingerprint or m.get("fingerprint") == fingerprint or m.get("method_sha256") == fingerprint:
+                return True
+    return False
+
+
 def record_rejected_strategy(
     state_root: Path | str,
     *,
@@ -593,6 +639,7 @@ def record_rejected_strategy(
     candidate_id: str,
     reason: str,
     metrics: dict[str, Any] | None = None,
+    fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Persist rejected candidate strategies with causes so the team never repeats failed mutations."""
     path = _rejected_strategies_path(state_root)
@@ -612,7 +659,17 @@ def record_rejected_strategy(
         "reason": str(reason)[:300],
         "metrics": metrics or {},
     }
-    existing.append(entry)
+    if fingerprint:
+        entry["fingerprint"] = str(fingerprint)
+    # Deduplicate consecutive identical rejections so rejected_strategies.json never fills with spam
+    if not (
+        existing
+        and existing[-1].get("kind") == entry["kind"]
+        and existing[-1].get("target") == entry["target"]
+        and existing[-1].get("candidate_id") == entry["candidate_id"]
+        and existing[-1].get("fingerprint") == entry.get("fingerprint")
+    ):
+        existing.append(entry)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(existing[-200:], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)

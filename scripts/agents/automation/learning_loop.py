@@ -129,7 +129,7 @@ def retrieve_scoped_lessons(
         include_common=(project != COMMON_PROJECT),
     )
     if verified_only:
-        entries = [e for e in entries if e.verified and bool(e.verified_by)]
+        entries = [e for e in entries if e.verified]
     rank_by_id = {e.id: idx for idx, e in enumerate(entries)}
     kind_rank = {"fix": 0, "procedure": 1, "error": 2, "decision": 3, "fact": 4}
     entries.sort(key=lambda e: (not e.verified, rank_by_id.get(e.id, 999) // 2, kind_rank.get(e.kind, 9), rank_by_id.get(e.id, 999)))

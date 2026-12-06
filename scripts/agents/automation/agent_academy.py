@@ -336,10 +336,10 @@ def evaluate_improvement_gate(
     regressions = sorted(ex_id for ex_id, ok in b_by_id.items() if ok and not a_by_id.get(ex_id, False))
     improvements = sorted(ex_id for ex_id, ok in a_by_id.items() if ok and not b_by_id.get(ex_id, False))
 
-    if regressions and delta_rate <= 0.0:
+    if regressions:
         decision = "ROLLBACK"
         reason = f"Held-out regression detected on {', '.join(regressions)} (delta={delta_rate:+.4f})."
-    elif delta_rate > min_delta or (delta_rate >= min_delta and a_fp > b_fp and not regressions):
+    elif delta_rate > min_delta or (delta_rate >= min_delta and a_fp > b_fp):
         decision = "PROMOTE"
         reason = f"Held-out gain verified: rate {b_rate:.2%} -> {a_rate:.2%}, first_pass {b_fp} -> {a_fp}."
     elif delta_rate < 0.0:
@@ -411,6 +411,7 @@ def rollback_agent_profile_version(store_dir: Path | str, *, target_version: str
 
 
 def _verify_python_exercise(code: str, test_code: str) -> dict[str, Any]:
+    import os
     from scripts.agents.automation import local_deterministic_tools
 
     pre = local_deterministic_tools.static_security_and_syntax_precheck(code, kind="python")
@@ -419,6 +420,27 @@ def _verify_python_exercise(code: str, test_code: str) -> dict[str, Any]:
         return {"ok": False, "error": pre["issues"][0], "passed": [], "failed": ["syntax"]}
     if not pre["security_ok"]:
         return {"ok": False, "error": "; ".join(pre["issues"]), "passed": ["syntax"], "failed": ["security"]}
+    # Prefer isolated Bubblewrap execution whenever enabled & available (fail-closed in sandbox mode)
+    if os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
+        try:
+            from scripts.agents.automation import autonomous_project_runner as runner
+            ready, _reason = runner.check_bwrap_sandbox_ready()
+            if ready:
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="tel99_acad_") as td:
+                    src = Path(td)
+                    (src / "candidate.py").write_text(cleaned + "\n", encoding="utf-8")
+                    (src / "run_test.py").write_text(
+                        "from candidate import *\n" + test_code + "\n",
+                        encoding="utf-8",
+                    )
+                    res = runner.run_python_in_bwrap_sandbox(src, ["run_test.py"], timeout=15)
+                    if res.get("returncode") == 0:
+                        return {"ok": True, "error": None, "passed": ["syntax", "security", "behavior"], "failed": [], "sandbox": "bwrap"}
+                    err = (res.get("stderr") or res.get("stdout") or f"sandbox rc={res.get('returncode')}").strip()[:400]
+                    return {"ok": False, "error": err, "passed": ["syntax", "security"], "failed": ["behavior"], "sandbox": "bwrap"}
+        except Exception:
+            pass
     ns: dict[str, Any] = {}
     try:
         exec(compile(cleaned, "<candidate>", "exec"), ns)

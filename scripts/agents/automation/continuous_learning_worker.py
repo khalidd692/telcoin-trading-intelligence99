@@ -1577,49 +1577,173 @@ class ContinuousLearningWorker:
     # Historical Evolution Runtime Bridge (SkillOpt, HALO, PTC, AlphaEvolve, Champion-Challenger)
     # ------------------------------------------------------------------
     def _load_reserved_method_meta(self, family: str) -> dict[str, Any]:
-        """Load ONLY the versioned general pedagogical method (method + worked example + counterexample, NEVER answers or oracles)."""
+        """Load ONLY the versioned general pedagogical method (strictly concise, NEVER answers/oracles or schema-breaking bloat)."""
+        # 1. Honor any Champion-Challenger promoted method persisted in learning/profiles/active_profile.json
+        active_prof = self.learning_dir / "profiles" / "active_profile.json"
+        if active_prof.is_file():
+            try:
+                ap = json.loads(active_prof.read_text(encoding="utf-8"))
+                snap_name = str(ap.get("snapshot_file") or "")
+                snap_path = (self.learning_dir / "profiles" / snap_name) if snap_name else None
+                if snap_path and snap_path.is_file():
+                    snap = json.loads(snap_path.read_text(encoding="utf-8"))
+                    fam_prof = ((snap.get("profile_data") or {}).get("methods") or {}).get(family)
+                    if isinstance(fam_prof, dict) and str(fam_prof.get("method") or "").strip():
+                        m_txt = str(fam_prof["method"]).strip()
+                        ver = str(fam_prof.get("version") or f"{family}-profile-{snap.get('version_id', 'v1')}")
+                        return {
+                            "method": m_txt,
+                            "version": ver,
+                            "method_sha256": hashlib.sha256(m_txt.encode("utf-8")).hexdigest(),
+                            "practice": list(fam_prof.get("practice") or []),
+                            "source": "active_profile",
+                        }
+            except (OSError, ValueError, TypeError):
+                pass
+
         cand_path = ROOT / "docs" / "agents" / "verification" / "intellectual-2026-12-02" / "curriculum-candidat.json"
         if not cand_path.is_file():
             return {"method": "", "version": "none", "method_sha256": None, "practice": []}
         try:
             data = json.loads(cand_path.read_text(encoding="utf-8"))
             lesson = (data.get("lessons") or {}).get(family) or {}
+            # Honor curriculum-candidat.json intended_use: inject concise method only (avoid verbose extra prose
+            # that induced extra_answer_fields regressions in live RTX sessions).
             base_method = str(lesson.get("method") or "").strip()
-            example = str(lesson.get("example") or "").strip()
-            counterexample = str(lesson.get("counterexample") or "").strip()
             practice = [str(p).strip() for p in (lesson.get("practice") or []) if isinstance(p, str) and p.strip()]
-            extra_general = {
+            json_guard = (
+                "Dans answer, renvoie UNIQUEMENT les clés demandées par l'énoncé, sans aucun champ supplémentaire."
+                if family in ("evidence", "audit", "plan")
+                else ""
+            )
+            extra_concise = {
                 "plan": (
-                    "Vérification arithmétique obligatoire avant de répondre : calcule séparément le coût exact de chaque route candidate, "
-                    "compare chaque coût au budget utilisable (budget total - réserve intouchable), choisis la route complète faisable la plus courte "
-                    "puis calcule remaining = budget total - coût exact des tâches planifiées (ou order=[], pause=true, remaining=budget total si aucune ne tient)."
+                    "Calcule le coût exact de chaque option, vérifie le budget utilisable (budget - réserve) "
+                    "et les dépendances, puis calcule remaining exact."
                 ),
                 "test_repair": (
-                    "Règle de contrat public : crée toujours une fixture réelle isolée par cas dans un dossier temporaire ; "
-                    "vérifie le type d'exception et le comportement du contrat public sans figer un libellé interne non garanti par le contrat."
+                    "Crée de vraies fixtures temporaires isolées couvrant chaque cas du contrat public et les erreurs "
+                    "attendues, sans jamais mocker la fonction testée."
                 ),
                 "transfer": (
-                    "Ordre de contrôle strict et sans débordement : 1) vérifier le type exact du conteneur (`type(x) is list` si liste native exigée) et qu'il est non vide, "
-                    "2) rejeter `bool` avant `int`/`float`, 3) pour un `int`, comparer aux bornes exactes AVANT toute conversion `float()`/`math.isfinite()` "
-                    "(qui lèvent `OverflowError` sur grand entier — sinon convertir `OverflowError` en `ValueError`), "
-                    "4) pour un `float`, vérifier `math.isfinite()` puis les bornes, 5) retourner une nouvelle structure sans muter l'entrée."
+                    "Vérifie le type exact du conteneur, rejette bool avant int/float, teste les bornes entières "
+                    "avant float()/math.isfinite() (anti-OverflowError), et ne mute jamais l'entrée."
                 ),
             }.get(family, "")
-            parts = [p for p in (
-                base_method,
-                f"Exemple général : {example}" if example else "",
-                f"Contre-exemple à éviter : {counterexample}" if counterexample else "",
-                extra_general,
-            ) if p]
-            method = "\n".join(parts)
-            version = f"{family}-method-v2"
+            parts = [p for p in (base_method, extra_concise, json_guard) if p]
+            method = " ".join(parts).strip()
+            version = f"{family}-method-v3"
             sha = hashlib.sha256(method.encode("utf-8")).hexdigest() if method else None
-            return {"method": method, "version": version, "method_sha256": sha, "practice": practice}
+            return {"method": method, "version": version, "method_sha256": sha, "practice": practice, "source": "curriculum"}
         except (OSError, ValueError, TypeError):
             return {"method": "", "version": "none", "method_sha256": None, "practice": []}
 
     def _load_reserved_method(self, family: str) -> str:
         return str(self._load_reserved_method_meta(family).get("method") or "")
+
+    def _challenger_methods_path(self) -> Path:
+        return self.learning_dir / "challenger_methods.json"
+
+    def _load_challenger_methods(self) -> list[dict[str, Any]]:
+        path = self._challenger_methods_path()
+        if not path.is_file():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+    def _save_challenger_methods(self, rows: list[dict[str, Any]]) -> None:
+        local_deterministic_tools.write_json_atomic_locked(self._challenger_methods_path(), rows[-120:])
+
+    def _synthesize_challenger_method_from_critique(
+        self,
+        *,
+        family: str,
+        base_meta: dict[str, Any],
+        critique_structured: dict[str, Any] | None,
+        critic_role: str,
+        critic_model: str | None,
+    ) -> dict[str, Any] | None:
+        """Transform substantive critique / FailureLibrary rule into a testable, rejection-filtered Challenger method."""
+        if not isinstance(critique_structured, dict):
+            return None
+        axis = str(critique_structured.get("causal_axis") or "").strip().lower()
+        rule_raw = str(critique_structured.get("preventive_rule") or "").strip()
+        if axis in ("none", "infra") or len(rule_raw) < 20:
+            return None
+        from scripts.agents.automation import context_engine
+        safe_rule, flagged = context_engine.sanitize_untrusted_text(rule_raw, max_chars=180)
+        if flagged or len(safe_rule) < 16:
+            return None
+        base_txt = str(base_meta.get("method") or "").strip()
+        cand_method = f"{base_txt} Garde-fou issu de critique ({axis}) : {safe_rule}".strip()
+        if len(cand_method) > 760:
+            cand_method = cand_method[:757].rstrip() + "..."
+        fp = hashlib.sha256(cand_method.encode("utf-8")).hexdigest()
+        # Consult rejected_strategies.json BEFORE testing so we never repeat a failed mutation!
+        if evolution_lab.is_strategy_rejected(self.learning_dir, fingerprint=fp, kind="method_challenger", target=family):
+            return None
+        challengers = self._load_challenger_methods()
+        existing = next((c for c in challengers if c.get("method_sha256") == fp and c.get("family") == family), None)
+        if existing is not None:
+            if existing.get("status") == "REJECTED":
+                return None
+            return existing
+        seq = sum(1 for c in challengers if c.get("family") == family) + 1
+        challenger = {
+            "id": f"chal-{family}-{fp[:10]}",
+            "family": family,
+            "version": f"{family}-challenger-v{seq}",
+            "base_version": str(base_meta.get("version") or "base"),
+            "method": cand_method,
+            "method_sha256": fp,
+            "causal_axis": axis,
+            "preventive_rule": safe_rule,
+            "critic_role": critic_role,
+            "critic_model": critic_model or "",
+            "status": "CANDIDATE",
+            "trials": 0,
+            "gains": 0,
+            "regressions": 0,
+            "created_at": _now_iso(),
+        }
+        challengers.append(challenger)
+        self._save_challenger_methods(challengers)
+        return challenger
+
+    def _record_challenger_trial(self, challenger: dict[str, Any], transfer: dict[str, Any]) -> dict[str, Any]:
+        """Update challenger cohort stats; reject immediately on regression and record in rejected_strategies.json."""
+        if not transfer.get("comparable_pair"):
+            return challenger
+        challengers = self._load_challenger_methods()
+        updated = dict(challenger)
+        for idx, row in enumerate(challengers):
+            if row.get("id") == challenger.get("id"):
+                updated = dict(row)
+                updated["trials"] = int(updated.get("trials") or 0) + 1
+                if transfer.get("observed_gain"):
+                    updated["gains"] = int(updated.get("gains") or 0) + 1
+                if transfer.get("regression"):
+                    updated["regressions"] = int(updated.get("regressions") or 0) + 1
+                    updated["status"] = "REJECTED"
+                    evolution_lab.record_rejected_strategy(
+                        self.learning_dir,
+                        kind="method_challenger",
+                        target=str(updated.get("family") or ""),
+                        candidate_id=str(updated.get("id") or ""),
+                        reason=f"regression_on_{transfer.get('case_id')}",
+                        metrics={"trials": updated["trials"], "gains": updated["gains"], "regressions": updated["regressions"], "method_sha256": updated.get("method_sha256")},
+                        fingerprint=str(updated.get("method_sha256") or ""),
+                    )
+                elif updated["gains"] >= 2 and updated["regressions"] == 0:
+                    updated["status"] = "VALIDATED_CANDIDATE"
+                updated["last_trial_at"] = _now_iso()
+                challengers[idx] = updated
+                break
+        self._save_challenger_methods(challengers)
+        return updated
 
     def _schedule_retention_checks(
         self,
@@ -1629,8 +1753,10 @@ class ContinuousLearningWorker:
         method_version: str,
         method_sha256: str | None,
         base_seed: int,
+        difficulty_level: int = 1,
+        promoted_memory_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Schedule J+1 (+24h) and J+7 (+168h) retention evaluations on fresh distinct seeds (never replaying base_seed)."""
+        """Schedule J+1 (+24h) and J+7 (+168h) retention evaluations on fresh distinct seeds (never evicting due items)."""
         sched_path = self.learning_dir / "retention_schedule.json"
         now_ts = time.time()
         created: list[dict[str, Any]] = []
@@ -1652,19 +1778,26 @@ class ContinuousLearningWorker:
                 "id": f"ret-{horizon.lower()}-{role}-{family}-{int(now_ts)}",
                 "role": role,
                 "family": family,
+                "difficulty_level": max(1, min(4, int(difficulty_level))),
                 "method_version": method_version,
                 "method_sha256": method_sha256,
+                "promoted_memory_id": promoted_memory_id or f"academy-{family}-{method_version}",
                 "horizon": horizon,
                 "retention_seed": int(base_seed) + seed_offset,
                 "due_at_ts": due_ts,
                 "due_at_iso": datetime.fromtimestamp(due_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
                 "status": "SCHEDULED",
+                "attempts": 0,
                 "created_at": _now_iso(),
             }
             existing.append(entry)
             created.append(entry)
+        # Preserve ALL active SCHEDULED/PENDING items and trim only oldest completed history past 500
+        active_items = [x for x in existing if isinstance(x, dict) and x.get("status") in ("PENDING", "SCHEDULED")]
+        done_items = [x for x in existing if isinstance(x, dict) and x.get("status") not in ("PENDING", "SCHEDULED")]
+        kept = done_items[-max(0, 500 - len(active_items)):] + active_items
         local_deterministic_tools.write_json_atomic_locked(
-            sched_path, {"schema_version": 1, "updated_at": _now_iso(), "items": existing[-120:]}
+            sched_path, {"schema_version": 1, "updated_at": _now_iso(), "items": kept}
         )
         return created
 
@@ -1679,6 +1812,8 @@ class ContinuousLearningWorker:
         method_override: str | None = None,
         method_version_override: str | None = None,
         advance_cursor: bool = True,
+        difficulty_level: int | None = None,
+        adaptive: bool = False,
     ) -> dict[str, Any]:
         """Run one bounded paired unseen evaluation slot from intellectual_evaluation.py with strict comparability."""
         from scripts.agents.automation import intellectual_evaluation as ie
@@ -1689,10 +1824,24 @@ class ContinuousLearningWorker:
         slot_idx = max(0, int(cursor.get("slot_index") or 0))
         sched = ie.schedule(round_num)
         sched_role, sched_family = sched[slot_idx % len(sched)]
+        eff_level = 1
+        selection_reason = "round_robin"
+        if adaptive and (override_role is None or override_family is None or difficulty_level is None):
+            hist = self._load_comparable_reserved_receipts()
+            adapt = ie.adaptive_schedule(hist, round_number=round_num + slot_idx)
+            if override_role is None:
+                sched_role = adapt["role"]
+            if override_family is None:
+                sched_family = adapt["family"]
+            if difficulty_level is None:
+                eff_level = int(adapt.get("difficulty_level") or 1)
+            selection_reason = str(adapt.get("reason") or "adaptive")
+        if difficulty_level is not None:
+            eff_level = max(1, min(4, int(difficulty_level)))
         role = override_role or sched_role
         family = override_family or sched_family
         seed = int(override_seed) if override_seed is not None else (20261202 + (round_num * 100) + (slot_idx % len(sched)))
-        case = ie.build_cases(seed)[family]
+        case = ie.build_cases(seed, level=eff_level)[family]
         meta = self._load_reserved_method_meta(family)
         method = str(method_override).strip() if method_override is not None else str(meta.get("method") or "")
         method_version = str(method_version_override or meta.get("version") or f"{family}-method-v1")
@@ -1704,6 +1853,7 @@ class ContinuousLearningWorker:
                 "num_gpu": os.environ.get("TEL99_OLLAMA_NUM_GPU", "default"),
                 "temperature": 0,
                 "family": family,
+                "difficulty_level": eff_level,
                 "seed": seed,
                 **({"academy_profile": os.environ["TEL99_ACADEMY_PROFILE"]}
                    if os.environ.get("TEL99_ACADEMY_PROFILE") else {}),
@@ -1744,7 +1894,8 @@ class ContinuousLearningWorker:
                     transport_errors += 1
                     partial_row = {
                         "at": _now_iso(), "round": round_num, "slot": slot_idx % len(sched),
-                        "role": role, "family": family, "case_id": case["id"], "seed": seed, "order": order,
+                        "role": role, "family": family, "difficulty_level": eff_level,
+                        "case_id": case["id"], "seed": seed, "order": order,
                         "options_sha256": options_fingerprint, "method_version": method_version,
                         "method_sha256": method_sha, "comparable_pair": False, "paired_model": False,
                         "observed_gain": False, "regression": False, "transport_errors": transport_errors,
@@ -1809,6 +1960,8 @@ class ContinuousLearningWorker:
             "slot": slot_idx % len(sched),
             "role": role,
             "family": family,
+            "difficulty_level": eff_level,
+            "selection_reason": selection_reason,
             "case_id": case["id"],
             "seed": seed,
             "order": order,
@@ -1844,6 +1997,7 @@ class ContinuousLearningWorker:
                 "slot_index": next_slot,
                 "last_role": role,
                 "last_family": family,
+                "last_difficulty_level": eff_level,
                 "last_at": receipt_row["at"],
                 "total_pairs": int(cursor.get("total_pairs") or 0) + (1 if comparable_pair else 0),
                 "total_attempts": int(cursor.get("total_attempts") or 0) + 1,
@@ -1857,6 +2011,8 @@ class ContinuousLearningWorker:
             "comparable_pair": comparable_pair,
             "role": role,
             "family": family,
+            "difficulty_level": eff_level,
+            "selection_reason": selection_reason,
             "case_id": case["id"],
             "seed": seed,
             "order": order,
@@ -1879,11 +2035,22 @@ class ContinuousLearningWorker:
         *,
         model_call: Callable[[str, str], str],
         pinned_model_call: Callable[..., str] | None = None,
+        critic_model_call: Callable[..., str] | None = None,
         role: str | None = None,
         family: str | None = None,
+        difficulty_level: int | None = None,
+        adaptive: bool = False,
+        run_due_retention: bool = False,
     ) -> dict[str, Any]:
-        """Full cognitive learning loop: distinct practice -> substantive independent JSON critique -> causal diagnosis -> unseen transfer -> qualified promotion & J+1/J+7 retention."""
+        """Full closed-loop cognitive cycle: adaptive selection -> distinct practice -> cross-model JSON critique -> challenger synthesis -> unseen transfer -> qualified promotion & 4D retention."""
         from scripts.agents.automation import intellectual_evaluation as ie
+
+        due_retention_result: dict[str, Any] | None = None
+        if run_due_retention:
+            due_retention_result = self._run_due_retention_check(
+                model_call=model_call,
+                pinned_model_call=pinned_model_call,
+            )
 
         st = self.load_state()
         cursor = st.get("reserved_eval_cursor") if isinstance(st.get("reserved_eval_cursor"), dict) else {}
@@ -1891,6 +2058,20 @@ class ContinuousLearningWorker:
         slot_idx = max(0, int(cursor.get("slot_index") or 0))
         sched = ie.schedule(round_num)
         sched_role, sched_family = sched[slot_idx % len(sched)]
+        eff_level = 1
+        selection_reason = "round_robin"
+        if adaptive and (role is None or family is None or difficulty_level is None):
+            hist = self._load_comparable_reserved_receipts()
+            adapt = ie.adaptive_schedule(hist, round_number=round_num + slot_idx)
+            if role is None:
+                sched_role = adapt["role"]
+            if family is None:
+                sched_family = adapt["family"]
+            if difficulty_level is None:
+                eff_level = int(adapt.get("difficulty_level") or 1)
+            selection_reason = str(adapt.get("reason") or "adaptive")
+        if difficulty_level is not None:
+            eff_level = max(1, min(4, int(difficulty_level)))
         target_role = role or sched_role
         target_family = family or sched_family
         meta = self._load_reserved_method_meta(target_family)
@@ -1905,7 +2086,7 @@ class ContinuousLearningWorker:
         try:
             raw_prac = model_call(
                 target_role,
-                f"Exercice d'entraînement ({target_family}, distinct de toute évaluation réservée) : {practice_prompt}\n"
+                f"Exercice d'entraînement ({target_family}, niveau L{eff_level}, distinct de toute évaluation réservée) : {practice_prompt}\n"
                 "Réponds de façon concise et rigoureuse (max 12 lignes) en couvrant 4 points : "
                 "1) contrat et bornes exactes, 2) étapes générales vérifiables, "
                 "3) un angle mort ou risque silencieux non explicitement demandé, "
@@ -1922,10 +2103,11 @@ class ContinuousLearningWorker:
             practice_cause = "infra"
             practice_reply = f"ERROR:{type(exc).__name__}:{str(exc)[:100]}"
 
-        # 2. Substantive independent critique with evidence by a distinct role (NO length or keyword proxy!)
+        # 2. Substantive independent critique with evidence by a distinct role AND distinct model family when available
         critic_role = "tel99-evaluation" if target_role != "tel99-evaluation" else "tel99-verifier"
         valid_axes = {"contract", "reasoning", "tool", "context", "model", "infra", "none"}
         critique_text = ""
+        critique_model: str | None = None
         critique_structured: dict[str, Any] | None = None
         critique_cause = practice_cause
         practice_ok = False
@@ -1933,19 +2115,28 @@ class ContinuousLearningWorker:
         preventive_rule = ""
         defect_evidence = ""
         if practice_produced:
+            # Preserve complete practice text up to 3600 chars (avoiding the old 1100-char mid-word truncation bug!)
+            if len(practice_reply) <= 3600:
+                evaluated_excerpt = practice_reply
+            else:
+                evaluated_excerpt = practice_reply[:3560].rsplit("\n", 1)[0] + "\n[extrait borné à 3600 caractères]"
+            crit_prompt = (
+                "Réponds STRICTEMENT en JSON RFC 8259 valide (sans texte hors JSON) avec exactement les clés : "
+                '{"verdict": "PASS"|"REVISE", "causal_axis": "contract"|"reasoning"|"tool"|"context"|"model"|"infra"|"none", '
+                '"defect_evidence": str, "blind_spot_evidence": str, "preventive_rule": str}.\n'
+                f"Tâche : critique de fond indépendante de cet exercice d'entraînement ({target_family}, niveau L{eff_level}). "
+                "Appuie ton verdict sur des preuves concrètes tirées du texte (défaut de contrat/logique/calcul, "
+                "validité du contre-exemple et de l'angle mort). Formule une règle préventive générale "
+                "(sans jamais donner la solution d'un cas particulier).\n\n"
+                f"Consigne d'exercice : {practice_prompt}\n"
+                f"Production à évaluer :\n{evaluated_excerpt}"
+            )
             try:
-                crit_raw = model_call(
-                    critic_role,
-                    "Réponds STRICTEMENT en JSON RFC 8259 valide (sans texte hors JSON) avec exactement les clés : "
-                    '{"verdict": "PASS"|"REVISE", "causal_axis": "contract"|"reasoning"|"tool"|"context"|"model"|"infra"|"none", '
-                    '"defect_evidence": str, "blind_spot_evidence": str, "preventive_rule": str}.\n'
-                    f"Tâche : critique de fond indépendante de cet exercice d'entraînement ({target_family}). "
-                    "Appuie ton verdict sur des preuves concrètes tirées du texte (défaut de contrat/logique/calcul, "
-                    "validité du contre-exemple et de l'angle mort). Formule une règle préventive générale "
-                    "(sans jamais donner la solution d'un cas particulier).\n\n"
-                    f"Consigne d'exercice : {practice_prompt}\n"
-                    f"Production à évaluer :\n{practice_reply[:1100]}",
-                )
+                if critic_model_call is not None:
+                    crit_raw = critic_model_call(critic_role, crit_prompt, exclude_model=practice_model)
+                else:
+                    crit_raw = model_call(critic_role, crit_prompt)
+                critique_model = getattr(crit_raw, "model", None)
                 critique_text = str(crit_raw or "").strip()
                 cleaned_c = local_deterministic_tools.extract_clean_json(critique_text)
                 parsed_c = json.loads(cleaned_c)
@@ -1973,25 +2164,39 @@ class ContinuousLearningWorker:
                     raise
                 critique_cause = "infra" if not critique_text else "reasoning"
 
-        # Record causal diagnosis in FailureLibrary when a substantive gap or infra error occurred
+        # Record causal diagnosis in FailureLibrary using VALID categories & NEVER auto-promoting unverified prose as verified=True!
         if critique_cause != "none":
             try:
                 flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
                 flib.record_failure(
                     project="tel99-academy",
                     mission_id=f"pedagogical-{target_family}-{target_role}",
-                    category="PROGRAMMING_ERROR" if critique_cause in ("contract", "tool") else "SYSTEM_ERROR",
-                    context_summary=f"Practice diagnostic ({target_family}/{target_role}): {practice_prompt[:140]}",
-                    cause=f"causal_axis={critique_cause}" + (f" | {defect_evidence[:140]}" if defect_evidence else ""),
-                    cause_confirmed=bool(critique_structured is not None),
+                    category=metacognition.map_causal_axis_to_category(critique_cause),
+                    context_summary=f"Practice diagnostic ({target_family}/L{eff_level}/{target_role}): {practice_prompt[:180]}",
+                    cause=f"causal_axis={critique_cause}" + (f" | {defect_evidence[:160]}" if defect_evidence else ""),
+                    cause_confirmed=False,  # Practice prose critique is a hypothesis until verified by independent oracle
                     evidence=defect_evidence or "practice_independent_critique",
-                    validated_solution=(preventive_rule or meta["method"])[:240],
-                    preventive_measure=(preventive_rule or "Apply versioned procedural method before independent unseen transfer.")[:240],
+                    validated_solution="",
+                    preventive_measure=(preventive_rule or "Apply versioned procedural method before independent unseen transfer.")[:280],
                     model=str(practice_model or "auto"),
                     role=target_role,
+                    verified_by_oracle=False,
+                    promote_to_memory=False,
                 )
             except Exception:
                 pass
+
+        # 2b. Critique -> Experimental Challenger synthesis (closing the open critique loop!)
+        challenger = self._synthesize_challenger_method_from_critique(
+            family=target_family,
+            base_meta=meta,
+            critique_structured=critique_structured,
+            critic_role=critic_role,
+            critic_model=critique_model,
+        )
+        active_method = challenger["method"] if challenger else meta["method"]
+        active_version = challenger["version"] if challenger else meta["version"]
+        active_sha = challenger["method_sha256"] if challenger else meta["method_sha256"]
 
         # 3. Independent unseen transfer evaluation (paired A/B on fresh reserved case)
         transfer = self.run_reserved_intellectual_slot(
@@ -1999,10 +2204,13 @@ class ContinuousLearningWorker:
             pinned_model_call=pinned_model_call,
             override_role=target_role,
             override_family=target_family,
-            method_override=meta["method"],
-            method_version_override=meta["version"],
+            method_override=active_method,
+            method_version_override=active_version,
             advance_cursor=True,
+            difficulty_level=eff_level,
         )
+        if challenger is not None:
+            challenger = self._record_challenger_trial(challenger, transfer)
 
         # 4. Strict qualification: separate already_competent (A=OK/B=OK) from observed_gain (A=KO/B=OK)!
         promoted_entry_id = None
@@ -2012,40 +2220,50 @@ class ContinuousLearningWorker:
         method_confirmed = bool(transfer.get("comparable_pair") and transfer.get("assisted_ok") and not regression)
         acquisition_verified = bool(transfer.get("comparable_pair") and observed_gain and not regression)
         scheduled_retention: list[dict[str, Any]] = []
-        if acquisition_verified and meta["method"]:
+        if acquisition_verified and active_method:
             try:
                 from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
                 ms = MemoryStore(self.memory_root)
-                entry_id = f"academy-{target_family}-{meta['version']}"
+                entry_id = f"academy-{target_family}-{active_version}"
                 ms.record(Entry(
                     id=entry_id,
                     project=COMMON_PROJECT,
                     kind="procedure",
-                    title=f"Méthode vérifiée par gain {target_family} ({meta['version']})",
-                    body=meta["method"],
-                    tags=("method", target_family, meta["version"], "academy-verified", "observed-gain"),
+                    title=f"Méthode vérifiée par gain {target_family} ({active_version})",
+                    body=active_method,
+                    tags=("method", target_family, active_version, f"L{eff_level}", "academy-verified", "observed-gain"),
                     source=f"pedagogical_transfer:{transfer['case_id']}",
                     author=target_role,
                     verified=True,
                     verified_by=f"independent-reserved-oracle:{transfer['case_id']}",
+                    confidence=0.9,
                 ), actor="tel99-pedagogical-loop")
                 promoted_entry_id = entry_id
             except Exception:
                 pass
-        if transfer.get("comparable_pair"):
+        # Schedule J+1/J+7 retention ONLY when skill acquisition or clean non-regressing mastery was verified (never on regressions or double failures!)
+        if transfer.get("comparable_pair") and not regression and (observed_gain or already_competent):
             scheduled_retention = self._schedule_retention_checks(
                 role=target_role,
                 family=target_family,
-                method_version=meta["version"],
-                method_sha256=meta["method_sha256"],
+                method_version=active_version,
+                method_sha256=active_sha,
                 base_seed=int(transfer["seed"]),
+                difficulty_level=eff_level,
+                promoted_memory_id=promoted_entry_id or f"academy-{target_family}-{active_version}",
             )
 
+        model_diversity = bool(practice_model and critique_model and practice_model != critique_model)
         cycle_row = {
             "at": _now_iso(),
             "role": target_role,
             "critic_role": critic_role,
+            "producer_model": practice_model,
+            "critic_model": critique_model,
+            "model_diversity_achieved": model_diversity,
             "family": target_family,
+            "difficulty_level": eff_level,
+            "selection_reason": selection_reason,
             "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
             "practice_ok": practice_ok,
             "critique_structured": critique_structured,
@@ -2053,8 +2271,10 @@ class ContinuousLearningWorker:
             "blind_spot_identified": blind_spot_identified,
             "causal_diagnosis": critique_cause,
             "critique_recorded": bool(critique_text),
-            "method_version": meta["version"],
-            "method_sha256": meta["method_sha256"],
+            "challenger_id": challenger["id"] if challenger else None,
+            "challenger_status": challenger["status"] if challenger else None,
+            "method_version": active_version,
+            "method_sha256": active_sha,
             "transfer_case_id": transfer.get("case_id"),
             "comparable_pair": bool(transfer.get("comparable_pair")),
             "control_ok": bool(transfer.get("control_ok")),
@@ -2077,6 +2297,8 @@ class ContinuousLearningWorker:
         return {
             **transfer,
             "pedagogical_cycle": cycle_row,
+            "challenger": challenger,
+            "due_retention_result": due_retention_result,
             "method_confirmed": method_confirmed,
             "acquisition_verified": acquisition_verified,
             "promoted_memory_id": promoted_entry_id,
@@ -2090,7 +2312,15 @@ class ContinuousLearningWorker:
         model_call: Callable[[str, str], str],
         pinned_model_call: Callable[..., str] | None = None,
     ) -> dict[str, Any] | None:
-        """Execute at most ONE due J+1 or J+7 retention check on its scheduled unseen seed."""
+        """Execute at most ONE due J+1 or J+7 retention check distinguishing 4 dimensions:
+        1) autonomous_retention_ok (zero-hint Arm A),
+        2) memory_retrieval_hit (HybridMemoryIndex recall from persisted MemoryStore, NEVER cheating from disk),
+        3) memory_assisted_ok (Arm M using ONLY retrieved memory body),
+        4) zero_hint_generalization_ok (unassisted pass on unseen seed/tier).
+        """
+        from scripts.agents.automation import context_engine, intellectual_evaluation as ie
+        from scripts.agents.intelligence.memory import COMMON_PROJECT, MemoryStore
+
         sched_path = self.learning_dir / "retention_schedule.json"
         if not sched_path.is_file():
             return None
@@ -2106,38 +2336,142 @@ class ContinuousLearningWorker:
         for idx, item in enumerate(items):
             if not isinstance(item, dict):
                 continue
-            if item.get("status") in ("PENDING", "SCHEDULED") and float(item.get("due_at_ts") or 0.0) <= now_ts:
+            if item.get("status") not in ("PENDING", "SCHEDULED"):
+                continue
+            if int(item.get("attempts") or 0) >= 3:
+                # Prevent permanently failing transport items from starving the retention queue
+                item["status"] = "DEFERRED_TRANSPORT"
+                continue
+            if float(item.get("due_at_ts") or 0.0) <= now_ts:
                 due_idx = idx
                 break
         if due_idx is None:
             return None
         entry = dict(items[due_idx])
-        meta = self._load_reserved_method_meta(str(entry.get("family") or "evidence"))
-        res = self.run_reserved_intellectual_slot(
-            model_call=model_call,
-            pinned_model_call=pinned_model_call,
-            override_role=str(entry.get("role") or "tel99-dev"),
-            override_family=str(entry.get("family") or "evidence"),
-            override_seed=int(entry.get("retention_seed") or entry.get("seed") or 1),
-            method_override=meta.get("method"),
-            method_version_override=str(entry.get("method_version") or meta.get("version") or "v1"),
-            advance_cursor=False,
-        )
+        family = str(entry.get("family") or "evidence")
+        role = str(entry.get("role") or "tel99-dev")
+        ret_seed = int(entry.get("retention_seed") or entry.get("seed") or 1)
+        ret_level = max(1, min(4, int(entry.get("difficulty_level") or 1)))
+        expected_mem_id = str(entry.get("promoted_memory_id") or f"academy-{family}-{entry.get('method_version') or ''}")
+
+        # Probe real MemoryStore retrieval via HybridMemoryIndex (NOT disk curriculum-candidat.json!)
+        case = ie.build_cases(ret_seed, level=ret_level)[family]
+        recalled_hits: list[dict[str, Any]] = []
+        retrieved_method_body = ""
+        retrieved_entry_id = None
+        if self.memory_root.is_dir():
+            idx_mem = context_engine.HybridMemoryIndex(self.memory_root)
+            recalled_hits = idx_mem.search(
+                COMMON_PROJECT,
+                f"{family} {case['prompt'][:600]}",
+                limit=3,
+                verified_only=True,
+                include_common=True,
+            )
+            ms = MemoryStore(self.memory_root)
+            for hit in recalled_hits:
+                hid = str(hit.get("id") or "")
+                if hid == expected_mem_id or (hit.get("kind") == "procedure" and family in hid):
+                    full_entry = ms.get(COMMON_PROJECT, hid)
+                    if full_entry and not full_entry.superseded_by and full_entry.body.strip():
+                        retrieved_method_body = full_entry.body.strip()
+                        retrieved_entry_id = hid
+                        break
+        memory_retrieval_hit = bool(retrieved_method_body)
+
+        # Always run Arm A (zero-hint autonomous retention) and Arm M (using ONLY retrieved memory if hit!)
+        if memory_retrieval_hit:
+            res = self.run_reserved_intellectual_slot(
+                model_call=model_call,
+                pinned_model_call=pinned_model_call,
+                override_role=role,
+                override_family=family,
+                override_seed=ret_seed,
+                method_override=retrieved_method_body,
+                method_version_override=str(entry.get("method_version") or "memory-recalled"),
+                advance_cursor=False,
+                difficulty_level=ret_level,
+            )
+            comparable = bool(res.get("comparable_pair"))
+            autonomous_ok = bool(res.get("control_ok")) if comparable else False
+            memory_assisted_ok = bool(res.get("assisted_ok")) if comparable else False
+            regression = bool(res.get("regression")) if comparable else False
+        else:
+            # Memory missed! Test autonomous Arm A honestly without fabricating assisted retention from disk.
+            try:
+                rec_a = ie.run_case(
+                    case, role, model_call,
+                    phase="retention_autonomous",
+                    method_context="",
+                    trajectory_dir=self.learning_dir,
+                )
+                comparable = rec_a.get("status") in {"VERIFIED", "FAILED_VERIFICATION"}
+                autonomous_ok = bool(comparable and rec_a.get("ok"))
+                memory_assisted_ok = False
+                regression = False
+                res = {
+                    "ok": autonomous_ok,
+                    "comparable_pair": comparable,
+                    "transport_errors": 0 if comparable else 1,
+                    "case_id": case["id"],
+                    "seed": ret_seed,
+                    "role": role,
+                    "family": family,
+                    "control_ok": autonomous_ok,
+                    "assisted_ok": False,
+                    "observed_gain": False,
+                    "regression": False,
+                }
+            except Exception as exc:
+                if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                    raise
+                comparable = False
+                autonomous_ok = False
+                memory_assisted_ok = False
+                regression = False
+                res = {"ok": False, "comparable_pair": False, "transport_errors": 1, "case_id": case["id"]}
+
         entry["attempts"] = int(entry.get("attempts") or 0) + 1
         entry["last_checked_at"] = _now_iso()
         entry["case_id"] = res.get("case_id")
-        if res.get("comparable_pair"):
-            entry["retained"] = bool(res.get("assisted_ok") and not res.get("regression"))
-            entry["status"] = "PASSED" if entry["retained"] else "FAILED"
-            entry["control_ok"] = bool(res.get("control_ok"))
-            entry["assisted_ok"] = bool(res.get("assisted_ok"))
-            entry["observed_gain"] = bool(res.get("observed_gain"))
-            entry["regression"] = bool(res.get("regression"))
+        entry["memory_retrieval_hit"] = memory_retrieval_hit
+        entry["retrieved_memory_id"] = retrieved_entry_id
+
+        if comparable:
+            if regression:
+                mode = "regression"
+                status = "FAILED"
+            elif autonomous_ok:
+                mode = "autonomous"
+                status = "PASSED"
+            elif memory_retrieval_hit and memory_assisted_ok:
+                mode = "memory_assisted"
+                status = "PASSED"
+            elif not memory_retrieval_hit:
+                mode = "retrieval_miss"
+                status = "FAILED"
+            else:
+                mode = "lost"
+                status = "FAILED"
+            entry["autonomous_retention_ok"] = autonomous_ok
+            entry["memory_assisted_ok"] = memory_assisted_ok
+            entry["zero_hint_generalization_ok"] = autonomous_ok
+            entry["autonomous_retained"] = bool(autonomous_ok and not regression)
+            entry["retained"] = bool(status == "PASSED")
+            entry["retention_mode"] = mode
+            entry["status"] = status
+            entry["control_ok"] = autonomous_ok
+            entry["assisted_ok"] = memory_assisted_ok
+            entry["observed_gain"] = bool((not autonomous_ok) and memory_assisted_ok)
+            entry["regression"] = regression
         else:
             entry["last_error"] = f"transport_errors={int(res.get('transport_errors') or 0)}"
+            if entry["attempts"] >= 3:
+                entry["status"] = "DEFERRED_TRANSPORT"
+
         items[due_idx] = entry
         payload["updated_at"] = _now_iso()
-        payload["items"] = items[-200:]
+        payload["items"] = items[-500:]
         local_deterministic_tools.write_json_atomic_locked(sched_path, payload)
         return {
             **res,
@@ -3113,7 +3447,7 @@ class ContinuousLearningWorker:
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                         _record_recoverable_mission_error(
                             mission_id="learning-g6",
-                            category="SYSTEM_ERROR",
+                            category="ENGINE_ERROR",
                             context_summary="run_verified_g6_chain",
                             err_msg=err_txt,
                         )
@@ -3233,7 +3567,7 @@ class ContinuousLearningWorker:
                             raise
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                         _record_recoverable_mission_error(
-                            mission_id="evolution-cycle", category="SYSTEM_ERROR",
+                            mission_id="evolution-cycle", category="ENGINE_ERROR",
                             context_summary="run_evolution_cycle", err_msg=err_txt,
                         )
                         _record_action({"mode": "evolution", "ok": False, "comparable_pair": False, "transport_errors": 1, "error": err_txt})
@@ -3379,7 +3713,7 @@ class ContinuousLearningWorker:
                                 self._mark_queue_item_status(str(head_np["id"]), "BLOCKED_SKIPPED", last_error=err_txt)
                         _record_recoverable_mission_error(
                             mission_id=str((head_np or {}).get("id") or "proactivity-curiosity"),
-                            category="SYSTEM_ERROR",
+                            category="ENGINE_ERROR",
                             context_summary="run_proactive_cycle",
                             err_msg=err_txt,
                         )
@@ -3447,7 +3781,7 @@ class ContinuousLearningWorker:
                         proj_err_txt = f"{type(exc).__name__}: {str(exc)[:200]}"
                         _record_recoverable_mission_error(
                             mission_id=mid,
-                            category="PLANNING_ERROR" if "plan" in proj_err_txt.lower() or "cycle" in proj_err_txt.lower() else "SYSTEM_ERROR",
+                            category="PLANNING_ERROR" if "plan" in proj_err_txt.lower() or "cycle" in proj_err_txt.lower() else "ENGINE_ERROR",
                             context_summary=f"project_build:{mid}",
                             err_msg=proj_err_txt,
                         )
@@ -3530,7 +3864,7 @@ class ContinuousLearningWorker:
                         err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                         _record_recoverable_mission_error(
                             mission_id="evolution-cycle",
-                            category="SYSTEM_ERROR",
+                            category="ENGINE_ERROR",
                             context_summary="run_evolution_cycle",
                             err_msg=err_txt,
                         )
@@ -3733,41 +4067,32 @@ class _OllamaReply(str):
 
 
 def _recall_verified_methods(prompt: str, *, state_root: Path | None = None, max_chars: int = 800) -> str:
-    """Recall top relevant verified general cognitive methods from shared MemoryStore (zero answer leakage)."""
+    """Recall top relevant verified general cognitive methods from shared MemoryStore via HybridMemoryIndex (zero answer leakage)."""
     low = (prompt or "").lower()
-    # Preserve pure A/B control arm integrity when running transfer or reserved evaluation control prompts.
+    # Preserve pure A/B control arm integrity on BOTH RTX and non-RTX hosts (whether or not JSON header precedes 'Dossier XXXXXXX.')
     if "normalize_sample_rate" in low and "relevant verified procedure:" not in low:
         return ""
-    if low.startswith("dossier ") and "procédure à appliquer :" not in low:
+    if "dossier " in low[:260] and "procédure à appliquer :" not in low:
         return ""
     try:
-        from scripts.agents.intelligence.memory import COMMON_PROJECT, MemoryStore
+        from scripts.agents.automation import context_engine
+        from scripts.agents.intelligence.memory import COMMON_PROJECT
         mem_dir = (state_root or ide_coordination.default_coordination_state_root()) / "learning" / "memory"
         if not mem_dir.is_dir():
             return ""
-        ms = MemoryStore(mem_dir)
-        tokens = {w for w in re.findall(r"[a-z0-9_éèêàç]{3,}", low)}
-        scored: list[tuple[int, str]] = []
-        for entry in ms.all_entries(COMMON_PROJECT):
-            if not entry.verified or "method" not in (entry.tags or ()):
+        idx = context_engine.HybridMemoryIndex(mem_dir)
+        hits = idx.search(COMMON_PROJECT, prompt, limit=4, verified_only=True, include_common=True)
+        snippets: list[str] = []
+        for h in hits:
+            if h.get("kind") != "procedure" and "method" not in str(h.get("id") or ""):
                 continue
-            hay = f"{entry.title} {entry.body} {' '.join(entry.tags)}".lower()
-            overlap = sum(1 for tok in tokens if tok in hay)
-            if ("dag" in low or "prérequis" in low) and "dag" in hay:
-                overlap += 4
-            if ("code retour" in low or "oracle" in low) and ("exit code" in hay or "code retour" in hay):
-                overlap += 4
-            if ("unittest" in low or "fixture" in low or "test_" in low) and "unittest" in hay:
-                overlap += 4
-            if ("float" in low or "numeric" in low or "overflow" in low) and "overflow" in hay:
-                overlap += 4
-            if overlap >= 2:
-                scored.append((overlap, f"- {entry.title}: {entry.body}"))
-        if not scored:
+            snippets.append(f"- {h['title']}: {h['body']}")
+            if len(snippets) >= 2:
+                break
+        if not snippets:
             return ""
-        scored.sort(key=lambda pair: -pair[0])
         out = ""
-        for _, snippet in scored[:2]:
+        for snippet in snippets:
             cand = (out + "\n" + snippet).strip()
             if len(cand) <= max_chars:
                 out = cand
@@ -3784,14 +4109,23 @@ def _ollama_model_call(
     *,
     model: str | None = None,
     force_no_think: bool = False,
+    exclude_models: Sequence[str] = (),
+    exclude_families: Sequence[str] = (),
+    state_root: Path | None = None,
 ) -> str:
     from scripts.agents.automation import mentor_curriculum, provider_router
 
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
     chosen_model = model
     explicit = bool(chosen_model and chosen_model != "auto")
     low_p = prompt.lower()
     is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
-    explicit_code_req = any(
+    # Substring match (never .startswith!) so 'Dossier 1234567. Return only a complete Python unittest module...' matches!
+    is_test_repair = (
+        "return only a complete python unittest module" in low_p
+        or ("unittest" in low_p and any(fn in low_p for fn in ("validate_manifest", "parse_kv_config", "resolve_task_order", "slidingwindowlimiter")))
+    )
+    explicit_code_req = is_test_repair or any(
         tok in low_p
         for tok in (
             "return only complete python code",
@@ -3810,20 +4144,27 @@ def _ollama_model_call(
         and role in ("tel99-security", "security", "tel99-evaluation", "evaluation")
         and any(tok in low_p for tok in ("vulnérab", "exploit", "injection", "audit sécurité", "confidenti", "trading", "backtest"))
     )
-    route_exclude = () if (explicit or needs_deep_r1) else ("deepseek-r1:14b",)
+    base_excl = list(exclude_models)
+    if not explicit and not station and not needs_deep_r1 and "deepseek-r1:14b" not in base_excl:
+        base_excl.append("deepseek-r1:14b")
     if not explicit:
-        chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=route_exclude)
-        # Exploit installed local models by proven strength & thermal endurance:
-        # - ministral-3:8b: native non-CoT instruction follower (fast ~22-35s, stays <78C, reliable RFC 8259 JSON & Python)
-        # - mimo-v2.6:9b-q4_K_M triggers Ollama HTTP 500 under CPU-only (TEL99_OLLAMA_NUM_GPU=0) and emits non-Python prose on code tasks
-        cpu_only = str(os.environ.get("TEL99_OLLAMA_NUM_GPU", "")).strip() == "0"
-        if is_json_discovery and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
-            chosen_model = "ministral-3:8b"
-        elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
-            chosen_model = "ministral-3:8b"
+        route_kwargs: dict[str, Any] = {"exclude": tuple(base_excl)}
+        if exclude_families:
+            route_kwargs["exclude_families"] = tuple(exclude_families)
+        try:
+            chosen_model, _ = provider_router.resolve_local_model_for_role(role, **route_kwargs)
+        except TypeError:
+            chosen_model, _ = provider_router.resolve_local_model_for_role(role, exclude=tuple(base_excl))
+        if not station:
+            # Legacy laptop CPU-only safety override (never applied on RTX 5060 Ti station)
+            cpu_only = str(os.environ.get("TEL99_OLLAMA_NUM_GPU", "")).strip() == "0"
+            if is_json_discovery and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
+                chosen_model = "ministral-3:8b"
+            elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
+                chosen_model = "ministral-3:8b"
     # STATION_RTX_JSON_SCHEMA
     reserved = (
-        os.environ.get("TEL99_STATION_RTX") == "1"
+        station
         and prompt.startswith("Réponds STRICTEMENT en JSON, objet à deux champs exacts")
         and "Dossier " in prompt[:250]
     )
@@ -3843,7 +4184,7 @@ def _ollama_model_call(
 
     # Never double-inject MemoryStore recall when an explicit A/B evaluation procedure is already being tested
     method_hint = (
-        _recall_verified_methods(prompt)
+        _recall_verified_methods(prompt, state_root=state_root)
         if (not reserved and (is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
         else ""
     )
@@ -3854,48 +4195,64 @@ def _ollama_model_call(
         )
         if method_hint:
             sys_msg += "\nMéthodes générales vérifiées :\n" + method_hint
-        max_tok = 1024
+        max_tok = 4096 if station else 1024
     elif is_code:
         sys_msg = f"You are {role}, a strict Python engineer. Return only clean, complete, executable Python code."
         if method_hint:
             sys_msg += "\nVerified engineering methods:\n" + method_hint
-        max_tok = 2048
+        max_tok = (12288 if is_test_repair else 4096) if station else 2048
     elif is_concise_council:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
             "Réponds directement de façon factuelle et synthétique en français, sans code Python non sollicité ni fuite de secret. "
             "Termine par une ligne contenant uniquement FIN_CONTRIBUTION."
         )
-        max_tok = 520
+        max_tok = 1024 if station else 520
     else:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
             "Réponds de façon factuelle, structurée et concise (<= 22 lignes) dans la langue demandée, sans code Python non sollicité ni fuite de secret."
         )
-        max_tok = 900
+        max_tok = 2048 if station else 900
 
     candidates = [chosen_model]
     if not explicit:
-        fb_excl = [chosen_model] + ([] if needs_deep_r1 else ["deepseek-r1:14b"])
-        fb_model, _ = provider_router.resolve_local_model_for_role(role, exclude=fb_excl)
+        fb_excl = [chosen_model, *base_excl]
+        fb_model, _ = provider_router.resolve_local_model_for_role(role, exclude=tuple(fb_excl))
         if fb_model and fb_model not in candidates:
             candidates.append(fb_model)
 
     last_exc: Exception | None = None
     for cand in candidates:
-        cand_profile = (
-            ("large_module" if any(tag in cand for tag in ("12b", "14b")) else "module")
-            if is_code
-            else "agent_text"
-        )
-        cand_timeout = (300 if cand_profile == "large_module" else 240) if is_code else 420
+        if station and is_test_repair:
+            cand_profile = "academy_test_repair"
+            cand_timeout = 420
+        elif station:
+            cand_profile = "agent_text"
+            cand_timeout = 420
+        else:
+            cand_profile = (
+                ("large_module" if any(tag in cand for tag in ("12b", "14b")) else "module")
+                if is_code
+                else "agent_text"
+            )
+            cand_timeout = (300 if cand_profile == "large_module" else 240) if is_code else 420
         is_deep_prompt = (not is_code) and (not is_json_discovery) and (not is_concise_council) and (needs_deep_r1 or "diagnostic" in low_p)
-        cand_think: bool | None = None if is_deep_prompt else False
+        if station:
+            if is_test_repair:
+                cand_think: bool | str | None = "high" if "qwen4" in cand.lower() else True
+            elif reserved or is_code:
+                cand_think = "medium" if "qwen4" in cand.lower() else True
+            else:
+                cand_think = False
+        else:
+            cand_think = None if is_deep_prompt else False
         try:
             provider = ollama_native.OllamaNativeProvider(
                 model=cand,
                 max_tokens=max_tok,
                 timeout=cand_timeout,
+                num_ctx=32768 if station else 8192,
                 keep_alive="0s" if cand != "gemma4:e4b-tel99-8k" else "60s",
                 task_profile=cand_profile,
                 priority="background",
