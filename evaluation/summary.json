@@ -1,8 +1,8 @@
 {
-  "generated_at": 1796562882,
-  "observations": 625,
-  "valid_observations": 573,
-  "latest_decision": "ATTENDRE",
+  "generated_at": 1796576866,
+  "observations": 626,
+  "valid_observations": 574,
+  "latest_decision": "CONFIRMATION TECHNIQUE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1796459532,
-      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1796461394,
       "previous_decision": "ATTENDRE",
@@ -334,6 +326,47 @@
         "+ volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1796576866,
+      "previous_decision": "ATTENDRE",
+      "decision": "CONFIRMATION TECHNIQUE",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 volume"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:CONFIRMATION:1796576400",
+        "market": "KRAKEN:TELUSD",
+        "type": "CONFIRMATION",
+        "decision": "CONFIRMATION TECHNIQUE",
+        "confirmed": true,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.002003,
+        "price_at": 1796576400,
+        "candle_closed_at": 1796576400,
+        "snapshot_at": 1796576831.015642,
+        "data_valid": true,
+        "watch": {
+          "level": 0.00179,
+          "unit": "4h"
+        },
+        "invalidation": {
+          "level": 0.00163,
+          "unit": "4h"
+        },
+        "scenario_id": "reversal",
+        "technical_condition": "Cl\u00f4ture 4h au-dessus de l\u2019EMA20, puis retest tenu sur la cl\u00f4ture suivante ; RSI4h > 50, MACD en am\u00e9lioration, 1h > EMA20.",
+        "factors": [
+          "convergence"
+        ],
+        "blockers": [
+          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
