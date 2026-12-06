@@ -416,7 +416,7 @@ def _record_cli_metacognition(
             fh.write(json.dumps(obs_row, ensure_ascii=False) + "\n")
     except OSError:
         pass
-    cal_metrics = metacognition.compute_calibration_metrics(observations[-100:])
+    cal_metrics = metacognition.save_calibration_metrics(learning_dir, observations[-100:])
 
     traj_ok = False
     try:
@@ -441,18 +441,26 @@ def _record_cli_metacognition(
             cost_usd=0.0,
         )
         traj_ok = True
-        if not ok and error_text:
+    except Exception:
+        traj_ok = False
+    if not ok and error_text:
+        try:
             flib = metacognition.FailureLibrary(learning_dir, memory_root=eff_mem)
             flib.record_failure(
                 project="cli-missions",
                 mission_id=f"cli-{smart_repair.code_fingerprint(task_text)[:8]}",
-                target_file=f"{target_domain}_cli",
-                error=error_text,
+                category="PROGRAMMING_ERROR" if is_code else "VERIFICATION_ERROR",
+                context_summary=f"CLI task ({target_domain}): {task_text[:200]}",
+                cause=str(error_text)[:260],
+                cause_confirmed=False,
+                evidence=str(error_text)[:300],
                 model=model_used,
                 role=agent_name,
+                verified_by_oracle=False,
+                promote_to_memory=False,
             )
-    except Exception:
-        traj_ok = False
+        except Exception:
+            pass
     return {
         "ok": ok,
         "confidence_estimate": confidence,
@@ -599,6 +607,7 @@ def run_agent_task(
             task_profile="module",
             estimated_lines=60,
             available_memory_mib=eng.get("available_memory_mib"),
+            measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(LOCAL_MODEL),
             model_is_resident=resident,
         )
         provider = ollama_native.OllamaNativeProvider(
@@ -616,10 +625,12 @@ def run_agent_task(
 
     sec_check = local_deterministic_tools.detect_secret_leak(reply)
     is_code = req.get("task_mode") == "code"
+    learning_dir_for_cal = eff_mem.parent if eff_mem.name == "memory" else eff_mem
     conf_est = metacognition.estimate_task_confidence(
         estimated_lines=60 if is_code else 35,
         missing_info_items=(),
-        prior_role_success_rate=0.75,
+        prior_role_success_rate=metacognition.resolve_role_prior(learning_dir_for_cal.parent, req["role"], default=0.75),
+        calibration_penalty=metacognition.load_calibration_penalty(learning_dir_for_cal),
         has_verified_memory=bool(req.get("lessons_count", 0) > 0),
     )
     dur_s = round(time.monotonic() - t0, 2)
@@ -718,20 +729,23 @@ def run_reviewed_task(
         '{"approved": bool, "issues": [str], "required_fixes": [str], "reusable_lesson": str}'
     )
     critic_exclude = (producer_catalog_id,) if producer_catalog_id else (producer_model,)
+    producer_fam = provider_router.model_family_for(producer_catalog_id or producer_model)
     critic_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
     critic_model, critic_route = provider_router.resolve_local_model_for_role(
         eff_critic_role,
         kind="review",
         exclude=critic_exclude,
+        exclude_families=(producer_fam,) if producer_fam else (),
         fallback_model=critic_fb,
     )
+    station_rtx = os.environ.get("TEL99_STATION_RTX") == "1"
     critic_provider = ollama_native.OllamaNativeProvider(
         model=critic_model,
         timeout=600,
-        max_tokens=320,
+        max_tokens=1024 if station_rtx else 320,
         keep_alive="0s",
         task_profile="agent_text",
-        num_ctx=8192,
+        num_ctx=32768 if station_rtx else 8192,
         priority="owner",
         think=False,
     )
@@ -795,7 +809,7 @@ def run_reviewed_task(
         ms = MemoryStore(eff_mem)
         lesson_text = str(critique.get("reusable_lesson") or "").strip()
         if not lesson_text:
-            lesson_text = f"Validated {prod['target_domain']} deliverable with independent {critic_role} review ({len(all_issues)} issue(s) addressed)."
+            lesson_text = f"Validated {prod['target_domain']} deliverable with independent {eff_critic_role} review ({len(all_issues)} issue(s) addressed)."
         if ms.get(COMMON_PROJECT, lesson_id) is None:
             ms.record(
                 Entry(

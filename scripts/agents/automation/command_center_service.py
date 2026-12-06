@@ -446,6 +446,7 @@ def _default_model_call(
     status_cb: Callable[[str], None] | None = None,
     cancel_ev: threading.Event | None = None,
     job_id: str | None = None,
+    exclude_families: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Invoke real local Ollama (concurrence=1 CAS + owner priority) or opt-in free Groq mentor ($0.00)."""
     # STATION_RTX_CHAT
@@ -551,9 +552,13 @@ def _default_model_call(
 
         model = LOCAL_MODEL
         if station:
-            model, route = provider_router.resolve_local_model_for_role(role)
+            model, route = provider_router.resolve_local_model_for_role(role, exclude_families=exclude_families)
             if not route or not route.get("served_model"):
                 raise ProviderError("Aucun modele RTX admissible")
+        elif provider_router.has_linux_local_models():
+            model, _route = provider_router.resolve_local_model_for_role(
+                role, exclude_families=exclude_families, fallback_model=LOCAL_MODEL
+            )
         eng = ide_coordination.probe_local_engines()
         resident = model in ((eng.get("ollama") or {}).get("loaded_models") or [])
         budget = ollama_native.compute_adaptive_budget(
@@ -561,7 +566,9 @@ def _default_model_call(
             task_profile="module",
             estimated_lines=55,
             available_memory_mib=eng.get("available_memory_mib"),
+            measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(model, state_root=coord_root),
             model_is_resident=resident,
+            state_root=coord_root,
         )
         if budget.get("insufficient_ram"):
             raise ollama_native.ResourceUnavailableError(
@@ -944,6 +951,7 @@ class CommandCenterService:
         status_cb: Callable[[str], None],
         cancel_ev: threading.Event | None,
         max_auto_retries: int = 2,
+        exclude_families: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         import inspect
         sig_params = inspect.signature(self._model_caller).parameters
@@ -960,6 +968,8 @@ class CommandCenterService:
             call_kwargs["cancel_ev"] = cancel_ev
         if accepts_kw or "job_id" in sig_params:
             call_kwargs["job_id"] = job_id
+        if exclude_families and (accepts_kw or "exclude_families" in sig_params):
+            call_kwargs["exclude_families"] = tuple(exclude_families)
 
         attempt = 0
         while True:
@@ -1138,6 +1148,7 @@ class CommandCenterService:
                                 break
                     self._set_job(job_id, chosen_roles=list(chosen_roles))
 
+                used_panel_families: list[str] = []
                 for s_role in chosen_roles:
                     if s_role in completed_roles:
                         continue
@@ -1165,8 +1176,12 @@ class CommandCenterService:
                         confidential=eff_conf,
                         status_cb=_status_cb,
                         cancel_ev=cancel_ev,
+                        exclude_families=tuple(used_panel_families),
                     )
                     total_cloud_calls += int(s_res.get("cloud_calls") or 0)
+                    s_fam = provider_router.model_family_for(s_res.get("model_used"))
+                    if s_fam and s_fam not in used_panel_families:
+                        used_panel_families.append(s_fam)
                     s_text = str(s_res.get("response") or "").strip()
                     if not local_deterministic_tools.detect_secret_leak(s_text)["safe"]:
                         s_text = "[Réponse filtrée par sécurité : motif de secret détecté]"
@@ -1176,11 +1191,19 @@ class CommandCenterService:
                         "label_fr": fr_lbl,
                         "provider_used": s_res.get("provider_used"),
                         "model_used": s_res.get("model_used"),
+                        "model_family": s_fam,
                         "duration_seconds": s_res.get("duration_seconds"),
                         "response": s_text,
                     })
                     completed_roles.add(s_role)
-                    self._set_job(job_id, delegated_specialists=list(delegated_results))
+                    self._set_job(
+                        job_id,
+                        delegated_specialists=list(delegated_results),
+                        panel_diversity={
+                            "distinct_families": sorted(set(used_panel_families)),
+                            "model_diversity_achieved": len(set(used_panel_families)) >= min(2, len(delegated_results)),
+                        },
+                    )
 
                 if cancel_ev and cancel_ev.is_set():
                     self._set_job(job_id, status="CANCELLED", phase="Annulé avant synthèse", retryable=True, finished_at=_now_iso())
@@ -1853,7 +1876,8 @@ class CommandCenterService:
                 "mission_id": f.get("mission_id"),
                 "category": f.get("category"),
                 "cause": str(f.get("cause") or "")[:180],
-                "cause_confirmed": bool(f.get("cause_confirmed")),
+                "cause_confirmed": bool(f.get("cause_confirmed") or f.get("cause_status") == "CONFIRMED"),
+                "recurrence_count": int(f.get("recurrence_count") or 1),
             }
             for f in reversed(fl_list[-12:])
             if isinstance(f, dict)

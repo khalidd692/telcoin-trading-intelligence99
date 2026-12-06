@@ -1683,69 +1683,87 @@ def _call_model(
     estimated_lines: int = 75,
     allow_continue: bool = False,
     exclude_models: tuple[str, ...] = (),
+    exclude_families: tuple[str, ...] = (),
     measured_quality: dict | None = None,
 ) -> tuple[str, str, str, int, dict]:
     """Invoke local Ollama (CAS-leased, concurrence=1, role-routed) or optional free Groq mentor ($0.00)."""
     local_deterministic_tools.bounded_timeout(1.0)
-    eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
-    fallback_local, _ = provider_router.resolve_local_model_for_role(
-        role,
-        exclude=exclude_models,
-        measured_quality=measured_quality,
-        fallback_model=eff_fb,
-    )
-    # STATION_RTX_PROJECT
+    # STATION_RTX_PROJECT — handle RTX first (single router probe, full metadata preserved on error)
     if os.environ.get("TEL99_STATION_RTX") == "1":
-
         approved = {
             "qwen4:35b-a3b-q4_K_M",
             "qwen3.6:35b",
             "gemma4:26b-a4b-it-qat",
         }
-
         selected_model, route = provider_router.resolve_local_model_for_role(
             role,
             exclude=exclude_models,
+            exclude_families=exclude_families,
             measured_quality=measured_quality,
             fallback_model="",
         )
-
         if (
             selected_model not in approved
             or not route
             or route.get("served_model") != selected_model
         ):
-            raise RuntimeError("Aucun modele RTX admissible")
+            err = ProviderError("Aucun modele RTX admissible")
+            err.metadata = {"model": selected_model or None, "error_stage": "rtx_routing", "route": route}
+            raise err
 
+        eng = ide_coordination.probe_local_engines()
+        resident = selected_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
+        budget = ollama_native.compute_adaptive_budget(
+            selected_model,
+            task_profile="agent_text",
+            estimated_lines=max(estimated_lines, 120),
+            available_memory_mib=eng.get("available_memory_mib"),
+            measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(selected_model),
+            model_is_resident=resident,
+        )
+        # Strict JSON planning uses think=False so hidden thinking cannot exhaust the JSON budget;
+        # deep code/reasoning uses bounded 'medium' thinking on Qwen4 or True on other RTX models.
+        rtx_think: bool | str = (
+            False if response_format == "json"
+            else ("medium" if "qwen4" in selected_model.lower() else True)
+        )
         provider = ollama_native.OllamaNativeProvider(
             model=selected_model,
-            timeout=420,
-            max_tokens=4096,
+            timeout=max(420, int(budget["timeout"])),
+            max_tokens=max(4096, int(budget["max_tokens"])),
             keep_alive="0s",
             task_profile="agent_text",
             num_ctx=32768,
             priority="background",
-            think=True,
+            think=rtx_think,
         )
-
         out = provider.complete(
             system=system,
             prompt=prompt,
             response_format=response_format,
         )
-
         meta = dict(provider.last_metadata)
-
+        meta["model"] = selected_model
+        meta["adaptive_budget"] = budget
+        meta["station_profile"] = "rtx-deep-v2"
         if (
             meta.get("done_reason") != "stop"
             or meta.get("thinking_incomplete")
             or not out.strip()
         ):
-            raise RuntimeError("Generation incomplete")
-
-        meta["station_profile"] = "rtx-deep-v1"
-
+            err = ProviderError(f"Generation incomplete ({meta.get('done_reason') or 'empty'})")
+            err.metadata = meta
+            raise err
         return out, "ollama", selected_model, 0, meta
+
+    eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
+    fallback_local, _ = provider_router.resolve_local_model_for_role(
+        role,
+        exclude=exclude_models,
+        exclude_families=exclude_families,
+        measured_quality=measured_quality,
+        fallback_model=eff_fb,
+    )
 
     policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential, allow_cloud=hybrid, prompt_text=f"{system}\n{prompt}"
@@ -1770,13 +1788,8 @@ def _call_model(
         mdl = str(meta.get("model_used") or mentor)
         return out, prov, mdl, (1 if prov == "groq" else 0), meta
 
+    # Honor router selection directly without silent post-routing substitution!
     selected_model = fallback_local
-    if (
-        selected_model == "nemotron-3.5-bolt:e4b"
-        and "ministral-3:8b" not in exclude_models
-        and provider_router.has_linux_local_models()
-    ):
-        selected_model = "ministral-3:8b"
     eng = ide_coordination.probe_local_engines()
     resident = selected_model in ((eng.get("ollama") or {}).get("loaded_models") or [])
     req_profile = "large_module" if ("14b" in selected_model.lower() or "12b" in selected_model.lower()) else "module"
@@ -1785,6 +1798,7 @@ def _call_model(
         task_profile=req_profile,
         estimated_lines=estimated_lines,
         available_memory_mib=eng.get("available_memory_mib"),
+        measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(selected_model),
         model_is_resident=resident,
     )
     provider = ollama_native.OllamaNativeProvider(
@@ -1801,6 +1815,7 @@ def _call_model(
     else:
         out = provider.complete(system=system, prompt=prompt, response_format=response_format)
     meta = dict(provider.last_metadata)
+    meta["model"] = selected_model
     meta["adaptive_budget"] = budget
     return out, "ollama", selected_model, 0, meta
 
@@ -2141,14 +2156,19 @@ def generate_plan_with_coordinator(
                 "and return ONLY valid JSON."
             )
         t0 = time.monotonic()
+        recorded_dur = False
+        att_mdl = None
+        att_prov = None
         try:
             raw, prov, mdl, cc, _meta = _call_model(
                 system=sys_p, prompt=prompt_now, hybrid=hybrid, confidential=confidential,
                 attempt=att, role="coordination", response_format="json", estimated_lines=75,
             )
+            att_mdl, att_prov = mdl, prov
             dur = round(time.monotonic() - t0, 2)
             total_plan_dur += dur
             attempt_durations.append(dur)
+            recorded_dur = True
             cleaned = local_deterministic_tools.extract_clean_json(raw)
             last_cleaned = cleaned
             parsed = json.loads(cleaned)
@@ -2212,13 +2232,26 @@ def generate_plan_with_coordinator(
             }
             return plan, trace
         except Exception as exc:
-            dur = round(time.monotonic() - t0, 2)
-            total_plan_dur += dur
-            attempt_durations.append(dur)
+            if not recorded_dur:
+                dur = round(time.monotonic() - t0, 2)
+                total_plan_dur += dur
+                attempt_durations.append(dur)
+            else:
+                dur = attempt_durations[-1] if attempt_durations else round(time.monotonic() - t0, 2)
+            exc_meta = getattr(exc, "metadata", None) or {}
+            log_mdl = att_mdl or exc_meta.get("model")
             last_err = f"{type(exc).__name__}: {str(exc)[:260]}"
             if "timed out" in last_err.lower() or "timeout" in last_err.lower():
                 timeout_count += 1
-            print(json.dumps({"coordinator_plan": "retry", "att": att, "s": dur, "total_s": round(total_plan_dur, 2), "err": last_err}), flush=True)
+            print(json.dumps({
+                "coordinator_plan": "retry",
+                "att": att,
+                "s": dur,
+                "total_s": round(total_plan_dur, 2),
+                "model": log_mdl,
+                "provider": att_prov,
+                "err": last_err,
+            }), flush=True)
 
     # Deterministic minimal validated fallback plan so coordinator formatting/cycle errors never abort the mission
     t_fb = time.monotonic()
@@ -2289,6 +2322,35 @@ def _extract_python_public_contract(project_root: Path, rel_path: str) -> dict[s
         return contract
     contract["parse_ok"] = True
 
+    def _scan_exit_and_raises(subtree: ast.AST) -> tuple[bool, set[str], bool]:
+        reads_argv = False
+        raises_here: set[str] = set()
+        uses_exit = False
+        for node in ast.walk(subtree):
+            if isinstance(node, ast.Attribute) and node.attr == "argv" and isinstance(node.value, ast.Name) and node.value.id == "sys":
+                reads_argv = True
+            elif isinstance(node, ast.Raise) and node.exc is not None:
+                if isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name):
+                    raises_here.add(node.exc.func.id)
+                    if node.exc.func.id == "SystemExit":
+                        uses_exit = True
+                elif isinstance(node.exc, ast.Name):
+                    raises_here.add(node.exc.id)
+                    if node.exc.id == "SystemExit":
+                        uses_exit = True
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "exit" and isinstance(node.func.value, ast.Name) and node.func.value.id == "sys":
+                    uses_exit = True
+                elif isinstance(node.func, ast.Name) and node.func.id in ("exit", "SystemExit", "ArgumentParser"):
+                    uses_exit = True
+                    if node.func.id == "ArgumentParser":
+                        reads_argv = True
+                elif isinstance(node.func, ast.Attribute) and node.func.attr in ("ArgumentParser", "parse_args", "parse_known_args"):
+                    # argparse.ArgumentParser.parse_args() internally raises SystemExit on --help or bad flags!
+                    uses_exit = True
+                    reads_argv = True
+        return reads_argv, raises_here, uses_exit
+
     def _fn_info(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
         args = fn_node.args
         pos_args = [a.arg for a in args.posonlyargs] + [a.arg for a in args.args]
@@ -2296,22 +2358,7 @@ def _extract_python_public_contract(project_root: Path, rel_path: str) -> dict[s
         min_pos = max(0, len(pos_args) - n_defaults)
         max_pos = None if args.vararg is not None else len(pos_args)
         kwonly = [a.arg for a in args.kwonlyargs]
-        reads_argv = False
-        raises_here: set[str] = set()
-        uses_exit = False
-        for node in ast.walk(fn_node):
-            if isinstance(node, ast.Attribute) and node.attr == "argv" and isinstance(node.value, ast.Name) and node.value.id == "sys":
-                reads_argv = True
-            elif isinstance(node, ast.Raise) and node.exc is not None:
-                if isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name):
-                    raises_here.add(node.exc.func.id)
-                elif isinstance(node.exc, ast.Name):
-                    raises_here.add(node.exc.id)
-            elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Attribute) and node.func.attr == "exit" and isinstance(node.func.value, ast.Name) and node.func.value.id == "sys":
-                    uses_exit = True
-                elif isinstance(node.func, ast.Name) and node.func.id in ("exit", "SystemExit"):
-                    uses_exit = True
+        reads_argv, raises_here, uses_exit = _scan_exit_and_raises(fn_node)
         return {
             "args": pos_args,
             "min_pos": min_pos,
@@ -2319,12 +2366,20 @@ def _extract_python_public_contract(project_root: Path, rel_path: str) -> dict[s
             "kwonly": kwonly,
             "has_vararg": args.vararg is not None,
             "has_kwarg": args.kwarg is not None,
+            "has_decorators": bool(fn_node.decorator_list),
             "reads_sys_argv": reads_argv,
             "raises": sorted(raises_here),
             "calls_sys_exit": uses_exit,
         }
 
     all_raises: set[str] = set()
+    # Also detect module-level sys.exit / argparse / raise SystemExit (e.g. if __name__ == '__main__':)
+    mod_argv, mod_raises, mod_exit = _scan_exit_and_raises(tree)
+    all_raises.update(mod_raises)
+    if mod_exit:
+        contract["calls_sys_exit"] = True
+    if mod_argv:
+        contract["reads_sys_argv"] = True
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             info = _fn_info(node)
@@ -2402,8 +2457,22 @@ def _precheck_test_contract_coherence(
     except SyntaxError:
         return []
 
+    # Collect transitive dependency contracts (not only direct leaf deps!) so transitive sys.exit is seen
+    expanded_deps: list[str] = []
+    q_deps = list(deps)
+    seen_dep_ids: set[str] = set()
+    while q_deps:
+        did = q_deps.pop(0)
+        if did in seen_dep_ids:
+            continue
+        seen_dep_ids.add(did)
+        expanded_deps.append(did)
+        for up in (meta_by_id.get(did) or {}).get("dependencies") or []:
+            if up not in seen_dep_ids:
+                q_deps.append(up)
+
     contracts: list[dict[str, Any]] = []
-    for dep_id in deps:
+    for dep_id in expanded_deps:
         rel = (meta_by_id.get(dep_id) or {}).get("target_file")
         if rel and rel.endswith(".py") and not rel.startswith("tests/"):
             c = _extract_python_public_contract(project_root, rel)
@@ -2412,30 +2481,73 @@ def _precheck_test_contract_coherence(
     if not contracts:
         return []
 
-    # Map imported aliases -> (kind: 'module' | 'symbol', contract, sym_name)
-    alias_map: dict[str, tuple[str, dict[str, Any], str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                local_name = alias.asname or alias.name
-                for c in contracts:
-                    mod_path = c["module_path"]
-                    pkg = mod_path.rsplit(".", 1)[0] if "." in mod_path else ""
-                    if pkg and node.module == pkg and alias.name == c["stem"]:
-                        alias_map[local_name] = ("module", c, alias.name)
-                    elif node.module == mod_path and alias.name in (c.get("functions") or {}):
-                        alias_map[local_name] = ("function", c, alias.name)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                local_name = alias.asname or alias.name.split(".")[-1]
-                for c in contracts:
-                    if alias.name == c["module_path"]:
-                        alias_map[local_name] = ("module", c, c["stem"])
+    def _collect_imports(stmts: list[ast.stmt]) -> dict[str, tuple[str, dict[str, Any], str]]:
+        amap: dict[str, tuple[str, dict[str, Any], str]] = {}
+        for st in stmts:
+            if isinstance(st, ast.ImportFrom) and st.module:
+                for alias in st.names:
+                    local_name = alias.asname or alias.name
+                    for c in contracts:
+                        mod_path = c["module_path"]
+                        pkg = mod_path.rsplit(".", 1)[0] if "." in mod_path else ""
+                        if pkg and st.module == pkg and alias.name == c["stem"]:
+                            amap[local_name] = ("module", c, alias.name)
+                        elif st.module == mod_path and alias.name in (c.get("functions") or {}):
+                            amap[local_name] = ("function", c, alias.name)
+            elif isinstance(st, ast.Import):
+                for alias in st.names:
+                    # In Python, `import app.main` binds `app` (index 0), NOT `main` (index -1)!
+                    if alias.asname:
+                        for c in contracts:
+                            if alias.name == c["module_path"]:
+                                amap[alias.asname] = ("module", c, c["stem"])
+                    elif "." not in alias.name:
+                        for c in contracts:
+                            if alias.name == c["module_path"]:
+                                amap[alias.name] = ("module", c, c["stem"])
+        return amap
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
+    def _local_shadowed_names(fn_node: ast.AST) -> set[str]:
+        shadowed: set[str] = set()
+        if isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for a in list(fn_node.args.posonlyargs) + list(fn_node.args.args) + list(fn_node.args.kwonlyargs):
+                shadowed.add(a.arg)
+        for sub in ast.walk(fn_node):
+            if sub is fn_node:
+                continue
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(sub.name)
+            elif isinstance(sub, ast.Assign):
+                for tgt in sub.targets:
+                    if isinstance(tgt, ast.Name):
+                        shadowed.add(tgt.id)
+            elif isinstance(sub, ast.With):
+                for item in sub.items:
+                    if isinstance(item.optional_vars, ast.Name):
+                        shadowed.add(item.optional_vars.id)
+        return shadowed
+
+    top_alias_map = _collect_imports(tree.body)
+    scopes: list[tuple[ast.AST, dict[str, tuple[str, dict[str, Any], str]], set[str]]] = []
+    # Check each function/method scope individually with its own local imports & shadowing
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            loc_map = {**top_alias_map, **_collect_imports(node.body)}
+            scopes.append((node, loc_map, _local_shadowed_names(node)))
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    loc_map = {**top_alias_map, **_collect_imports(item.body)}
+                    scopes.append((item, loc_map, _local_shadowed_names(item)))
+    if not scopes:
+        scopes.append((tree, top_alias_map, set()))
+
+    for scope_node, alias_map, shadowed in scopes:
+        for node in ast.walk(scope_node):
+            if not isinstance(node, ast.Call):
+                continue
             # 1. Calling an imported module directly: e.g. `from app import main; main()`
-            if isinstance(node.func, ast.Name) and node.func.id in alias_map:
+            if isinstance(node.func, ast.Name) and node.func.id in alias_map and node.func.id not in shadowed:
                 kind, c, sym = alias_map[node.func.id]
                 if kind == "module":
                     issues.append(
@@ -2444,28 +2556,30 @@ def _precheck_test_contract_coherence(
                     )
                 elif kind == "function":
                     finfo = (c.get("functions") or {}).get(sym) or {}
-                    n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
-                    has_star = any(isinstance(a, ast.Starred) for a in node.args)
-                    max_p = finfo.get("max_pos")
-                    if not has_star and max_p is not None and n_pos > max_p:
-                        issues.append(
-                            f"precheck_contract: `{node.func.id}(...)` passed {n_pos} positional arg(s), "
-                            f"but `{c['rel_path']}:{sym}` accepts at most {max_p} (args={finfo.get('args')})."
-                        )
+                    if not finfo.get("has_decorators"):
+                        n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
+                        has_star = any(isinstance(a, ast.Starred) for a in node.args)
+                        max_p = finfo.get("max_pos")
+                        if not has_star and max_p is not None and n_pos > max_p:
+                            issues.append(
+                                f"precheck_contract: `{node.func.id}(...)` passed {n_pos} positional arg(s), "
+                                f"but `{c['rel_path']}:{sym}` accepts at most {max_p} (args={finfo.get('args')})."
+                            )
             # 2. Calling module.func(...) with wrong positional arity: e.g. `main.main(str(path))`
-            elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id in alias_map:
+            elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id in alias_map and node.func.value.id not in shadowed:
                 kind, c, _sym = alias_map[node.func.value.id]
                 if kind == "module" and node.func.attr in (c.get("functions") or {}):
                     finfo = c["functions"][node.func.attr]
-                    n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
-                    has_star = any(isinstance(a, ast.Starred) for a in node.args)
-                    max_p = finfo.get("max_pos")
-                    if not has_star and max_p is not None and n_pos > max_p:
-                        issues.append(
-                            f"precheck_contract: `{node.func.value.id}.{node.func.attr}(...)` passed {n_pos} positional arg(s), "
-                            f"but `{c['rel_path']}:{node.func.attr}` accepts at most {max_p} (args={finfo.get('args')})."
-                        )
-            # 3. Expecting SystemExit when none of the dependency contracts call sys.exit
+                    if not finfo.get("has_decorators"):
+                        n_pos = len([a for a in node.args if not isinstance(a, ast.Starred)])
+                        has_star = any(isinstance(a, ast.Starred) for a in node.args)
+                        max_p = finfo.get("max_pos")
+                        if not has_star and max_p is not None and n_pos > max_p:
+                            issues.append(
+                                f"precheck_contract: `{node.func.value.id}.{node.func.attr}(...)` passed {n_pos} positional arg(s), "
+                                f"but `{c['rel_path']}:{node.func.attr}` accepts at most {max_p} (args={finfo.get('args')})."
+                            )
+            # 3. Expecting SystemExit when none of the (transitive) dependency contracts call sys.exit / argparse
             if isinstance(node.func, ast.Attribute) and node.func.attr in ("assertRaises", "assertRaisesRegex") and node.args:
                 arg0 = node.args[0]
                 if isinstance(arg0, ast.Name) and arg0.id == "SystemExit":
@@ -2940,11 +3054,12 @@ def run_autonomous_project(
             ext = target_path.suffix.lower()
             is_prose_doc = ext in (".md", ".txt")
             task_mode = "deliverable" if is_prose_doc else "code"
+            kit_has_mem = kit.memory.is_dir() and any(kit.memory.rglob("*.json"))
             ctx = mentor_curriculum.build_two_layer_generalist_context(
                 agent_role=role,
                 target_domain=role,
                 skills_dir=SKILLS_DIR,
-                memory_dir=kit.memory if kit.memory.is_dir() else resolved_shared_mem,
+                memory_dir=kit.memory if kit_has_mem else resolved_shared_mem,
                 objective=m["objective"],
                 task_mode=task_mode,
             )
@@ -2962,10 +3077,12 @@ def run_autonomous_project(
                     shared_lessons = list(scoped.get("lessons") or [])
                 except (OSError, ValueError):
                     shared_lessons = []
+            cal_learn_dir = resolved_shared_mem.parent if resolved_shared_mem.name == "memory" else kit.artifacts
             conf_est = metacognition.estimate_task_confidence(
                 estimated_lines=40 if is_prose_doc else 70,
                 missing_info_items=(),
-                prior_role_success_rate=0.75,
+                prior_role_success_rate=metacognition.resolve_role_prior(cal_learn_dir.parent, role, default=0.75),
+                calibration_penalty=metacognition.load_calibration_penalty(cal_learn_dir),
                 has_verified_memory=bool(ctx.get("lessons_count", 0) > 0 or shared_lessons),
             )
             missions_report.setdefault(mid, {})["confidence_estimate"] = conf_est
@@ -3023,7 +3140,7 @@ def run_autonomous_project(
             seen_err_sigs: list[str] = []
             model_attempt = 0
             m_t0 = time.monotonic()
-            mission_retry_budget_s = 480.0
+            mission_retry_budget_s = 900.0 if os.environ.get("TEL99_STATION_RTX") == "1" else 480.0
             halo_verified = False
 
             def _try_ptc_and_verify(candidate_text: str) -> dict[str, Any]:
@@ -3056,10 +3173,13 @@ def run_autonomous_project(
                 nonlocal halo_verified
                 if not baseline_txt or not repaired_txt or baseline_txt == repaired_txt:
                     return
-                if not target_rel.replace("\\", "/").startswith("tests/"):
+                norm_rel = target_rel.replace("\\", "/")
+                if not (norm_rel.endswith(".py") and norm_rel.startswith(("tests/", "app/", "src/", "scripts/"))):
                     return
                 try:
                     from scripts.agents.automation import evolution_lab as _ev_lab
+                    halo_target = norm_rel if norm_rel.startswith(("tests/", "scripts/")) else f"scripts/utils/project_mirror/{Path(norm_rel).name}"
+
                     def _halo_verify(_patch_code: str, _reg_test: str) -> tuple[bool, str]:
                         tmp_p = target_path.parent / f".{target_path.name}.halo.{os.getpid()}.tmp"
                         tmp_p.write_text(_patch_code, encoding="utf-8")
@@ -3072,14 +3192,16 @@ def run_autonomous_project(
                             sandbox_image=sandbox_image,
                         )
                         return bool(v.get("ok")), str(v.get("error") or "ok")
+
                     try:
                         hres = _ev_lab.halo_synthesize_regression_and_verify(
                             failure_trace=str(last_ver.get("error") or "regression_failure"),
-                            target_path=target_rel,
+                            target_path=halo_target,
                             regression_test_code=repaired_txt,
                             candidate_patch_code=repaired_txt,
                             independent_verifier=_halo_verify,
                             baseline_code=baseline_txt,
+                            require_mutation_kill=(not norm_rel.startswith("tests/")),
                         )
                     finally:
                         tmp_r = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
@@ -3172,7 +3294,7 @@ def run_autonomous_project(
                             strat_hint = f"\nSTRATEGY SHIFT REQUIRED: {st_chk['reason']}. Abandon the failing pattern completely.\n"
                     repair_lessons = list(shared_lessons[:4])
                     try:
-                        fl_hits = flib.find_similar(prev_err[:160], limit=2) if hasattr(flib, "find_similar") else []
+                        fl_hits = flib.query(slug, prev_err[:160], limit=2, include_global=True)
                         for fh in fl_hits:
                             sol = str(fh.get("validated_solution") or fh.get("preventive_measure") or "").strip()
                             if sol and sol not in repair_lessons:
@@ -3202,20 +3324,37 @@ def run_autonomous_project(
                         )
                     )
 
+                excluded_families_now: list[str] = []
                 if attempts_log:
                     last_m = attempts_log[-1].get("model") or ""
                     strat = smart_repair.suggest_repair_strategy(attempts_log, last_m)
-                    if strat.get("strategy") == "switch_local_model" and last_m and last_m not in excluded_models:
-                        excluded_models.append(last_m)
+                    if strat.get("strategy") in ("switch_local_model", "decompose_task") and last_m:
+                        if last_m not in excluded_models:
+                            excluded_models.append(last_m)
+                        if os.environ.get("TEL99_STATION_RTX") == "1":
+                            fam = provider_router.model_family_for(last_m)
+                            if fam and fam not in excluded_families_now:
+                                excluded_families_now.append(fam)
+                        if strat.get("strategy") == "decompose_task":
+                            usr_p = (
+                                "IMPORTANT: Previous attempts hit token-length truncation. "
+                                "Produce a minimal, concise, complete implementation with ZERO commentary.\n\n" + usr_p
+                            )
 
                 t0 = time.monotonic()
                 is_infra_err = False
-                _meta = {}
+                _meta: dict[str, Any] = {}
                 eff_fb = "nemotron-3.5-bolt:e4b" if provider_router.has_linux_local_models() else LOCAL_MODEL
                 planned_local_mdl, _ = provider_router.resolve_local_model_for_role(
-                    role, exclude=tuple(excluded_models), fallback_model=eff_fb
+                    role,
+                    exclude=tuple(excluded_models),
+                    exclude_families=tuple(excluded_families_now),
+                    fallback_model=eff_fb,
                 )
                 baseline_before_attempt = last_code
+                actual_prov: str | None = None
+                actual_mdl: str | None = None
+                actual_cc = 0
                 try:
                     raw, prov, mdl, cc, _meta = _call_model(
                         system=sys_p,
@@ -3227,7 +3366,9 @@ def run_autonomous_project(
                         estimated_lines=80 if ext in (".html", ".css", ".js", ".py") else 45,
                         allow_continue=ext in (".html", ".css", ".js", ".py"),
                         exclude_models=tuple(excluded_models),
+                        exclude_families=tuple(excluded_families_now),
                     )
+                    actual_prov, actual_mdl, actual_cc = prov, mdl, cc
                     agents_called.add(spec_name)
                     total_cloud_calls += cc
                     completion = _meta.get("native_metadata") or _meta
@@ -3293,13 +3434,21 @@ def run_autonomous_project(
                 except ProviderError as exc:
                     is_infra_err = True
                     infra_failures += 1
-                    prov, mdl, cc = "infra_error", planned_local_mdl, 0
-                    if planned_local_mdl and planned_local_mdl not in excluded_models:
-                        excluded_models.append(planned_local_mdl)
+                    exc_meta = getattr(exc, "metadata", None) or {}
+                    if isinstance(exc_meta, dict) and exc_meta:
+                        _meta = {**_meta, **exc_meta}
+                    eff_err_mdl = str(_meta.get("model") or actual_mdl or planned_local_mdl)
+                    prov, mdl, cc = "infra_error", eff_err_mdl, actual_cc
+                    if eff_err_mdl and eff_err_mdl not in excluded_models:
+                        excluded_models.append(eff_err_mdl)
                     code, fp, repeated = "", "", False
                     ver = {"ok": False, "security_ok": True, "error": f"ProviderError: {str(exc)[:200]}", "checks_passed": []}
                 except Exception as exc:
-                    prov, mdl, cc = "error", planned_local_mdl, 0
+                    exc_meta = getattr(exc, "metadata", None) or {}
+                    if isinstance(exc_meta, dict) and exc_meta:
+                        _meta = {**_meta, **exc_meta}
+                    eff_err_mdl = str(actual_mdl or _meta.get("model") or planned_local_mdl)
+                    prov, mdl, cc = (actual_prov or "error"), eff_err_mdl, actual_cc
                     code, fp, repeated = "", "", False
                     ver = {"ok": False, "security_ok": True, "error": f"{type(exc).__name__}: {str(exc)[:200]}", "checks_passed": []}
 
@@ -3315,6 +3464,7 @@ def run_autonomous_project(
                         key: _meta[key] for key in (
                             "done_reason", "continuations", "eval_count", "load_duration_seconds",
                             "prompt_eval_duration_seconds", "eval_duration_seconds",
+                            "tokens_per_second", "error_stage", "thinking_incomplete",
                         ) if key in _meta
                     },
                     "code_sha256": fp,
@@ -3340,7 +3490,7 @@ def run_autonomous_project(
 
                 elapsed_m = time.monotonic() - m_t0
                 err_txt_now = str(ver.get("error") or "")
-                is_timeout_err = is_infra_err and ("timed out" in err_txt_now.lower() or "timeout" in err_txt_now.lower())
+                is_timeout_err = ("timed out" in err_txt_now.lower() or "timeout" in err_txt_now.lower())
 
                 def _persist_terminal_error(tagged_err: str) -> None:
                     ver["error"] = tagged_err
@@ -3738,7 +3888,7 @@ def run_autonomous_project(
                     eid = f"{'fix' if repaired_flag else 'proc'}-{mid}"
                     target_rel = str(mr.get("target_file") or mid)
                     spec_name = str(mr.get("specialist") or "tel99-dev")
-                    role_key = spec_name.replace("tel99-", "")
+                    role_key = provider_router._normalize_linux_role(spec_name)
                     checks = ", ".join(mr.get("checks_passed") or [])
                     pending_memory_entries.append(
                         Entry(
@@ -3763,7 +3913,10 @@ def run_autonomous_project(
             if pending_memory_entries and (shared_memory_dir is not None or resolved_shared_mem.parent.exists()):
                 shared_store = MemoryStore(resolved_shared_mem)
                 for entry in pending_memory_entries:
-                    if entry.kind in ("fix", "procedure"):
+                    # Only promote genuine repairs ('fix') or rich reusable procedures to COMMON_PROJECT
+                    # (never pollute global common memory with routine 1-attempt 'Delivered foo.py' logs!)
+                    is_boilerplate_delivery = entry.kind == "procedure" and entry.title.startswith("Delivered ") and "delivered " in entry.body.lower()
+                    if entry.kind in ("fix", "procedure") and not is_boilerplate_delivery:
                         common_id = f"{slug}-{entry.id}"
                         if shared_store.get(COMMON_PROJECT, common_id) is None:
                             shared_store.record(
@@ -3810,16 +3963,19 @@ def run_autonomous_project(
             for m in missions_report.values()
         ]
         calibration_metrics = metacognition.compute_calibration_metrics(cal_obs)
-        # Mirror trajectories into canonical Linux learning state ONLY on real non-tmp canonical runs
-        if overall_ok and resolved_shared_mem == SHARED_MEM_DIR and (kit.artifacts / "trajectories.jsonl").is_file():
+        # Mirror BOTH passed and failed project trajectories into canonical learning state (prevents survivorship bias!)
+        if resolved_shared_mem == SHARED_MEM_DIR and (kit.artifacts / "trajectories.jsonl").is_file():
             try:
-                canon_traj = ide_coordination.default_coordination_state_root() / "learning" / "trajectories.jsonl"
+                canon_learning = ide_coordination.default_coordination_state_root() / "learning"
+                canon_traj = canon_learning / "trajectories.jsonl"
                 canon_traj.parent.mkdir(parents=True, exist_ok=True)
                 existing_lines = set(canon_traj.read_text(encoding="utf-8", errors="replace").splitlines()) if canon_traj.is_file() else set()
                 new_lines = [ln for ln in (kit.artifacts / "trajectories.jsonl").read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and ln not in existing_lines]
                 if new_lines:
                     with canon_traj.open("a", encoding="utf-8") as fh:
                         fh.write("\n".join(new_lines) + "\n")
+                if cal_obs:
+                    metacognition.save_calibration_metrics(canon_learning, cal_obs)
             except OSError:
                 pass
 

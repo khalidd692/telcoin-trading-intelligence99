@@ -212,20 +212,23 @@ def _confirm_ollama_unloaded(*, retries: int = 4, delay_s: float = 1.5) -> bool:
             ollama = eng.get("ollama") or {}
             if not ollama.get("reachable"):
                 return False
-            loaded = [
-                m.get("name") for m in ollama.get("loaded_models") or []
-                if isinstance(m, dict) and m.get("name")
-            ]
+            def _extract_names(items: list) -> list[str]:
+                names: list[str] = []
+                for m in items or []:
+                    if isinstance(m, str) and m.strip():
+                        names.append(m.strip())
+                    elif isinstance(m, dict) and m.get("name"):
+                        names.append(str(m["name"]).strip())
+                return names
+
+            loaded = _extract_names(ollama.get("loaded_models") or [])
             if loaded:
                 ide_coordination.unload_ollama_models(loaded)
                 eng = ide_coordination.probe_local_engines()
                 ollama = eng.get("ollama") or {}
                 if not ollama.get("reachable"):
                     return False
-            remaining = [
-                m.get("name") for m in ollama.get("loaded_models") or []
-                if isinstance(m, dict) and m.get("name")
-            ]
+            remaining = _extract_names(ollama.get("loaded_models") or [])
             leases = int(eng.get("active_inference_leases_count") or 0)
             if (not remaining) and leases == 0:
                 return True
@@ -629,7 +632,8 @@ def run_guarded_worker(
             env.pop("TEL99_DISABLE_INFERENCE_LEASE", None)
             env.setdefault("TEL99_BWRAP_SANDBOX", "1")
             env.setdefault("TEL99_LINUX_LOCAL", "1")
-            env.setdefault("TEL99_OLLAMA_NUM_GPU", "0")
+            if env.get("TEL99_STATION_RTX") != "1":
+                env.setdefault("TEL99_OLLAMA_NUM_GPU", "0")
             env["TEL99_POWER_MODE"] = power_mode
             if bat_pct is not None:
                 env["TEL99_BATTERY_PCT"] = str(bat_pct)

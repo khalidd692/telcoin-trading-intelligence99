@@ -74,11 +74,16 @@ def suggest_repair_strategy(attempts_log: Sequence[dict], current_model: str) ->
     if not attempts_log:
         return {"strategy": "targeted_patch", "reason": "initial repair"}
     repeated_count = sum(1 for row in attempts_log if row.get("repeated"))
-    trunc_count = sum(1 for row in attempts_log if row.get("done_reason") == "length")
+    trunc_count = sum(
+        1 for row in attempts_log
+        if row.get("done_reason") == "length"
+        or (isinstance(row.get("generation"), dict) and row["generation"].get("done_reason") == "length")
+        or "truncated_output" in str(row.get("error") or "").lower()
+    )
     sigs = [error_signature(str(row.get("error") or "")) for row in attempts_log if row.get("error")]
     same_sig_repeat = len(sigs) >= 2 and sigs[-1] == sigs[-2]
     if trunc_count >= 2:
-        return {"strategy": "decompose_task", "reason": "repeated token-length truncation; split module"}
+        return {"strategy": "decompose_task", "reason": "repeated token-length truncation; split module or tighten scope"}
     if repeated_count >= 1 or same_sig_repeat or len(attempts_log) >= 2:
         reason = (
             f"repetitive {sigs[-1]} on {current_model}; change model and strategy"
