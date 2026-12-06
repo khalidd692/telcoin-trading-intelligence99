@@ -35,39 +35,241 @@ from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStor
 class LiveNocturnalBugReplayTests(unittest.TestCase):
     """Reproduce exact bugs discovered in live academy-nuit-20261206-022801 traces."""
 
-    def test_rtx_test_repair_with_dossier_prefix_gets_12288_budget_and_32k_ctx(self) -> None:
-        case = ie.build_cases(421, level=1)["test_repair"]
-        self.assertTrue(case["prompt"].startswith("Dossier "))
-        captured: dict = {}
+    def test_rtx_test_repair_four_failing_roles_engine_payload_and_adaptive_difficulty(self) -> None:
+        """Non-regression for the 4 confirmed Academy V2 test_repair failures (security, monitoring, cloud, market-data).
 
-        class FakeProvider:
-            last_metadata = {"done_reason": "stop", "eval_count": 320}
+        Verifies the ACTUAL HTTP JSON payload transmitted by OllamaNativeProvider.complete() to /api/generate
+        through the real prompt transformation chain (build_cases -> Dossier prefix -> Arm A / Arm B method ->
+        auto-tuner -> OllamaNativeProvider), plus difficulty scaling across L1..L4, critique/practice isolation,
+        Codex frozen test-repair detection, and measured tok/s timeout tuning.
+        """
+        from scripts.agents.automation import academy_night_rtx
 
-            def __init__(self, **kwargs):
-                captured.update(kwargs)
+        class _CaptureResponse:
+            status = 200
 
-            def complete(self, *, system, prompt, response_format=None):
-                return "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n"
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
 
-        with patch.dict(os.environ, {"TEL99_STATION_RTX": "1"}), \
-             patch.object(worker.ollama_native, "OllamaNativeProvider", FakeProvider):
-            worker._ollama_model_call("tel99-security", case["prompt"], model="qwen4:35b-a3b-q4_K_M")
+            def read(self, _n: int = -1) -> bytes:
+                return self._raw
 
-        self.assertEqual(captured["task_profile"], "academy_test_repair")
-        self.assertEqual(captured["max_tokens"], 12288)
-        self.assertEqual(captured["num_ctx"], 32768)
-        self.assertEqual(captured["think"], "high")
+            def __enter__(self):
+                return self
 
-        # Also verify compute_adaptive_budget no longer caps academy_test_repair at 4096
-        with patch.dict(os.environ, {"TEL99_STATION_RTX": "1"}):
-            budget = ollama_native.compute_adaptive_budget(
-                "qwen4:35b-a3b-q4_K_M",
-                task_profile="academy_test_repair",
-                estimated_lines=90,
-                measured_tok_per_sec=60.0,
+            def __exit__(self, *_a):
+                return False
+
+        class _CaptureOpener:
+            def __init__(self):
+                self.requests: list[dict] = []
+
+            def open(self, req, timeout=None):
+                body = json.loads(req.data.decode("utf-8"))
+                self.requests.append({"url": req.full_url, "timeout": timeout, "body": body})
+                return _CaptureResponse({
+                    "model": body["model"],
+                    "response": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n",
+                    "done_reason": "stop",
+                    "eval_count": 320,
+                    "eval_duration": 5_000_000_000,
+                })
+
+        failing_roles = ("tel99-security", "tel99-monitoring", "tel99-cloud", "tel99-market-data")
+        model = "qwen4:35b-a3b-q4_K_M"
+        opener = _CaptureOpener()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {"TEL99_STATION_RTX": "1", "TEL99_DISABLE_THERMAL_PACING": "1", "TEL99_DISABLE_INFERENCE_LEASE": "1"}), \
+             patch.object(ollama_native, "build_opener", return_value=opener):
+            # 1. Exact replay of all 4 failing Academy V2 roles on real Dossier-prefixed L1 test_repair prompts (Arm A + Arm B)
+            method_suffix = "\n\nProcédure à appliquer : Crée de vraies fixtures temporaires sans mocker."
+            for idx, role in enumerate(failing_roles):
+                case = ie.build_cases(421 + idx, level=1)["test_repair"]
+                self.assertTrue(case["prompt"].startswith("Dossier "))
+                worker._ollama_model_call(role, case["prompt"], model=model, state_root=Path(tmp))
+                worker._ollama_model_call(role, case["prompt"] + method_suffix, model=model, state_root=Path(tmp))
+
+            self.assertEqual(len(opener.requests), 8)
+            for idx in range(0, 8, 2):
+                req_a = opener.requests[idx]
+                req_b = opener.requests[idx + 1]
+                self.assertEqual(req_a["url"], "http://127.0.0.1:11434/api/generate")
+                # Must NEVER fall back to agent_text / 4096 (and must scale L1 to 8192 rather than flat 12288!)
+                self.assertEqual(req_a["body"]["options"]["num_predict"], 8192)
+                self.assertEqual(req_a["body"]["options"]["num_ctx"], 16384)
+                self.assertEqual(req_a["body"]["think"], "medium")
+                # Strict A/B comparability: Arm A and Arm B transmit identical engine budgets
+                self.assertEqual(req_a["body"]["options"], req_b["body"]["options"])
+                self.assertEqual(req_a["body"]["think"], req_b["body"]["think"])
+
+            # 2. Difficulty-scaled progression across L1 -> L2 -> L3 -> L4 (strictly inside existing caps!)
+            tr_budgets = {}
+            for lvl in (1, 2, 3, 4):
+                c = ie.build_cases(777, level=lvl)["test_repair"]
+                plan = academy_night_rtx.classify_academy_prompt(c["prompt"], model=model, role="tel99-security")
+                tr_budgets[lvl] = plan
+                self.assertEqual(plan["task_profile"], "academy_test_repair")
+                self.assertEqual(plan["difficulty_level"], lvl)
+                self.assertLessEqual(plan["max_tokens"], 12288)
+            self.assertEqual(
+                [tr_budgets[l]["max_tokens"] for l in (1, 2, 3, 4)],
+                [8192, 9216, 10752, 12288],
             )
-        self.assertEqual(budget["max_tokens"], 12288)
-        self.assertEqual(budget["num_ctx"], 32768)
+            self.assertEqual([tr_budgets[l]["num_ctx"] for l in (1, 2, 3, 4)], [16384, 16384, 32768, 32768])
+            self.assertEqual([tr_budgets[l]["think"] for l in (1, 2, 3, 4)], ["medium", "medium", "high", "high"])
+
+            # Verify L4 transmits 12288 & 32768 & think='high' directly to Ollama HTTP payload + last_metadata
+            l4_case = ie.build_cases(777, level=4)["test_repair"]
+            l4_plan = academy_night_rtx.classify_academy_prompt(l4_case["prompt"], model=model, role="tel99-security")
+            prov = ollama_native.OllamaNativeProvider(
+                model=model,
+                timeout=l4_plan["timeout"],
+                max_tokens=l4_plan["max_tokens"],
+                num_ctx=l4_plan["num_ctx"],
+                num_thread=l4_plan["num_thread"],
+                task_profile=l4_plan["task_profile"],
+                keep_alive="0s",
+                priority="background",
+                think=l4_plan["think"],
+                coordination_state_root=Path(tmp),
+            )
+            prov.complete(system="You are tel99-security.", prompt=l4_case["prompt"])
+            sent_l4 = opener.requests[-1]["body"]
+            self.assertEqual(sent_l4["options"]["num_predict"], 12288)
+            self.assertEqual(sent_l4["options"]["num_ctx"], 32768)
+            self.assertEqual(sent_l4["think"], "high")
+            self.assertEqual(prov.last_metadata["task_profile"], "academy_test_repair")
+            self.assertEqual(prov.last_metadata["num_predict"], 12288)
+            self.assertEqual(prov.last_metadata["num_ctx"], 32768)
+            self.assertEqual(prov.last_metadata["think"], "high")
+            self.assertEqual(prov.last_request_params["num_predict"], 12288)
+
+            # 3. Simple practice, critique (even quoting unittest/validate_manifest!), and L1 JSON stay tightly bounded
+            practice_p = (
+                "Exercice d'entraînement (test_repair, niveau L1, distinct de toute évaluation réservée) : "
+                "Expliquer comment tester validate_manifest avec unittest sans mocker."
+            )
+            critique_p = (
+                "Réponds STRICTEMENT en JSON RFC 8259 valide avec les clés verdict, causal_axis, "
+                "defect_evidence, blind_spot_evidence, preventive_rule.\n"
+                "Production à évaluer :\nReturn only a complete Python unittest module importing validate_manifest from main."
+            )
+            ev_l1 = ie.build_cases(421, level=1)["evidence"]
+            ev_l1_prompt = (
+                "Réponds STRICTEMENT en JSON, objet à deux champs exacts : answer et confidence "
+                "(un nombre fini entre 0 et 1). " + ev_l1["prompt"]
+            )
+            ev_l4 = ie.build_cases(421, level=4)["plan"]
+            ev_l4_prompt = (
+                "Réponds STRICTEMENT en JSON, objet à deux champs exacts : answer et confidence "
+                "(un nombre fini entre 0 et 1). " + ev_l4["prompt"]
+            )
+            p_plan = academy_night_rtx.classify_academy_prompt(practice_p, model=model)
+            c_plan = academy_night_rtx.classify_academy_prompt(critique_p, model=model)
+            j1_plan = academy_night_rtx.classify_academy_prompt(ev_l1_prompt, model=model)
+            j4_plan = academy_night_rtx.classify_academy_prompt(ev_l4_prompt, model=model)
+            self.assertEqual((p_plan["task_profile"], p_plan["max_tokens"], p_plan["num_ctx"], p_plan["think"]), ("agent_text", 1024, 8192, False))
+            self.assertEqual((c_plan["task_profile"], c_plan["max_tokens"], c_plan["num_ctx"], c_plan["think"]), ("agent_text", 1024, 8192, False))
+            self.assertIsInstance(c_plan["response_format"], dict)
+            self.assertEqual((j1_plan["task_profile"], j1_plan["max_tokens"], j1_plan["num_ctx"], j1_plan["think"]), ("agent_text", 1536, 8192, "low"))
+            self.assertEqual((j4_plan["task_profile"], j4_plan["max_tokens"], j4_plan["num_ctx"], j4_plan["think"]), ("agent_text", 4096, 16384, "high"))
+
+            # 4. Codex frozen test-repair & numeric prompts route accurately without touching frozen cases.py
+            codex_tr = frozen_cases.prompt("test-repair/a")
+            codex_num = frozen_cases.prompt("numeric/a")
+            ctr_plan = ollama_native.plan_academy_inference_budget(codex_tr, model=model)
+            cnum_plan = ollama_native.plan_academy_inference_budget(codex_num, model=model)
+            self.assertEqual(ctr_plan["task_profile"], "academy_test_repair")
+            self.assertEqual(ctr_plan["max_tokens"], 9216)
+            self.assertEqual(cnum_plan["task_profile"], "agent_text")
+            self.assertTrue(cnum_plan["coding"])
+            self.assertEqual(cnum_plan["max_tokens"], 3840)
+
+            # 5. Persisted measured tok/s dynamically tunes timeout (slower model -> longer timeout)
+            slow_dir = Path(tmp) / "slow"
+            fast_dir = Path(tmp) / "fast"
+            ollama_native.record_model_throughput(model, 30.0, state_root=slow_dir)
+            ollama_native.record_model_throughput(model, 90.0, state_root=fast_dir)
+            b_slow = academy_night_rtx.classify_academy_prompt(l4_case["prompt"], model=model, state_root=slow_dir)
+            b_fast = academy_night_rtx.classify_academy_prompt(l4_case["prompt"], model=model, state_root=fast_dir)
+            self.assertEqual(b_slow["budget"]["tok_per_sec_source"], "measured")
+            self.assertEqual(b_fast["budget"]["tok_per_sec_source"], "measured")
+            self.assertGreater(b_slow["timeout"], b_fast["timeout"])
+
+            # 6. Backward compatibility: legacy compute_adaptive_budget without difficulty preserves 12288/32768
+            legacy_b = ollama_native.compute_adaptive_budget(
+                model, task_profile="academy_test_repair", estimated_lines=90, measured_tok_per_sec=60.0,
+            )
+            self.assertEqual(legacy_b["max_tokens"], 12288)
+            self.assertEqual(legacy_b["num_ctx"], 32768)
+
+            # 7. End-to-end run_pedagogical_learning_cycle (Practice -> Critique -> Arm A -> Arm B) through real OllamaNativeProvider
+            e2e_opener = _CaptureOpener()
+
+            def _e2e_open(req, timeout=None):
+                body = json.loads(req.data.decode("utf-8"))
+                e2e_opener.requests.append({"url": req.full_url, "timeout": timeout, "body": body})
+                if body.get("format"):
+                    txt = json.dumps({
+                        "verdict": "PASS",
+                        "causal_axis": "none",
+                        "defect_evidence": "Aucun défaut bloquant.",
+                        "blind_spot_evidence": "Tester les champs CSV quotés avec virgules.",
+                        "preventive_rule": "Couvrir chaque mutant du contrat public par un fichier temporaire dédié.",
+                    })
+                elif "Exercice d'entraînement (" in body["prompt"]:
+                    txt = "1) Contrat validate_manifest avec unittest.\n2) Fixtures tmp.\n3) Virgules quotées.\n4) Faux négatif."
+                else:
+                    txt = (
+                        "import tempfile, unittest\nfrom pathlib import Path\nfrom main import validate_manifest\n"
+                        "class T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n"
+                    )
+                return _CaptureResponse({
+                    "model": body["model"],
+                    "response": txt,
+                    "done_reason": "stop",
+                    "eval_count": 260,
+                    "eval_duration": 4_000_000_000,
+                })
+
+            e2e_opener.open = _e2e_open  # type: ignore[method-assign]
+            w = worker.ContinuousLearningWorker(Path(tmp) / "e2e_state")
+            with patch.object(ollama_native, "build_opener", return_value=e2e_opener):
+                def _e2e_call(role: str, prompt: str, *, model: str = model) -> worker._OllamaReply:
+                    cfg = academy_night_rtx.classify_academy_prompt(prompt, model=model, role=role, state_root=w.state_root)
+                    p = ollama_native.OllamaNativeProvider(
+                        model=model,
+                        timeout=cfg["timeout"],
+                        max_tokens=cfg["max_tokens"],
+                        num_ctx=cfg["num_ctx"],
+                        num_thread=cfg["num_thread"],
+                        task_profile=cfg["task_profile"],
+                        keep_alive="0s",
+                        priority="background",
+                        think=cfg["think"],
+                        coordination_state_root=w.state_root,
+                    )
+                    out = p.complete(system=f"Tu es {role}.", prompt=prompt, response_format=cfg["response_format"])
+                    return worker._OllamaReply(out, model)
+
+                w.run_pedagogical_learning_cycle(
+                    model_call=_e2e_call,
+                    pinned_model_call=_e2e_call,
+                    role="tel99-security",
+                    family="test_repair",
+                    difficulty_level=1,
+                )
+
+            self.assertEqual(len(e2e_opener.requests), 4)
+            prac_b, crit_b, arm1_b, arm2_b = [r["body"] for r in e2e_opener.requests]
+            # Practice & Critique stay tightly bounded (1024 / 8192 / think=False)
+            self.assertEqual((prac_b["options"]["num_predict"], prac_b["options"]["num_ctx"], prac_b["think"]), (1024, 8192, False))
+            self.assertEqual((crit_b["options"]["num_predict"], crit_b["options"]["num_ctx"], crit_b["think"]), (1024, 8192, False))
+            self.assertIsInstance(crit_b.get("format"), dict)
+            # Both Arm A and Arm B get exact L1 academy_test_repair budget (8192 / 16384 / think='medium') with A/B parity
+            self.assertEqual((arm1_b["options"]["num_predict"], arm1_b["options"]["num_ctx"], arm1_b["think"]), (8192, 16384, "medium"))
+            self.assertEqual((arm2_b["options"]["num_predict"], arm2_b["options"]["num_ctx"], arm2_b["think"]), (8192, 16384, "medium"))
 
     def test_long_practice_reply_not_truncated_and_unverified_critiques_never_poison_memory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -31,66 +31,38 @@ from scripts.agents.automation import (
     continuous_learning_worker as clw,
     local_deterministic_tools as tools,
     night_service_runner as thermal,
+    ollama_native,
     provider_router,
 )
-from scripts.agents.automation.ollama_native import OllamaNativeProvider
+from scripts.agents.automation.ollama_native import (
+    ACADEMY_CRITIQUE_SCHEMA as CRITIQUE_SCHEMA,
+    ACADEMY_RESERVED_SCHEMA as RESERVED_SCHEMA,
+    OllamaNativeProvider,
+)
 
 
-RESERVED_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "answer": {"type": "object"},
-        "confidence": {"type": "number"},
-    },
-    "required": ["answer", "confidence"],
-    "additionalProperties": False,
-}
-
-CRITIQUE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "verdict": {"enum": ["PASS", "REVISE"]},
-        "causal_axis": {"enum": ["contract", "reasoning", "tool", "context", "model", "infra", "none"]},
-        "defect_evidence": {"type": "string"},
-        "blind_spot_evidence": {"type": "string"},
-        "preventive_rule": {"type": "string"},
-    },
-    "required": ["verdict", "causal_axis", "defect_evidence", "blind_spot_evidence", "preventive_rule"],
-    "additionalProperties": False,
-}
-
-
-def classify_academy_prompt(prompt: str) -> dict:
-    """Classify an Academy prompt accurately even when prefixed with 'Dossier XXXXXXX.'."""
-    low = (prompt or "").lower()
-    reserved = prompt.startswith("Réponds STRICTEMENT en JSON, objet à deux champs exacts")
-    critique = prompt.startswith("Réponds STRICTEMENT en JSON") and "causal_axis" in prompt
-    test_repair = (
-        "return only a complete python unittest module" in low
-        or ("unittest" in low and any(fn in low for fn in ("validate_manifest", "parse_kv_config", "resolve_task_order", "slidingwindowlimiter")))
+def classify_academy_prompt(
+    prompt: str,
+    *,
+    model: str = "qwen4:35b-a3b-q4_K_M",
+    role: str = "",
+    difficulty_level: int | None = None,
+    state_root: Path | None = None,
+    available_memory_mib: float | None = None,
+    measured_tok_per_sec: float | None = None,
+    model_is_resident: bool | None = None,
+) -> dict:
+    """Classify an Academy prompt after peeling wrappers and compute a difficulty-adapted budget via ollama_native."""
+    return ollama_native.plan_academy_inference_budget(
+        prompt,
+        model=model,
+        role=role,
+        difficulty_level=difficulty_level,
+        state_root=state_root,
+        available_memory_mib=available_memory_mib,
+        measured_tok_per_sec=measured_tok_per_sec,
+        model_is_resident=model_is_resident,
     )
-    coding = test_repair or ("return only complete code" in low) or ("return only a complete python" in low)
-    deep = reserved or coding
-    if test_repair:
-        max_tokens = 12288
-        task_profile = "academy_test_repair"
-    elif deep:
-        max_tokens = 4096
-        task_profile = "agent_text"
-    else:
-        max_tokens = 2048
-        task_profile = "agent_text"
-    fmt = RESERVED_SCHEMA if reserved else (CRITIQUE_SCHEMA if critique else ("json" if prompt.startswith("Réponds STRICTEMENT en JSON") else None))
-    return {
-        "reserved": reserved,
-        "critique": critique,
-        "coding": coding,
-        "test_repair": test_repair,
-        "deep": deep,
-        "max_tokens": max_tokens,
-        "task_profile": task_profile,
-        "response_format": fmt,
-    }
 
 
 def run_session(
@@ -113,11 +85,31 @@ def run_session(
 
     if dry_run:
         panel = provider_router.resolve_diverse_panel_for_roles(["development", "evaluation", "market_data"])
-        sample = classify_academy_prompt("Dossier 1234567. Return only a complete Python unittest module importing validate_manifest from main.")
+        sample_l1 = classify_academy_prompt(
+            "Dossier 1234567. Return only a complete Python unittest module importing validate_manifest from main.",
+            model=default_model,
+            role="tel99-security",
+            state_root=state_dir,
+        )
+        sample_l4 = classify_academy_prompt(
+            "Dossier 7654321. Return only a complete Python unittest module importing SlidingWindowLimiter from main.",
+            model=default_model,
+            role="tel99-security",
+            state_root=state_dir,
+        )
+        sample_critique = classify_academy_prompt(
+            'Réponds STRICTEMENT en JSON RFC 8259 valide avec {"verdict": "PASS", "causal_axis": "none", ...}\n'
+            "Production à évaluer :\nReturn only a complete Python unittest module importing validate_manifest from main.",
+            model=default_model,
+            role="tel99-evaluation",
+            state_root=state_dir,
+        )
         return {
             "dry_run": True,
             "bwrap_ready": True,
-            "test_repair_classification": sample,
+            "test_repair_l1_budget": {k: v for k, v in sample_l1.items() if k != "response_format"},
+            "test_repair_l4_budget": {k: v for k, v in sample_l4.items() if k != "response_format"},
+            "critique_isolation_budget": {k: v for k, v in sample_critique.items() if k != "response_format"},
             "diverse_panel_preview": panel,
             "adaptive": adaptive,
             "run_due_retention": run_due_retention,
@@ -163,23 +155,17 @@ def run_session(
         allowed, why = worker.can_run_background()
         if not allowed:
             raise tools.SessionYielded(why)
-        cfg = classify_academy_prompt(prompt)
-        think_val: bool | str
-        if cfg["test_repair"]:
-            think_val = "high" if "qwen4" in model.lower() else True
-        elif cfg["deep"]:
-            think_val = "medium" if "qwen4" in model.lower() else True
-        else:
-            think_val = False
+        cfg = classify_academy_prompt(prompt, model=model, role=role, state_root=state_dir)
         provider = OllamaNativeProvider(
             model=model,
-            timeout=420,
+            timeout=cfg["timeout"],
             max_tokens=cfg["max_tokens"],
-            num_ctx=32768,
+            num_ctx=cfg["num_ctx"],
+            num_thread=cfg["num_thread"],
             task_profile=cfg["task_profile"],
             keep_alive="0s",
             priority="background",
-            think=think_val,
+            think=cfg["think"],
             coordination_state_root=state_dir,
         )
         try:
@@ -194,12 +180,30 @@ def run_session(
                 response_format=cfg["response_format"],
             )
             meta = dict(provider.last_metadata)
-            log("inferences.jsonl", {"role": role, "model": model, "cfg": {k: v for k, v in cfg.items() if k != "response_format"}, "metadata": meta})
+            log(
+                "inferences.jsonl",
+                {
+                    "role": role,
+                    "model": model,
+                    "cfg": {k: v for k, v in cfg.items() if k != "response_format"},
+                    "request_params": dict(provider.last_request_params),
+                    "metadata": meta,
+                },
+            )
             if meta.get("done_reason") != "stop" or meta.get("thinking_incomplete") or not answer.strip():
                 raise RuntimeError(f"Generation incomplete : {meta}")
             return clw._OllamaReply(answer, model)
         except Exception as exc:
-            log("erreurs.jsonl", {"role": role, "model": model, "error": str(exc), "metadata": provider.last_metadata})
+            log(
+                "erreurs.jsonl",
+                {
+                    "role": role,
+                    "model": model,
+                    "error": str(exc),
+                    "request_params": dict(provider.last_request_params),
+                    "metadata": provider.last_metadata,
+                },
+            )
             raise
 
     def producer_call(role: str, prompt: str, *, model: str | None = None) -> clw._OllamaReply:

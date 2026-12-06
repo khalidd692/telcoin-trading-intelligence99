@@ -4209,25 +4209,21 @@ def _ollama_model_call(
     chosen_model = model
     explicit = bool(chosen_model and chosen_model != "auto")
     low_p = prompt.lower()
-    is_json_discovery = "Réponds STRICTEMENT en JSON" in prompt or force_no_think
-    # Substring match (never .startswith!) so 'Dossier 1234567. Return only a complete Python unittest module...' matches!
-    is_test_repair = (
-        "return only a complete python unittest module" in low_p
-        or ("unittest" in low_p and any(fn in low_p for fn in ("validate_manifest", "parse_kv_config", "resolve_task_order", "slidingwindowlimiter")))
+    base_plan = ollama_native.plan_academy_inference_budget(
+        prompt,
+        model=str(chosen_model or "auto"),
+        role=role,
+        force_no_think=force_no_think,
+        state_root=state_root,
+        station_rtx=station,
     )
-    explicit_code_req = is_test_repair or any(
-        tok in low_p
-        for tok in (
-            "return only complete python code",
-            "return only a complete python",
-            "return only complete code",
-            "code python exécutable",
-        )
-    )
-    is_code = (not is_json_discovery) and (
+    is_json_discovery = bool(base_plan["critique"] or base_plan["reserved"] or base_plan["prompt_kind"] == "json_generic" or force_no_think)
+    is_test_repair = bool(base_plan["test_repair"])
+    explicit_code_req = bool(base_plan["coding"])
+    is_code = (not is_json_discovery) and (not base_plan["practice"]) and (
         explicit_code_req or (mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p)
     )
-    is_concise_council = (not is_json_discovery) and any(tag in low_p for tag in ("max 160 mots", "max 180 mots", "max 220 mots"))
+    is_concise_council = bool(base_plan["prompt_kind"] == "concise_council") and (not is_json_discovery)
     needs_deep_r1 = (
         (not is_json_discovery)
         and (not is_concise_council)
@@ -4253,24 +4249,7 @@ def _ollama_model_call(
             elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
                 chosen_model = "ministral-3:8b"
     # STATION_RTX_JSON_SCHEMA
-    reserved = (
-        station
-        and prompt.startswith("Réponds STRICTEMENT en JSON, objet à deux champs exacts")
-        and "Dossier " in prompt[:250]
-    )
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "answer": {
-                "type": "object",
-                "additionalProperties": True
-            },
-            "confidence": {"type": "number"}
-        },
-        "required": ["answer", "confidence"],
-        "additionalProperties": False
-    }
+    reserved = bool(station and base_plan["reserved"] and base_plan["has_dossier_prefix"])
 
     # Never double-inject MemoryStore recall when an explicit A/B evaluation procedure is already being tested
     method_hint = (
@@ -4285,25 +4264,21 @@ def _ollama_model_call(
         )
         if method_hint:
             sys_msg += "\nMéthodes générales vérifiées :\n" + method_hint
-        max_tok = 4096 if station else 1024
     elif is_code:
         sys_msg = f"You are {role}, a strict Python engineer. Return only clean, complete, executable Python code."
         if method_hint:
             sys_msg += "\nVerified engineering methods:\n" + method_hint
-        max_tok = (12288 if is_test_repair else 4096) if station else 2048
     elif is_concise_council:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
             "Réponds directement de façon factuelle et synthétique en français, sans code Python non sollicité ni fuite de secret. "
             "Termine par une ligne contenant uniquement FIN_CONTRIBUTION."
         )
-        max_tok = 1024 if station else 520
     else:
         sys_msg = (
             f"Tu es {role}, agent TEL99 autonome en lecture seule. "
             "Réponds de façon factuelle, structurée et concise (<= 22 lignes) dans la langue demandée, sans code Python non sollicité ni fuite de secret."
         )
-        max_tok = 2048 if station else 900
 
     candidates = [chosen_model]
     if not explicit:
@@ -4314,44 +4289,58 @@ def _ollama_model_call(
 
     last_exc: Exception | None = None
     for cand in candidates:
-        if station and is_test_repair:
-            cand_profile = "academy_test_repair"
-            cand_timeout = 420
-        elif station:
-            cand_profile = "agent_text"
-            cand_timeout = 420
-        else:
-            cand_profile = (
-                ("large_module" if any(tag in cand for tag in ("12b", "14b")) else "module")
-                if is_code
-                else "agent_text"
+        cand_plan = ollama_native.plan_academy_inference_budget(
+            prompt,
+            model=str(cand),
+            role=role,
+            force_no_think=force_no_think,
+            state_root=state_root,
+            station_rtx=station,
+        )
+        # Preserve mentor_curriculum code classification on non-RTX when prompt lacks explicit "Return only..." marker
+        if not station and is_code and not cand_plan["coding"]:
+            cand_profile = "large_module" if any(tag in str(cand) for tag in ("12b", "14b")) else "module"
+            cand_budget = ollama_native.compute_adaptive_budget(
+                str(cand),
+                task_profile=cand_profile,
+                estimated_lines=95 if cand_profile == "module" else 140,
+                state_root=state_root,
+                station_rtx=False,
             )
-            cand_timeout = (300 if cand_profile == "large_module" else 240) if is_code else 420
-        is_deep_prompt = (not is_code) and (not is_json_discovery) and (not is_concise_council) and (needs_deep_r1 or "diagnostic" in low_p)
-        if station:
-            if is_test_repair:
-                cand_think: bool | str | None = "high" if "qwen4" in cand.lower() else True
-            elif reserved or is_code:
-                cand_think = "medium" if "qwen4" in cand.lower() else True
-            else:
-                cand_think = False
+            cand_max_tok = 2048 if cand_profile == "module" else cand_budget["max_tokens"]
+            cand_timeout = cand_budget["timeout"]
+            cand_num_ctx = cand_budget["num_ctx"]
+            cand_num_thread = cand_budget["num_thread"]
         else:
-            cand_think = None if is_deep_prompt else False
+            cand_profile = cand_plan["task_profile"]
+            cand_max_tok = cand_plan["max_tokens"]
+            cand_timeout = cand_plan["timeout"]
+            cand_num_ctx = cand_plan["num_ctx"]
+            cand_num_thread = cand_plan["num_thread"]
+        is_deep_prompt = (not is_code) and (not is_json_discovery) and (not is_concise_council) and (needs_deep_r1 or "diagnostic" in low_p)
+        cand_think: bool | str | None = cand_plan["think"] if station else (None if is_deep_prompt else False)
+        resp_fmt = (
+            cand_plan["response_format"]
+            if (reserved or (station and cand_plan["critique"]))
+            else ("json" if is_json_discovery else None)
+        )
         try:
             provider = ollama_native.OllamaNativeProvider(
                 model=cand,
-                max_tokens=max_tok,
+                max_tokens=cand_max_tok,
                 timeout=cand_timeout,
-                num_ctx=32768 if station else 8192,
+                num_ctx=cand_num_ctx,
+                num_thread=cand_num_thread,
                 keep_alive="0s" if cand != "gemma4:e4b-tel99-8k" else "60s",
                 task_profile=cand_profile,
                 priority="background",
                 think=cand_think,
+                coordination_state_root=state_root,
             )
             out = str(provider.complete(
                 system=sys_msg,
                 prompt=prompt,
-                response_format=schema if reserved else ("json" if is_json_discovery else None),
+                response_format=resp_fmt,
             ) or "")
             meta = dict(provider.last_metadata or {})
             if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():

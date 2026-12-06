@@ -75,6 +75,38 @@ Audit direct en lecture seule des **49 cycles réels** de `~/station-ia/academy-
 | `ab79377` | `feat(router,autotuner)`: `station_rtx_championship_quality.json`, catalogue 7 modèles RTX (`memory_mib` + `family:*`), panels multi-familles, persistance `tok/s` mesuré, niveaux `think` |
 | `8aba581` | `fix(runner,repair,night,cockpit,cli)`: 6 faux positifs AST precheck, double comptage 2× durée planification, `FailureLibrary` recall, métadonnées exception, `_confirm_ollama_unloaded` (`list[str]`), diversité panel chat |
 | `588fdb7` | `feat(academy,reception,tests)`: `academy_night_rtx.py` (v3 adaptatif multi-modèles), `run_rtx_live_ab_reception.py` (Codex-20 + garde anti-concurrence), 12 tests Bubblewrap (`test_maximum_intelligence_upgrade.py`) |
+| `48e585c` | `docs(agents)`: rapport consolidé de livraison Maximum Intelligence & blocs GitHub/Notion |
+| *(suivant — correctif terrain `TEST_REPAIR`)* | `fix(autotuner,academy)`: diagnostic complet chaîne prompt (`Dossier XXXXXXX.` + `Procédure à appliquer` + isolation `practice`/`critique`), `plan_academy_inference_budget` + `compute_adaptive_budget` calibré L1–L4 sans hausse globale des plafonds, journalisation `last_request_params`/`num_predict`/`num_ctx`/`think`, test non-régression HTTP `/api/generate` sur les 4 rôles en échec (`security`, `monitoring`, `cloud`, `market-data`) |
+
+---
+
+## 4b. Addendum — Défaut Terrain Confirmé Academy V2 (`TEST_REPAIR` : `security`, `monitoring`, `cloud`, `market-data`)
+
+### Chaîne réelle du prompt jusqu'à `OllamaNativeProvider` (cause racine vérifiée)
+1. `intellectual_evaluation.py:_csv_case()` (L85) génère : `"Return only a complete Python unittest module importing validate_manifest from main. ..."`.
+2. `intellectual_evaluation.py:build_cases()` (L193) préfixe **systématiquement** par `f"Dossier {rng.randrange(10**7):07d}. "` → le prompt commence par `"Dossier 4829103. Return only a complete Python unittest module..."`.
+3. `intellectual_evaluation.py:run_case()` (L1098) ajoute sur le bras B : `"\n\nProcédure à appliquer : " + method_context`.
+4. Dans le script actif `~/station-ia/academy-nuit.py` (non modifié pendant son exécution, règle #7), la ligne 130 (`coding`) teste `"Return only a complete Python" in prompt` (`True`), mais la ligne 135 (`test_repair`) teste **`prompt.startswith("Return only a complete Python unittest module")`** → **`False` dans 100 % des cas** ! Résultat observé sur `~/station-ia/rapports/academy-nuit-20261206-022801/erreurs.jsonl` : les 4 échecs (`tel99-security`, `tel99-monitoring`, `tel99-cloud`, `tel99-market-data`) puis les 3 suivants (`coordination`, `evaluation`, `verifier`) — soit **10/10** sur les deux sessions — sont partis avec `task_profile="agent_text"`, `num_predict=4096`, `num_ctx=32768`, `think=True` → `eval_count=4096`, `done_reason="length"`.
+5. Deux défauts complémentaires éliminés en même temps : (a) une critique/pratique citant `unittest` + `validate_manifest` dans `Production à évaluer :` pouvait faussement basculer en `academy_test_repair` ; (b) `academy_night_rtx.py`, `_ollama_model_call()` et `run_rtx_live_ab_reception.py` n'exploitaient pas encore l'auto-tuner `compute_adaptive_budget()` pour adapter `num_predict`, `num_ctx`, `timeout` et `think` à la difficulté réelle (ils appliquaient des valeurs fixes 12 288 / 4 096 / 2 048 et 32 768).
+
+### Calibration de l'auto-tuner existant (`ollama_native.py`) sans hausse des plafonds globaux
+Plafonds `TASK_PROFILE_LIMITS` **strictement inchangés** (`patch <= 1024`, `module <= 2048`, `large_module <= 4096`, `agent_text <= 4096`, `academy_test_repair <= 12288` sur RTX). Source unique `plan_academy_inference_budget()` → `compute_adaptive_budget()` (utilisant `model_throughput.json` mesuré et préservant la parité stricte Bras A / Bras B en ignorant le suffixe `Procédure à appliquer :` pour le calcul du budget) :
+
+| Type de prompt / Niveau | `task_profile` | `num_predict` | `num_ctx` | `think` (`qwen4`) | `timeout` (à 55 tok/s) |
+|---|---|---:|---:|---|---:|
+| `practice` / `critique` (L1–L2, même en citant `unittest`) | `agent_text` | `1024` | `8192` | `false` | `60 s` |
+| `evidence` / `audit` / `plan` JSON L1 | `agent_text` | `1536` | `8192` | `"low"` | `73 s` |
+| `evidence` / `audit` / `plan` JSON L2 / L3 / L4 | `agent_text` | `2560 / 3072 / 4096` | `16384` | `"medium" / "high" / "high"` | `98 / 110 / 136 s` |
+| `transfer` code Python L1 / L2–L4 | `agent_text` | `3840 / 4096` | `16384` | `"medium" / "medium".."high"` | `129 / 136 s` |
+| `test_repair` L1 (`validate_manifest`) | `academy_test_repair` | `8192` | `16384` | `"medium"` | `236 s` |
+| `test_repair` L2 (`parse_kv_config`, Codex `test-repair/*`) | `academy_test_repair` | `9216` | `16384` | `"medium"` | `261 s` |
+| `test_repair` L3 (`resolve_task_order` DAG) | `academy_test_repair` | `10752` | `32768` | `"high"` | `299 s` |
+| `test_repair` L4 (`SlidingWindowLimiter`) | `academy_test_repair` | `12288` | `32768` | `"high"` | `337 s` |
+
+### Vérification des paramètres effectivement transmis au moteur & non-régression
+- `OllamaNativeProvider.complete()` enregistre `last_request_params` (et complète `last_metadata` pour tout profil `!= "patch"` avec `num_predict`, `num_ctx`, `timeout`, `think`, sans casser le contrat `patch` de `test_ollama_native_code.py`).
+- Test `test_rtx_test_repair_four_failing_roles_engine_payload_and_adaptive_difficulty` dans `tests/test_maximum_intelligence_upgrade.py` : intercepte le JSON HTTP réellement sérialisé vers `http://127.0.0.1:11434/api/generate` pour les 4 rôles (`security`, `monitoring`, `cloud`, `market-data`, Bras A + Bras B), pour L1→L4, pour `practice`/`critique` citant `unittest`, pour Codex-20 `test-repair/a` + `numeric/a`, pour `model_throughput.json` (30 vs 90 tok/s) et sur un cycle complet `run_pedagogical_learning_cycle` (4 appels HTTP vérifiés).
+- Suite complète rejouée : **285/285 PASS** (272 sur 25 modules avec `TEL99_BWRAP_SANDBOX=1` + 13 sur `test_ollama_native_code` & `test_cross_engine_coordination` avec `TEL99_STATION_RTX=1`), `render_agents.py --check` OK, dry-runs `academy_night_rtx.py` & `run_rtx_live_ab_reception.py` OK. `~/station-ia/academy-nuit.py` et `tel99-academy-nuit-v2` strictement intacts.
 
 ---
 

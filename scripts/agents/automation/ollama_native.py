@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import time
+from typing import Any
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
 from scripts.agents.automation import ide_coordination, local_deterministic_tools
@@ -156,6 +157,55 @@ def extract_code_block(reply: str) -> str:
     return text + "\n"
 
 
+_DOSSIER_PREFIX_RE = re.compile(r"^\s*Dossier\s+\d{5,10}\.\s+", re.IGNORECASE)
+_LEVEL_TAG_RE = re.compile(r"\bniveau\s+L([1-4])\b", re.IGNORECASE)
+
+ACADEMY_RESERVED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "object", "additionalProperties": True},
+        "confidence": {"type": "number"},
+    },
+    "required": ["answer", "confidence"],
+    "additionalProperties": False,
+}
+
+ACADEMY_CRITIQUE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "verdict": {"enum": ["PASS", "REVISE"]},
+        "causal_axis": {"enum": ["contract", "reasoning", "tool", "context", "model", "infra", "none"]},
+        "defect_evidence": {"type": "string"},
+        "blind_spot_evidence": {"type": "string"},
+        "preventive_rule": {"type": "string"},
+    },
+    "required": ["verdict", "causal_axis", "defect_evidence", "blind_spot_evidence", "preventive_rule"],
+    "additionalProperties": False,
+}
+
+
+def _normalize_difficulty_tier(difficulty: str | int | None) -> tuple[int | None, str | None]:
+    """Normalize difficulty into (tier 1..4, canonical label) or (None, None)."""
+    if difficulty is None:
+        return None, None
+    if isinstance(difficulty, bool):
+        return None, None
+    if isinstance(difficulty, int):
+        tier = max(1, min(4, difficulty))
+        return tier, ("easy", "medium", "hard", "extreme")[tier - 1]
+    low = str(difficulty).strip().lower()
+    mapping = {
+        "1": 1, "l1": 1, "easy": 1, "simple": 1, "low": 1,
+        "2": 2, "l2": 2, "medium": 2, "moderate": 2,
+        "3": 3, "l3": 3, "hard": 3, "high": 3,
+        "4": 4, "l4": 4, "extreme": 4, "frontier": 4,
+    }
+    tier = mapping.get(low)
+    if tier is None:
+        return None, None
+    return tier, ("easy", "medium", "hard", "extreme")[tier - 1]
+
+
 def compute_adaptive_budget(
     model: str,
     *,
@@ -165,18 +215,30 @@ def compute_adaptive_budget(
     measured_tok_per_sec: float | None = None,
     model_is_resident: bool | None = None,
     state_root: Path | str | None = None,
+    difficulty: str | int | None = None,
+    prompt_chars: int = 0,
+    thinking_enabled: bool | None = None,
+    task_kind: str | None = None,
+    station_rtx: bool | None = None,
 ) -> dict:
     """Compute bounded adaptive max_tokens, num_ctx, threads & timeout.
 
     Explicitly distinguishes pre-load free RAM (model_is_resident=False) from
     already-resident model headroom (model_is_resident=True), uses persisted
-    measured tok/s when available, and honors TEL99_STATION_RTX=1 (32K ctx, 12288 test_repair).
+    measured tok/s when available, honors TEL99_STATION_RTX=1 (up to 32K ctx and
+    12288 academy_test_repair ceiling), and scales budgets intelligently with
+    ``difficulty`` (1..4 / easy..extreme) without raising global profile ceilings.
     """
-    limits = _effective_task_profile_limits()
+    station = (os.environ.get("TEL99_STATION_RTX") == "1") if station_rtx is None else bool(station_rtx)
+    limits = dict(TASK_PROFILE_LIMITS)
+    if station:
+        limits["academy_test_repair"] = (12288, 420)
+    else:
+        limits.pop("academy_test_repair", None)
     if task_profile not in limits:
         raise ValueError(f"unknown task_profile: {task_profile!r}")
-    station = os.environ.get("TEL99_STATION_RTX") == "1"
     max_cap, timeout_cap = limits[task_profile]
+    diff_tier, diff_label = _normalize_difficulty_tier(difficulty)
     ram_clamped = False
     effective_profile = task_profile
 
@@ -204,7 +266,32 @@ def compute_adaptive_budget(
     elif effective_profile == "module":
         chosen_tokens = min(max_cap, max(1024, 2048 if estimated_lines >= 75 else est_tokens))
     elif effective_profile == "academy_test_repair":
-        chosen_tokens = max_cap
+        if diff_tier is None:
+            chosen_tokens = max_cap
+        else:
+            # Difficulty-scaled test_repair budgets strictly inside the 12288 RTX cap:
+            # L1 (8192) clears the 4096 truncation wall with 2x margin; L2..L4 scale up to 12288.
+            tier_tokens = {1: 8192, 2: 9216, 3: 10752, 4: 12288}[diff_tier]
+            chosen_tokens = min(max_cap, max(tier_tokens, est_tokens))
+    elif effective_profile == "agent_text" and diff_tier is not None:
+        kind_norm = str(task_kind or "").strip().lower()
+        if thinking_enabled is False or kind_norm in ("practice", "critique", "concise_council", "general_text"):
+            if kind_norm == "concise_council":
+                base_tok = 1024 if station else 520
+            elif kind_norm == "general_text":
+                base_tok = {1: 1536, 2: 1792, 3: 2048, 4: 2048}[diff_tier] if station else 900
+            else:
+                # Empirical live practice/critique max was 548 tokens -> 1024..1536 gives 2x headroom.
+                base_tok = {1: 1024, 2: 1024, 3: 1280, 4: 1536}[diff_tier]
+            chosen_tokens = min(max_cap, base_tok)
+        elif kind_norm in ("transfer", "coding"):
+            # Empirical live L1 transfer peaked at 3708 tokens with thinking -> 3840 (L1) .. 4096 (L2-L4).
+            base_tok = {1: 3840, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
+            chosen_tokens = min(max_cap, max(base_tok, est_tokens))
+        else:
+            # Structured JSON reasoning (evidence/audit/plan): empirical L1 max 845 -> 1536..4096.
+            base_tok = {1: 1536, 2: 2560, 3: 3072, 4: 4096}[diff_tier]
+            chosen_tokens = min(max_cap, max(base_tok, est_tokens))
     else:
         chosen_tokens = min(max_cap, max(2048, 4096 if estimated_lines >= 120 else est_tokens))
 
@@ -225,7 +312,19 @@ def compute_adaptive_budget(
     computed_timeout = int(round((chosen_tokens / tok_s) * 1.35 + 35 + cold_load_pad))
     chosen_timeout = max(30, min(timeout_cap, computed_timeout))
     if station:
-        num_ctx = 32768
+        if diff_tier is None:
+            num_ctx = 32768
+        else:
+            est_prompt_tok = int(max(0, prompt_chars) / 2.5)
+            est_total_ctx = est_prompt_tok + chosen_tokens + 2048
+            if effective_profile == "academy_test_repair":
+                num_ctx = 16384 if (diff_tier <= 2 and est_total_ctx <= 14336) else 32768
+            elif est_total_ctx <= 6144 and diff_tier <= 1 and str(task_kind or "").lower() not in ("transfer", "coding"):
+                num_ctx = 8192
+            elif est_total_ctx <= 14336:
+                num_ctx = 16384
+            else:
+                num_ctx = 32768
     else:
         num_ctx = 4096 if (effective_profile == "patch" and available_memory_mib is not None and available_memory_mib < 1400) else 8192
 
@@ -247,6 +346,287 @@ def compute_adaptive_budget(
         "ram_state": ram_state,
         "ram_clamped": ram_clamped,
         "insufficient_ram": insufficient_ram,
+        "difficulty_tier": diff_tier,
+        "difficulty_label": diff_label,
+        "task_kind": task_kind,
+    }
+
+
+def strip_academy_prompt_wrappers(prompt: str) -> dict[str, Any]:
+    """Strip known Academy prompt transformations without mutating the original prompt.
+
+    Handles:
+    - Assisted-arm suffix ``\\n\\nProcédure à appliquer : ...`` (keeps Arm A & Arm B budget parity)
+    - Critique wrapper ``Réponds STRICTEMENT en JSON ... causal_axis ... Production à évaluer : ...``
+    - Practice wrapper ``Exercice d'entraînement (...)``
+    - Reserved JSON wrapper ``Réponds STRICTEMENT en JSON, objet à deux champs exacts ...``
+    - Leading ``Dossier XXXXXXX. `` prefix injected by ``intellectual_evaluation.build_cases()``
+    """
+    raw = str(prompt or "")
+    has_method_context = "\n\nProcédure à appliquer :" in raw
+    primary = raw.split("\n\nProcédure à appliquer :", 1)[0] if has_method_context else raw
+
+    is_practice = primary.startswith("Exercice d'entraînement (")
+    is_critique = (
+        primary.startswith("Réponds STRICTEMENT en JSON")
+        and "causal_axis" in primary.split("Production à évaluer :", 1)[0]
+    )
+    is_reserved_json = primary.startswith("Réponds STRICTEMENT en JSON, objet à deux champs exacts")
+
+    core = primary
+    if is_critique:
+        core = primary.split("Production à évaluer :", 1)[0]
+    elif is_reserved_json:
+        # Peel the standard JSON wrapper up to the inner Dossier or sentence boundary
+        m_dos = re.search(r"Dossier\s+\d{5,10}\.\s+", primary)
+        if m_dos:
+            core = primary[m_dos.end():]
+        else:
+            parts = primary.split("). ", 1)
+            core = parts[1] if len(parts) == 2 else primary
+    else:
+        core = _DOSSIER_PREFIX_RE.sub("", primary, count=1)
+
+    has_dossier_prefix = bool(_DOSSIER_PREFIX_RE.match(primary)) or bool(
+        is_reserved_json and re.search(r"Dossier\s+\d{5,10}\.\s+", primary[:260])
+    )
+    return {
+        "primary_prompt": primary,
+        "core_prompt": core,
+        "has_dossier_prefix": has_dossier_prefix,
+        "has_method_context": has_method_context,
+        "is_practice": is_practice,
+        "is_critique": is_critique,
+        "is_reserved_json": is_reserved_json,
+    }
+
+
+def _infer_academy_difficulty(
+    *,
+    prompt_kind: str,
+    primary_prompt: str,
+    core_prompt: str,
+    explicit_level: int | None = None,
+) -> int:
+    """Infer difficulty tier 1..4 from explicit level, prompt tag, or structural contract."""
+    if explicit_level is not None and not isinstance(explicit_level, bool):
+        return max(1, min(4, int(explicit_level)))
+    m_lvl = _LEVEL_TAG_RE.search(primary_prompt[:240])
+    if m_lvl:
+        return max(1, min(4, int(m_lvl.group(1))))
+
+    low = core_prompt.lower()
+    if prompt_kind == "test_repair":
+        if "slidingwindowlimiter" in low or "non_monotonic" in low:
+            return 4
+        if "resolve_task_order" in low or "topological" in low:
+            return 3
+        if "parse_kv_config" in low or "read_manifest" in low:
+            return 2
+        if "validate_manifest" in low:
+            return 1
+        return 3 if len(core_prompt) > 900 else 2
+
+    if prompt_kind in ("transfer", "coding"):
+        if "apply_quota_ledger" in low:
+            return 4
+        if "causal_rolling_mean" in low:
+            return 3
+        if "validate_batch_records" in low:
+            return 2
+        if "normalize_counts" in low or "normalize_sample_rate" in low or "normalize(" in low:
+            return 1
+        return 2 if len(core_prompt) > 700 else 1
+
+    if prompt_kind in ("reserved_json", "json_generic"):
+        if any(tok in low for tok in ("degraded_margin", "stratégie résiliente", "supported_claim_ids", "decision_valid", "contradictory_claim_ids")):
+            return 4
+        if any(tok in low for tok in ("chaîne de traçabilité", "parent_digest", "critical_path", "root_cause_verified", "false_claim_detected", "dépendances")):
+            return 3
+        if any(tok in low for tok in ("cutoff", "ignored_ids", "unverified_pct", "peak_ram", "weighted_value", "max_budget", "peak gib")):
+            return 2
+        return 1
+
+    return 1
+
+
+def plan_academy_inference_budget(
+    prompt: str,
+    *,
+    model: str,
+    role: str = "",
+    difficulty_level: int | None = None,
+    force_no_think: bool = False,
+    state_root: Path | str | None = None,
+    available_memory_mib: float | None = None,
+    measured_tok_per_sec: float | None = None,
+    model_is_resident: bool | None = None,
+    station_rtx: bool | None = None,
+) -> dict[str, Any]:
+    """Classify an Academy prompt after peeling wrappers and compute a difficulty-adapted engine budget.
+
+    Single source of truth shared by ``academy_night_rtx.py``, ``continuous_learning_worker._ollama_model_call``,
+    and ``run_rtx_live_ab_reception.py``:
+    - Never fails on ``Dossier XXXXXXX. `` prefix (fixes the live ``test_repair`` -> ``agent_text``/4096 bug).
+    - Never misclassifies ``practice`` or ``critique`` prompts quoting ``unittest``/``validate_manifest`` as ``test_repair``.
+    - Preserves strict Arm A vs Arm B A/B comparability by basing budget solely on ``primary_prompt`` (pre-method text).
+    - Delegates final token/ctx/timeout calculation to the existing ``compute_adaptive_budget()`` auto-tuner.
+    """
+    station = (os.environ.get("TEL99_STATION_RTX") == "1") if station_rtx is None else bool(station_rtx)
+    parts = strip_academy_prompt_wrappers(prompt)
+    primary = parts["primary_prompt"]
+    core = parts["core_prompt"]
+    primary_low = primary.lower()
+    core_low = core.lower()
+
+    is_practice = parts["is_practice"]
+    is_critique = parts["is_critique"]
+    is_reserved_json = parts["is_reserved_json"]
+    is_json_strict = (not is_practice) and (
+        is_critique
+        or is_reserved_json
+        or primary.startswith("Réponds STRICTEMENT en JSON")
+        or "réponds strictement en json" in primary_low[:160]
+        or ("return only json" in core_low and not core_low.startswith("return only a complete python"))
+    )
+    is_concise_council = (not is_json_strict) and (not is_practice) and any(
+        tag in primary_low for tag in ("max 160 mots", "max 180 mots", "max 220 mots")
+    )
+
+    is_test_repair = (not is_critique) and (not is_practice) and (not is_json_strict) and (
+        core_low.startswith("return only a complete python unittest module")
+        or "return only a complete python unittest module" in primary_low
+        or "return only the full unittest module" in primary_low
+        or "write a python unittest module" in primary_low
+        or ("python unittest module" in primary_low and "do not mock" in primary_low)
+    )
+    is_coding = (not is_critique) and (not is_practice) and (not is_json_strict) and (
+        is_test_repair
+        or any(
+            tok in primary_low
+            for tok in (
+                "return only complete code",
+                "return only complete python code",
+                "return only python code",
+                "return only a complete python",
+                "code python exécutable",
+            )
+        )
+    )
+
+    if is_critique:
+        prompt_kind = "critique"
+    elif is_practice:
+        prompt_kind = "practice"
+    elif is_test_repair:
+        prompt_kind = "test_repair"
+    elif is_coding:
+        prompt_kind = "transfer"
+    elif is_reserved_json:
+        prompt_kind = "reserved_json"
+    elif is_json_strict:
+        prompt_kind = "json_generic"
+    elif is_concise_council:
+        prompt_kind = "concise_council"
+    else:
+        prompt_kind = "general_text"
+
+    diff_level = _infer_academy_difficulty(
+        prompt_kind=prompt_kind,
+        primary_prompt=primary,
+        core_prompt=core,
+        explicit_level=difficulty_level,
+    )
+    deep = prompt_kind in ("reserved_json", "json_generic", "transfer", "test_repair")
+
+    # Select task profile strictly within existing TASK_PROFILE_LIMITS (no global limit hike)
+    if station:
+        task_profile = "academy_test_repair" if is_test_repair else "agent_text"
+    else:
+        if is_coding:
+            task_profile = "large_module" if any(tag in model.lower() for tag in ("12b", "14b")) else "module"
+        else:
+            task_profile = "agent_text"
+
+    # Difficulty-aware thinking budget (only when reasoning adds measurable value)
+    if force_no_think or not deep or not station:
+        think_val: bool | str | None = False
+        thinking_enabled = False
+    else:
+        thinking_enabled = True
+        if "qwen4" in model.lower():
+            if prompt_kind == "test_repair":
+                think_val = "medium" if diff_level <= 2 else "high"
+            elif prompt_kind == "transfer":
+                think_val = "medium" if diff_level <= 2 else "high"
+            else:
+                # Reserved JSON (evidence/audit/plan): low on L1, medium on L2, high on L3-L4
+                think_val = "low" if diff_level <= 1 else ("medium" if diff_level == 2 else "high")
+        else:
+            think_val = True
+
+    est_lines = {
+        "test_repair": {1: 110, 2: 125, 3: 145, 4: 170}[diff_level],
+        "transfer": {1: 45, 2: 65, 3: 80, 4: 100}[diff_level],
+        "reserved_json": {1: 20, 2: 35, 3: 50, 4: 65}[diff_level],
+        "json_generic": 30,
+        "practice": 20,
+        "critique": 20,
+        "concise_council": 20,
+        "general_text": 30,
+    }.get(prompt_kind, 40)
+
+    # IMPORTANT: pass len(primary) — NOT len(prompt) — so Arm A and Arm B of an A/B pair get identical budgets!
+    budget = compute_adaptive_budget(
+        model,
+        task_profile=task_profile,
+        estimated_lines=est_lines,
+        available_memory_mib=available_memory_mib,
+        measured_tok_per_sec=measured_tok_per_sec,
+        model_is_resident=model_is_resident,
+        state_root=state_root,
+        difficulty=diff_level,
+        prompt_chars=len(primary),
+        thinking_enabled=thinking_enabled,
+        task_kind=prompt_kind,
+        station_rtx=station,
+    )
+    # Preserve exact non-RTX transfer/code legacy behavior (module -> 2048, large_module -> 4096)
+    if not station and is_coding:
+        non_rtx_cap = _effective_task_profile_limits()[budget["effective_profile"]][0]
+        budget["max_tokens"] = min(non_rtx_cap, 2048 if budget["effective_profile"] == "module" else non_rtx_cap)
+
+    if is_reserved_json:
+        response_format: str | dict[str, Any] | None = ACADEMY_RESERVED_SCHEMA if station else "json"
+    elif is_critique:
+        response_format = ACADEMY_CRITIQUE_SCHEMA if station else "json"
+    elif is_json_strict:
+        response_format = "json"
+    else:
+        response_format = None
+
+    return {
+        "role": role,
+        "model": model,
+        "prompt_kind": prompt_kind,
+        "reserved": is_reserved_json,
+        "critique": is_critique,
+        "practice": is_practice,
+        "coding": is_coding,
+        "test_repair": is_test_repair,
+        "deep": deep,
+        "has_dossier_prefix": parts["has_dossier_prefix"],
+        "has_method_context": parts["has_method_context"],
+        "difficulty_level": diff_level,
+        "difficulty_label": budget["difficulty_label"],
+        "task_profile": budget["effective_profile"],
+        "max_tokens": budget["max_tokens"],
+        "num_ctx": budget["num_ctx"],
+        "timeout": budget["timeout"],
+        "num_thread": budget["num_thread"],
+        "think": think_val,
+        "response_format": response_format,
+        "budget": budget,
     }
 
 
@@ -336,11 +716,13 @@ class OllamaNativeProvider:
         self.think: bool | str | None = norm_think
         self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, max_tokens * 32))
         self.last_metadata = {}
+        self.last_request_params = {}
 
     def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
         from contextlib import nullcontext
 
         self.last_metadata = {}
+        self.last_request_params = {}
         if self.priority == "background":
             _wait_for_thermal_headroom(max_wait_s=120.0)
         payload = {
@@ -378,6 +760,17 @@ class OllamaNativeProvider:
             and (response_format is not None or self.task_profile in ("patch", "module", "large_module"))
         ):
             payload["think"] = False
+        self.last_request_params = {
+            "model": self.model,
+            "task_profile": self.task_profile,
+            "num_predict": payload["options"]["num_predict"],
+            "num_ctx": payload["options"]["num_ctx"],
+            "num_thread": payload["options"]["num_thread"],
+            "temperature": payload["options"]["temperature"],
+            "timeout": self.timeout,
+            "think": payload.get("think"),
+            "has_format": "format" in payload,
+        }
         body = json.dumps(payload).encode("utf-8")
         request = Request(
             "http://127.0.0.1:11434/api/generate",
@@ -513,6 +906,11 @@ class OllamaNativeProvider:
             self.last_metadata["thinking_incomplete"] = True
         if self.task_profile != "patch":
             self.last_metadata["task_profile"] = self.task_profile
+            self.last_metadata["num_predict"] = payload["options"]["num_predict"]
+            self.last_metadata["num_ctx"] = payload["options"]["num_ctx"]
+            self.last_metadata["timeout"] = self.timeout
+            if "think" in payload:
+                self.last_metadata["think"] = payload["think"]
             if self.last_tokens_per_second is not None:
                 self.last_metadata["tokens_per_second"] = self.last_tokens_per_second
         if self.last_tokens_per_second is not None and self.coordination_state_root is not None:

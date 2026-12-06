@@ -28,6 +28,7 @@ from scripts.agents.automation import (
     continuous_learning_worker as clw,
     ide_coordination,
     intellectual_evaluation as ie,
+    ollama_native,
     provider_router,
 )
 from scripts.agents.automation.ollama_native import OllamaNativeProvider
@@ -112,16 +113,22 @@ def run_reception(
         fam = cid.split("/", 1)[0]
         prompt = frozen_cases.prompt(cid)
         is_code = fam in ("numeric", "test-repair")
-        is_tr = fam == "test-repair"
+        cfg = ollama_native.plan_academy_inference_budget(
+            prompt,
+            model=model,
+            role="tel99-evaluation",
+            state_root=state_dir,
+        )
         provider = OllamaNativeProvider(
             model=model,
-            timeout=420,
-            max_tokens=12288 if is_tr else 4096,
-            num_ctx=32768,
-            task_profile="academy_test_repair" if is_tr else "agent_text",
+            timeout=cfg["timeout"],
+            max_tokens=cfg["max_tokens"],
+            num_ctx=cfg["num_ctx"],
+            num_thread=cfg["num_thread"],
+            task_profile=cfg["task_profile"],
             keep_alive="0s",
             priority="background",
-            think="high" if is_tr else ("medium" if "qwen4" in model.lower() else True),
+            think=cfg["think"],
             coordination_state_root=state_dir,
         )
         t0 = time.monotonic()
@@ -138,21 +145,24 @@ def run_reception(
             "ok": bool(grade.get("ok")),
             "failed_checks": grade.get("failed_checks") or [],
             "seconds": round(time.monotonic() - t0, 2),
+            "request_params": dict(provider.last_request_params),
+            "budget": dict(cfg["budget"]),
             "metadata": dict(provider.last_metadata),
         })
 
-    # 2. Run 1 live Academy test_repair + 1 L2 adaptive slot verifying 12,288 budget & multi-model critique
+    # 2. Run 1 live Academy test_repair + 1 L2 adaptive slot verifying auto-tuned budget & multi-model critique
     def _call(role: str, prompt: str, *, model: str = model) -> clw._OllamaReply:
-        cfg = academy_night_rtx.classify_academy_prompt(prompt)
+        cfg = academy_night_rtx.classify_academy_prompt(prompt, model=model, role=role, state_root=state_dir)
         p = OllamaNativeProvider(
             model=model,
-            timeout=420,
+            timeout=cfg["timeout"],
             max_tokens=cfg["max_tokens"],
-            num_ctx=32768,
+            num_ctx=cfg["num_ctx"],
+            num_thread=cfg["num_thread"],
             task_profile=cfg["task_profile"],
             keep_alive="0s",
             priority="background",
-            think="high" if cfg["test_repair"] else ("medium" if cfg["deep"] and "qwen4" in model.lower() else False),
+            think=cfg["think"],
             coordination_state_root=state_dir,
         )
         out = p.complete(system=f"Tu es {role}, agent TEL99 autonome.", prompt=prompt, response_format=cfg["response_format"])
