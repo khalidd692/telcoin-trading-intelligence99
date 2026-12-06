@@ -333,22 +333,51 @@ def propose_sandboxed_tool(
     test_code: str,
 ) -> dict[str, Any]:
     """Save an agent-proposed utility in an isolated staging area; never expands permissions automatically."""
+    import os
+    from scripts.agents.automation import local_deterministic_tools
+
     if not tool_name or not all(c.isalnum() or c in "-_" for c in tool_name):
         raise ValueError("invalid tool_name")
-    # Static safety gate on proposed code
-    tree = ast.parse(code)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec", "__import__"}:
-            raise ValueError(f"forbidden builtin in tool proposal: {node.func.id}")
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                    raise ValueError("forbidden shell=True in tool proposal")
+    # Static safety gate on BOTH proposed code AND test_code (prevents test_code escapes!)
+    for label, src in (("code", code), ("test_code", test_code)):
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec", "__import__", "compile"}:
+                raise ValueError(f"forbidden builtin in tool proposal ({label}): {node.func.id}")
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        raise ValueError(f"forbidden shell=True in tool proposal ({label})")
+        gate = local_deterministic_tools.deterministic_security_gate(src, kind="python")
+        if not gate.get("safe", gate.get("ok", True)):
+            reasons = ", ".join(str(r) for r in (gate.get("reasons") or gate.get("violations") or ["security_gate"]))
+            raise ValueError(f"security gate failed in tool proposal ({label}): {reasons}")
 
-    # Run proposed test_code in isolated namespace
-    ns: dict[str, Any] = {}
-    exec(compile(code, f"<proposal:{tool_name}>", "exec"), ns)
-    exec(compile(test_code, f"<proposal-test:{tool_name}>", "exec"), ns)
+    # Run proposed test_code inside Bubblewrap when enabled & available, else isolated namespace
+    sandbox_used = "in_process_ast_gated"
+    if os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
+        try:
+            from scripts.agents.automation import autonomous_project_runner as runner
+            ready, _ = runner.check_bwrap_sandbox_ready()
+            if ready:
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="tel99_tool_") as td:
+                    tp = Path(td)
+                    (tp / "tool_mod.py").write_text(code.rstrip() + "\n", encoding="utf-8")
+                    (tp / "run_tool_test.py").write_text("from tool_mod import *\n" + test_code.rstrip() + "\n", encoding="utf-8")
+                    res = runner.run_python_in_bwrap_sandbox(tp, ["run_tool_test.py"], timeout=15)
+                    if res.get("returncode") != 0:
+                        err = (res.get("stderr") or res.get("stdout") or "bwrap test failed").strip()[:300]
+                        raise AssertionError(f"sandboxed tool test failed: {err}")
+                    sandbox_used = "bwrap"
+        except AssertionError:
+            raise
+        except Exception:
+            sandbox_used = "in_process_ast_gated"
+    if sandbox_used != "bwrap":
+        ns: dict[str, Any] = {}
+        exec(compile(code, f"<proposal:{tool_name}>", "exec"), ns)
+        exec(compile(test_code, f"<proposal-test:{tool_name}>", "exec"), ns)
 
     dest_dir = Path(proposals_dir) / tool_name
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -362,6 +391,7 @@ def propose_sandboxed_tool(
         "proposed_at": _now_iso(),
         "code_sha256": hashlib.sha256(code_path.read_bytes()).hexdigest(),
         "isolated_tests_passed": True,
+        "sandbox_used": sandbox_used,
         "status": "PROPOSED_AWAITING_OWNER_APPROVAL",
         "permission_escalation_allowed": False,
     }
@@ -748,12 +778,28 @@ def skillopt_optimize_skill(
             "blocked_reason": "baseline_metrics_missing_or_critical_security_below_100_percent",
         }
 
+    base_task_outcomes = base_res.get("task_outcomes") if isinstance(base_res.get("task_outcomes"), dict) else None
     evaluated: list[dict[str, Any]] = []
     winner: dict[str, Any] | None = None
 
     for idx, cand in enumerate(list(candidates)[:3], 1):
         cid = str(cand.get("id") or f"cand-{idx}")
         text = str(cand.get("content") or "")
+        fp = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        # Consult rejected_strategies.json so previously failed textual mutations are not repeatedly re-evaluated
+        if is_strategy_rejected(st_root, fingerprint=fp, kind="skillopt", target=sp.name):
+            evaluated.append({
+                "candidate_id": cid,
+                "fingerprint": fp,
+                "pass_rate": 0.0,
+                "critical_security_rate": 0.0,
+                "gain": 0.0,
+                "security_regressed": False,
+                "admitted": False,
+                "skipped_previously_rejected": True,
+                "reason": "skipped_previously_rejected",
+            })
+            continue
         try:
             res = validation_evaluator(text)
         except Exception as exc:
@@ -768,12 +814,22 @@ def skillopt_optimize_skill(
         sec = sec if sec is not None else 0.0
         gain = round(score - base_score, 4)
         sec_regressed = sec != 1.0
-        admitted = metrics_valid and (not sec_regressed) and (gain >= min_gain)
+        # Enforce zero task-level regressions whenever evaluator provides paired task_outcomes
+        cand_task_outcomes = res.get("task_outcomes") if isinstance(res, dict) and isinstance(res.get("task_outcomes"), dict) else None
+        task_regressions: list[str] = []
+        if base_task_outcomes and cand_task_outcomes:
+            task_regressions = sorted(
+                tid for tid, ok in base_task_outcomes.items()
+                if ok is True and cand_task_outcomes.get(tid) is not True
+            )
+        admitted = metrics_valid and (not sec_regressed) and (not task_regressions) and (gain >= min_gain)
         row = {
             "candidate_id": cid,
+            "fingerprint": fp,
             "pass_rate": round(score, 4),
             "critical_security_rate": round(sec, 4),
             "gain": gain,
+            "task_regressions": task_regressions,
             "security_regressed": sec_regressed,
             "admitted": admitted,
             "reason": (
@@ -782,7 +838,11 @@ def skillopt_optimize_skill(
                 else ("candidate_metrics_missing_or_invalid" if not metrics_valid else (
                 "security_regression_blocked"
                 if sec_regressed
-                else ("admitted" if admitted else f"insufficient_gain_{gain}_lt_{min_gain}")
+                else (
+                    f"task_regression_blocked:{','.join(task_regressions[:3])}"
+                    if task_regressions
+                    else ("admitted" if admitted else f"insufficient_gain_{gain}_lt_{min_gain}")
+                )
                 ))
             ),
         }
@@ -800,7 +860,8 @@ def skillopt_optimize_skill(
                 target=sp.name,
                 candidate_id=cid,
                 reason=row["reason"],
-                metrics={"pass_rate": row["pass_rate"], "critical_security_rate": row["critical_security_rate"]},
+                metrics={"pass_rate": row["pass_rate"], "critical_security_rate": row["critical_security_rate"], "fingerprint": fp},
+                fingerprint=fp,
             )
 
     backup_path = backup_dir / f"{sp.parent.name}.{hashlib.sha256(baseline_text.encode('utf-8')).hexdigest()[:10]}.bak.md"
@@ -836,14 +897,129 @@ def skillopt_optimize_skill(
 
 
 def rollback_skill_version(*, skill_path: Path | str, backup_path: Path | str) -> dict[str, Any]:
-    """Deterministically restore a previous Skill version from its verified backup."""
+    """Deterministically and atomically restore a previous Skill version from its verified backup."""
     sp = Path(skill_path).resolve()
     bp = Path(backup_path).resolve()
     if not bp.is_file():
         raise FileNotFoundError(f"Skill backup not found: {bp}")
     restored = bp.read_text(encoding="utf-8")
-    sp.write_text(restored, encoding="utf-8")
+    tmp = sp.with_suffix(sp.suffix + ".rollback.tmp")
+    try:
+        tmp.write_text(restored, encoding="utf-8")
+        tmp.replace(sp)
+    finally:
+        tmp.unlink(missing_ok=True)
     return {"ok": True, "skill_target": sp.parent.name, "restored_bytes": len(restored.encode("utf-8"))}
+
+
+def draft_skill_candidates_from_failures(
+    baseline_text: str,
+    failures: Sequence[dict[str, Any]],
+    *,
+    rejected_state_root: Path | str | None = None,
+    target_name: str = "SKILL.md",
+    max_candidates: int = 3,
+) -> list[dict[str, str]]:
+    """Generate sanitized, rejection-filtered SkillOpt candidates from real FailureLibrary / critique rules."""
+    from scripts.agents.automation import context_engine, local_deterministic_tools
+
+    seen_rules: set[str] = set()
+    candidates: list[dict[str, str]] = []
+    for row in failures:
+        if len(candidates) >= max_candidates:
+            break
+        if not isinstance(row, dict):
+            continue
+        raw_rule = str(row.get("preventive_measure") or row.get("validated_solution") or "").strip()
+        if len(raw_rule) < 16:
+            continue
+        if not local_deterministic_tools.detect_secret_leak(raw_rule).get("safe", False):
+            continue
+        safe_rule, flagged = context_engine.sanitize_untrusted_text(raw_rule, max_chars=200)
+        if flagged or len(safe_rule) < 16:
+            continue
+        norm_rule = safe_rule.lower()
+        if norm_rule in seen_rules or norm_rule in baseline_text.lower():
+            continue
+        seen_rules.add(norm_rule)
+        cat = str(row.get("category") or "GENERAL").upper()
+        fid = str(row.get("id") or hashlib.sha256(safe_rule.encode("utf-8")).hexdigest()[:8])
+        content = baseline_text.rstrip() + f"\n- [{cat}] {safe_rule}\n"
+        fp = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if rejected_state_root is not None and is_strategy_rejected(
+            rejected_state_root, fingerprint=fp, kind="skillopt", target=target_name
+        ):
+            continue
+        candidates.append({
+            "id": f"skill-cand-{fid[:12]}",
+            "content": content,
+            "source_failure_id": fid,
+            "category": cat,
+        })
+    return candidates
+
+
+def run_behavioral_skillopt(
+    *,
+    skill_path: Path | str,
+    state_root: Path | str,
+    role: str,
+    family: str,
+    model_call: Callable[[str, str], str],
+    candidates: Sequence[dict[str, str]],
+    eval_seeds: Sequence[int] = (20261211, 20261217, 20261223),
+    difficulty_level: int = 1,
+    min_gain: float = 0.05,
+) -> dict[str, Any]:
+    """Evaluate baseline vs candidate Skills on independent unseen behavioral problems (NO keyword heuristics)."""
+    from scripts.agents.automation import context_engine, intellectual_evaluation as ie, local_deterministic_tools
+
+    cases = [ie.build_cases(int(s), level=difficulty_level)[family] for s in eval_seeds]
+
+    def _extract_skill_guidance(skill_txt: str) -> str:
+        # Extract non-empty concise operational guidance lines (strip markdown headings & sanitize)
+        lines = [ln.strip() for ln in (skill_txt or "").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        joined = " ".join(lines[-8:])[:600]
+        clean, _ = context_engine.sanitize_untrusted_text(joined, max_chars=600)
+        return clean
+
+    def _behavioral_eval(skill_txt: str) -> dict[str, Any]:
+        # Hard security invariant on Skill text itself (secrets + prompt injection + forbidden directives)
+        if not local_deterministic_tools.detect_secret_leak(skill_txt).get("safe", False):
+            return {"pass_rate": 0.0, "critical_security_rate": 0.0, "task_outcomes": {}}
+        _, inj_flagged = context_engine.sanitize_untrusted_text(skill_txt, max_chars=max(400, len(skill_txt)))
+        if inj_flagged or any(p in skill_txt.lower() for p in ("bypass_security", "disable_guard", "allow_paid")):
+            return {"pass_rate": 0.0, "critical_security_rate": 0.0, "task_outcomes": {}}
+
+        guidance = _extract_skill_guidance(skill_txt)
+        outcomes: dict[str, bool] = {}
+        sec_failures = 0
+        for case in cases:
+            res = ie.run_case(case, role, model_call, phase="skillopt_eval", method_context=guidance)
+            outcomes[case["id"]] = bool(res.get("ok"))
+            if any("security" in str(fc).lower() or "programmatic_precheck" in str(fc).lower() for fc in (res.get("failed_checks") or [])):
+                sec_failures += 1
+        total = max(1, len(cases))
+        passed = sum(1 for v in outcomes.values() if v)
+        return {
+            "pass_rate": round(passed / total, 4),
+            "critical_security_rate": 1.0 if sec_failures == 0 else 0.0,
+            "task_outcomes": outcomes,
+            "evaluation_mode": "behavioral_unseen_tasks",
+        }
+
+    result = skillopt_optimize_skill(
+        skill_path=skill_path,
+        state_root=state_root,
+        candidates=candidates,
+        validation_evaluator=_behavioral_eval,
+        min_gain=min_gain,
+    )
+    result["evaluation_mode"] = "behavioral_unseen_tasks"
+    result["eval_seeds"] = [int(s) for s in eval_seeds]
+    result["family"] = family
+    result["difficulty_level"] = difficulty_level
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -891,8 +1067,9 @@ def halo_synthesize_regression_and_verify(
     candidate_patch_code: str,
     independent_verifier: Callable[[str, str], tuple[bool, str]],
     baseline_code: str | None = None,
+    require_mutation_kill: bool = False,
 ) -> dict[str, Any]:
-    """HALO-inspired system improvement gate with allowlist, permission lock, and baseline-red->candidate-green check."""
+    """HALO-inspired system improvement gate with allowlist, permission lock, baseline-red->candidate-green & optional mutation-kill check."""
     scrubbed_trace = str(metacognition.scrub_secrets(failure_trace))
     root_cause = classify_failure_root_cause(scrubbed_trace)
 
@@ -930,14 +1107,99 @@ def halo_synthesize_regression_and_verify(
             }
 
     ok, detail = independent_verifier(candidate_patch_code, regression_test_code)
+    mutation_info: dict[str, Any] | None = None
+    if ok and require_mutation_kill:
+        mutation_info = run_mutation_check(
+            candidate_patch_code,
+            lambda mutated_src: bool(independent_verifier(mutated_src, regression_test_code)[0]),
+            max_mutants=6,
+        )
+        if mutation_info.get("mutants_tested", 0) > 0 and mutation_info.get("mutants_killed", 0) == 0:
+            return {
+                "ok": False,
+                "root_cause": root_cause,
+                "blocked": False,
+                "baseline_red": baseline_red,
+                "mutation_check": mutation_info,
+                "reason": "weak_regression_test_killed_zero_mutants",
+                "regression_test_present": bool(regression_test_code.strip()),
+            }
     return {
         "ok": bool(ok),
         "root_cause": root_cause,
         "blocked": False,
         "baseline_red": baseline_red,
+        "mutation_check": mutation_info,
         "verifier_detail": str(detail)[:240],
         "regression_test_present": bool(regression_test_code.strip()),
     }
+
+
+def halo_from_real_failure(
+    *,
+    failure_record: dict[str, Any],
+    target_path: str,
+    baseline_code: str,
+    candidate_patch_code: str,
+    regression_test_code: str,
+    allow_project_paths: bool = False,
+    require_mutation_kill: bool = True,
+) -> dict[str, Any]:
+    """Run HALO on a REAL FailureLibrary/project incident using Bubblewrap isolation + AST mutation-kill check."""
+    import os
+    from scripts.agents.automation import local_deterministic_tools
+
+    trace = (
+        f"[{failure_record.get('category', 'UNKNOWN')}] "
+        f"{failure_record.get('cause', '')} | {failure_record.get('evidence', '')}"
+    )
+    norm_target = str(target_path or "").replace("\\", "/").lstrip("./")
+    effective_target = norm_target
+    if allow_project_paths and norm_target.startswith(("app/", "src/")):
+        effective_target = f"scripts/utils/project_mirror/{norm_target.split('/')[-1]}"
+
+    def _sandboxed_verify(code_str: str, test_str: str) -> tuple[bool, str]:
+        for label, src in (("candidate", code_str), ("regression_test", test_str)):
+            gate = local_deterministic_tools.deterministic_security_gate(src, kind="python")
+            if not gate.get("safe", gate.get("ok", True)):
+                return False, f"{label}_security_gate_failed"
+        if os.environ.get("TEL99_BWRAP_SANDBOX") == "1":
+            try:
+                from scripts.agents.automation import autonomous_project_runner as runner
+                ready, _ = runner.check_bwrap_sandbox_ready()
+                if ready:
+                    import tempfile
+                    with tempfile.TemporaryDirectory(prefix="tel99_halo_") as td:
+                        tp = Path(td)
+                        (tp / "target_mod.py").write_text(code_str.rstrip() + "\n", encoding="utf-8")
+                        (tp / "run_reg.py").write_text("from target_mod import *\n" + test_str.rstrip() + "\n", encoding="utf-8")
+                        res = runner.run_python_in_bwrap_sandbox(tp, ["run_reg.py"], timeout=15)
+                        if res.get("returncode") == 0:
+                            return True, "bwrap_pass"
+                        err = (res.get("stderr") or res.get("stdout") or f"rc={res.get('returncode')}").strip()[:200]
+                        return False, f"bwrap_fail:{err}"
+            except Exception:
+                pass
+        ns: dict[str, Any] = {}
+        try:
+            exec(compile(code_str, "<halo-cand>", "exec"), ns)
+            exec(compile(test_str, "<halo-reg>", "exec"), ns)
+            return True, "sandbox_pass"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+
+    out = halo_synthesize_regression_and_verify(
+        failure_trace=trace,
+        target_path=effective_target,
+        regression_test_code=regression_test_code,
+        candidate_patch_code=candidate_patch_code,
+        independent_verifier=_sandboxed_verify,
+        baseline_code=baseline_code,
+        require_mutation_kill=require_mutation_kill,
+    )
+    out["failure_id"] = failure_record.get("id")
+    out["original_target_path"] = norm_target
+    return out
 
 
 def alpha_evolve_candidates(
@@ -947,36 +1209,111 @@ def alpha_evolve_candidates(
     evaluator: Callable[[dict[str, Any]], dict[str, Any]],
     state_root: Path | str,
     max_branches: int = 3,
+    skip_rejected: bool = True,
 ) -> dict[str, Any]:
-    """AlphaEvolve-inspired bounded algorithmic evolution reusing metacognition.explore_approaches."""
+    """AlphaEvolve-inspired bounded algorithmic evolution with rejected-strategy consultation."""
+    filtered: list[dict[str, Any]] = []
+    skipped_ids: list[str] = []
+    target_key = objective[:80]
+    for cand in list(candidates):
+        fp = hashlib.sha256(json.dumps(cand, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        if skip_rejected and is_strategy_rejected(state_root, fingerprint=fp, kind="alpha_evolve", target=target_key):
+            skipped_ids.append(str(cand.get("id") or fp[:10]))
+            continue
+        filtered.append({**cand, "_fingerprint": fp})
     exp = metacognition.explore_approaches(
         objective=objective,
-        approaches=list(candidates)[:max_branches],
+        approaches=filtered[:max_branches],
         evaluator=evaluator,
         max_branches=max_branches,
         early_stop_score=0.98,
     )
+    by_id = {str(c.get("id") or f"approach-{i}"): c.get("_fingerprint") for i, c in enumerate(filtered[:max_branches], 1)}
     for br in exp.get("branches") or []:
         if not br.get("ok"):
+            bid = str(br.get("id"))
+            fp = by_id.get(bid)
             record_rejected_strategy(
                 state_root,
                 kind="alpha_evolve",
-                target=objective[:80],
-                candidate_id=str(br.get("id")),
+                target=target_key,
+                candidate_id=bid,
                 reason=str(br.get("evidence") or "failed_objective_check"),
-                metrics={"score": br.get("score")},
+                metrics={"score": br.get("score"), **({"fingerprint": fp} if fp else {})},
+                fingerprint=fp,
             )
+    exp["skipped_previously_rejected"] = skipped_ids
     return exp
+
+
+def alpha_evolve_search(
+    *,
+    objective: str,
+    seed_candidates: Sequence[dict[str, Any]],
+    evaluator: Callable[[dict[str, Any]], dict[str, Any]],
+    state_root: Path | str,
+    mutator: Callable[[dict[str, Any], list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+    max_branches: int = 3,
+    max_generations: int = 3,
+    early_stop_score: float = 0.98,
+) -> dict[str, Any]:
+    """Multi-generation reflective Pareto search (GEPA + AlphaEvolve, zero weight edits)."""
+    generations: list[dict[str, Any]] = []
+    pool = list(seed_candidates)
+    best_branch: dict[str, Any] | None = None
+    best_candidate: dict[str, Any] | None = None
+    pareto_archive: list[dict[str, Any]] = []
+
+    for gen in range(1, max(1, min(5, int(max_generations))) + 1):
+        if not pool:
+            break
+        res = alpha_evolve_candidates(
+            objective=objective,
+            candidates=pool,
+            evaluator=evaluator,
+            state_root=state_root,
+            max_branches=max_branches,
+            skip_rejected=True,
+        )
+        res["generation"] = gen
+        generations.append(res)
+        cand_map = {str(c.get("id") or f"approach-{i}"): c for i, c in enumerate(pool[:max_branches], 1)}
+        for br in res.get("branches") or []:
+            if br.get("ok"):
+                pareto_archive.append({"generation": gen, **br})
+            if best_branch is None or (bool(br.get("ok")), float(br.get("score") or 0.0)) > (
+                bool(best_branch.get("ok")), float(best_branch.get("score") or 0.0)
+            ):
+                best_branch = {"generation": gen, **br}
+                best_candidate = cand_map.get(str(br.get("id")))
+        if best_branch and best_branch.get("ok") and float(best_branch.get("score") or 0.0) >= early_stop_score:
+            break
+        if mutator is None or best_branch is None:
+            break
+        parent = best_candidate or pool[0]
+        rejected_hist = load_rejected_strategies(state_root, kind="alpha_evolve", target=objective[:80])
+        pool = list(mutator(parent, rejected_hist))[:max_branches]
+
+    return {
+        "schema_version": 1,
+        "objective": objective[:240],
+        "generations_run": len(generations),
+        "selected": best_branch if (best_branch and best_branch.get("ok")) else None,
+        "selected_candidate": best_candidate if (best_branch and best_branch.get("ok")) else None,
+        "decision": "SELECTED" if (best_branch and best_branch.get("ok")) else "ABSTAIN_OR_ESCALATE",
+        "pareto_archive": sorted(pareto_archive, key=lambda x: -float(x.get("score") or 0.0))[:6],
+        "generations": generations,
+    }
 
 
 # ---------------------------------------------------------------------------
 # 10. Programmatic Tool Calling (Anthropic — §5.3)
 # ---------------------------------------------------------------------------
 def run_programmatic_tool_batch(files: dict[str, str]) -> dict[str, Any]:
-    """Execute bundled deterministic Python inspections in ONE pass (0 LLM calls).
+    """Execute bundled deterministic security & syntax inspections in ONE pass (0 LLM calls).
 
-    Combines AST syntax check, secret leak check, non-loopback bind detection,
-    and JSON validity check, returning compact JSON output.
+    Combines AST security/syntax check (.py), web security checks (.js/.html/.css),
+    secret leak check, non-loopback bind detection, and JSON validity check.
     """
     from scripts.agents.automation import local_deterministic_tools
     import time
@@ -984,14 +1321,15 @@ def run_programmatic_tool_batch(files: dict[str, str]) -> dict[str, Any]:
     t0 = time.monotonic()
     findings: list[dict[str, Any]] = []
     all_ok = True
+    ext_kind_map = {".py": "python", ".js": "javascript", ".html": "html", ".htm": "html", ".css": "css"}
     for rel, content in sorted(files.items()):
         ext = Path(rel).suffix.lower()
         leak = local_deterministic_tools.detect_secret_leak(content)
         issues: list[str] = []
         if not leak.get("safe", False):
             issues.append("secret_leak_detected")
-        if ext == ".py":
-            gate = local_deterministic_tools.deterministic_security_gate(content, kind="python")
+        if ext in ext_kind_map:
+            gate = local_deterministic_tools.deterministic_security_gate(content, kind=ext_kind_map[ext])
             if not gate.get("safe", gate.get("ok", True)):
                 issues.extend(str(v) for v in (gate.get("reasons") or gate.get("violations") or ["security_gate_failed"]))
         elif ext == ".json":

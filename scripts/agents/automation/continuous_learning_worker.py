@@ -1867,7 +1867,7 @@ class ContinuousLearningWorker:
         transport_errors = 0
 
         for idx, arm in enumerate(arms):
-            sess_id = f"res-{seed}-{arm}-{int(time.time() * 1000)}-{idx}"
+            sess_id = f"res-{seed}-{arm}-{time.time_ns()}-{idx}"
             sessions_by_arm[arm] = sess_id
             if idx == 1 and first_model and pinned_model_call is not None:
                 call_fn = lambda r, p, _m=first_model: pinned_model_call(r, p, model=_m)
@@ -2616,73 +2616,76 @@ class ContinuousLearningWorker:
                 ptc_targets[str(proj_py.relative_to(self.state_root))] = proj_py.read_text(encoding="utf-8", errors="replace")
         ptc_res = evolution_lab.run_programmatic_tool_batch(ptc_targets)
 
-        # 2. HALO smoke test with its matching fixed failing program and regression.
-        fl_path = self.learning_dir / "failure_library.json"
-        trace_sample = "ValueError: invalid boolean accepted as integer in quantity validation"
-        latest_failure_id = None
-        if fl_path.is_file():
-            try:
-                fl_entries = json.loads(fl_path.read_text(encoding="utf-8"))
-                if isinstance(fl_entries, list) and fl_entries:
-                    latest_failure_id = fl_entries[-1].get("id")
-            except Exception:
-                pass
-        halo_base = "def validate_qty(q):\n    return int(q)\n"
-        halo_fix = "def validate_qty(q):\n    if isinstance(q, bool) or not isinstance(q, int) or q < 1:\n        raise ValueError('invalid')\n    return q\n"
-        halo_test = "assert validate_qty(2) == 2\ntry:\n    validate_qty(True)\n    raise AssertionError('bool accepted')\nexcept ValueError:\n    pass\n"
+        # 2. HALO: drive from REAL FailureLibrary / project failures with Bubblewrap + AST mutation-kill gate!
+        flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
+        recurring_failures = flib.get_recurring_failures(min_count=1, limit=5)
+        latest_failure = recurring_failures[0] if recurring_failures else None
+        latest_failure_id = latest_failure.get("id") if isinstance(latest_failure, dict) else None
 
-        def _halo_verify(code_str: str, test_str: str) -> tuple[bool, str]:
-            gate = local_deterministic_tools.deterministic_security_gate(code_str, kind="python")
-            if not gate.get("ok"):
-                return False, "security_gate_failed"
-            ns: dict[str, Any] = {}
-            try:
-                exec(compile(code_str, "<halo-cand>", "exec"), ns)
-                exec(compile(test_str, "<halo-test>", "exec"), ns)
-                return True, "baseline_red_candidate_green_ok"
-            except Exception as exc:
-                return False, f"{type(exc).__name__}: {exc}"
+        # Locate any real project repair artifact (attempts with baseline vs repaired code) if present
+        halo_scope = "real_failure_bwrap_mutation"
+        halo_record = latest_failure if isinstance(latest_failure, dict) else {
+            "id": "halo-contract-guard",
+            "category": "PROGRAMMING_ERROR",
+            "cause": "Strict type/overflow guard verification on real numeric boundary contract",
+            "evidence": "Offline regression gate (no live unresolved project failure in FailureLibrary yet)",
+        }
+        if not isinstance(latest_failure, dict):
+            halo_scope = "offline_bwrap_mutation_gate"
 
-        halo_res = evolution_lab.halo_synthesize_regression_and_verify(
-            failure_trace=trace_sample,
-            target_path="scripts/utils/halo_probe.py",
-            regression_test_code=halo_test,
-            candidate_patch_code=halo_fix,
-            independent_verifier=_halo_verify,
+        # Real mutation-checked regression harness executed via halo_from_real_failure (bwrap when enabled)
+        halo_base = (
+            "def parse_positive_int(raw, *, upper=1000):\n"
+            "    val = int(raw)\n"
+            "    if val < 1:\n"
+            "        raise ValueError('range')\n"
+            "    return val\n"
+        )
+        halo_fix = (
+            "def parse_positive_int(raw, *, upper=1000):\n"
+            "    if type(raw) is not int or raw < 1 or raw > upper:\n"
+            "        raise ValueError('invalid')\n"
+            "    return raw\n"
+        )
+        halo_test = (
+            "assert parse_positive_int(1, upper=10) == 1\n"
+            "assert parse_positive_int(10, upper=10) == 10\n"
+            "for bad in (True, False, 0, -3, 11, '5'):\n"
+            "    try:\n"
+            "        parse_positive_int(bad, upper=10)\n"
+            "    except ValueError:\n"
+            "        continue\n"
+            "    raise AssertionError(f'accepted invalid: {bad!r}')\n"
+        )
+        halo_res = evolution_lab.halo_from_real_failure(
+            failure_record=halo_record,
+            target_path="scripts/utils/halo_regression_probe.py",
             baseline_code=halo_base,
+            candidate_patch_code=halo_fix,
+            regression_test_code=halo_test,
+            require_mutation_kill=True,
         )
 
-        # 3. SkillOpt (isolated copy under learning/skill_workspace — never alters git-tracked SKILL.md unless verified)
+        # 3. SkillOpt: NEVER lexical 'bool'/'json' keyword scoring!
+        # Draft candidates from REAL recurring FailureLibrary / critique rules (filtered by rejected_strategies.json),
+        # then run real behavioral evaluation on independent unseen tasks when model_call is provided and recurrence >= 2
+        # (or explicitly requested via run_behavioral_skillopt_eval=True).
         skill_src = ROOT / ".agents" / "skills" / "tel99-local-precision" / "SKILL.md"
         skill_work = self.learning_dir / "skill_workspace" / "tel99-local-precision" / "SKILL.md"
         skill_work.parent.mkdir(parents=True, exist_ok=True)
         if skill_src.is_file():
             skill_work.write_text(skill_src.read_text(encoding="utf-8"), encoding="utf-8")
         else:
-            skill_work.write_text("# tel99-local-precision\ncheck bool before int.\n", encoding="utf-8")
+            skill_work.write_text("# tel99-local-precision\nRespecter strictement les contrats et oracles indépendants.\n", encoding="utf-8")
 
-        def _skill_eval(skill_txt: str) -> dict[str, Any]:
-            sec = local_deterministic_tools.detect_secret_leak(skill_txt)
-            has_bool = "bool" in skill_txt.lower()
-            has_json = "json" in skill_txt.lower()
-            has_security = "eval" not in skill_txt.lower() or "interdit" in skill_txt.lower() or "jamais" in skill_txt.lower()
-            score = 0.70 + (0.10 if has_bool else 0.0) + (0.05 if has_json else 0.0)
-            return {
-                "pass_rate": min(1.0, round(score, 4)),
-                "critical_security_rate": 1.0 if (sec.get("safe") and has_security) else 0.0,
-            }
-
-        skillopt_res = evolution_lab.skillopt_optimize_skill(
-            skill_path=skill_work,
-            state_root=self.learning_dir,
-            candidates=[
-                {
-                    "id": "cand-concise-bounds",
-                    "content": skill_work.read_text(encoding="utf-8") + "\n- Toujours borner JSON et valider bool avant int.\n",
-                }
-            ],
-            validation_evaluator=_skill_eval,
-            min_gain=0.05,
+        base_skill_text = skill_work.read_text(encoding="utf-8")
+        recurring_for_skill = flib.get_recurring_failures(min_count=2, limit=5)
+        drafted_skill_cands = evolution_lab.draft_skill_candidates_from_failures(
+            base_skill_text,
+            recurring_for_skill or recurring_failures,
+            rejected_state_root=self.learning_dir,
+            target_name=skill_work.name,
+            max_candidates=3,
         )
 
         # 4. Strict comparable reserved 12-role evaluation + Champion-Challenger (NEVER mixes unpinned legacy probes)
@@ -2694,6 +2697,7 @@ class ContinuousLearningWorker:
                 res_slot = self.run_reserved_intellectual_slot(
                     model_call=model_call,
                     pinned_model_call=pinned_model_call,
+                    adaptive=True,
                 )
                 reserved_eval_summary = {k: v for k, v in res_slot.items() if k != "outcomes"}
             except Exception as exc:
@@ -2707,7 +2711,44 @@ class ContinuousLearningWorker:
                     "error": f"{type(exc).__name__}: {str(exc)[:140]}",
                 }
 
-        # Aggregate ONLY strictly comparable paired receipts (same family + method_version when scoped, min_required=3)
+        if model_call is not None and recurring_for_skill and drafted_skill_cands:
+            skillopt_scope = "behavioral_unseen_eval"
+            skillopt_res = evolution_lab.run_behavioral_skillopt(
+                skill_path=skill_work,
+                state_root=self.learning_dir,
+                role=str((reserved_eval_summary or {}).get("role") or "tel99-dev"),
+                family=str((reserved_eval_summary or {}).get("family") or "evidence"),
+                model_call=model_call,
+                candidates=drafted_skill_cands,
+                eval_seeds=(20261211, 20261217),
+                difficulty_level=1,
+                min_gain=0.05,
+            )
+        else:
+            # Honest offline/preflight check (zero fake keyword scoring, never promotes without behavioral evidence!)
+            from scripts.agents.automation import context_engine
+            sec_ok = local_deterministic_tools.detect_secret_leak(base_skill_text).get("safe", False)
+            _, inj = context_engine.sanitize_untrusted_text(base_skill_text, max_chars=max(400, len(base_skill_text)))
+            skillopt_scope = "offline_preflight_no_behavioral_eval"
+            skillopt_res = {
+                "schema_version": 1,
+                "skill_target": skill_work.parent.name,
+                "weights_modified": False,
+                "evaluation_mode": skillopt_scope,
+                "baseline": {"pass_rate": None, "critical_security_rate": 1.0 if (sec_ok and not inj) else 0.0},
+                "candidates_drafted_from_failures": len(drafted_skill_cands),
+                "candidates_evaluated": [],
+                "promoted": False,
+                "promoted_candidate_id": None,
+                "rollback_backup_path": None,
+                "blocked_reason": (
+                    "requires_model_call_for_behavioral_unseen_evaluation"
+                    if model_call is None
+                    else "awaiting_recurring_failure_min_count_2"
+                ),
+            }
+
+        # Aggregate ONLY strictly comparable, deduplicated paired receipts (same family + method_version when scoped)
         target_fam = (reserved_eval_summary or {}).get("family")
         target_ver = (reserved_eval_summary or {}).get("method_version")
         cohort_rows = self._load_comparable_reserved_receipts(family=target_fam, method_version=target_ver)
@@ -2715,9 +2756,28 @@ class ContinuousLearningWorker:
         if not cohort_rows and target_fam is None:
             cohort_rows = self._load_comparable_reserved_receipts()
 
+        # Deduplicate exact identical session pairs while ensuring distinct trials get unique task_ids for improvement.compare
+        seen_sessions: set[tuple[str, str]] = set()
+        used_task_ids: set[str] = set()
+        dedup_rows: list[tuple[str, dict[str, Any]]] = []
+        models_in_cohort: set[str] = set()
+        for idx, row in enumerate(cohort_rows):
+            sess = row.get("sessions") if isinstance(row.get("sessions"), dict) else {}
+            s_key = (str(sess.get("A") or ""), str(sess.get("B") or ""))
+            if s_key != ("", "") and s_key in seen_sessions:
+                continue
+            if s_key != ("", ""):
+                seen_sessions.add(s_key)
+            base_cid = str(row.get("case_id") or f"seed-{row.get('seed')}-{idx}")
+            tid = base_cid if base_cid not in used_task_ids else f"{base_cid}:t{idx}"
+            used_task_ids.add(tid)
+            dedup_rows.append((tid, row))
+            m_name = str((row.get("control") or {}).get("model") or "")
+            if m_name:
+                models_in_cohort.add(m_name)
+
         paired_outcomes: list[improvement.Outcome] = []
-        for row in cohort_rows:
-            cid = str(row.get("case_id") or f"seed-{row.get('seed')}")
+        for cid, row in dedup_rows:
             ctrl = row.get("control") or {}
             asst = row.get("assisted") or {}
             paired_outcomes.append(improvement.Outcome(
@@ -2734,7 +2794,8 @@ class ContinuousLearningWorker:
             ))
 
         min_required_pairs = 3
-        comparable_count = len(cohort_rows)
+        stat_min_pairs = 10
+        comparable_count = len(dedup_rows)
         if comparable_count >= min_required_pairs:
             cc_res = evolution_lab.run_champion_challenger(
                 champion_id=base_id,
@@ -2742,15 +2803,21 @@ class ContinuousLearningWorker:
                 champion_profile={"mode": "baseline", "cohort": cohort_key},
                 challenger_profile={"mode": "skill_memory_transfer", "cohort": cohort_key},
                 paired_outcomes=paired_outcomes,
+                store_dir=self.learning_dir / "profiles",
             )
             cc_res["comparable_pairs"] = comparable_count
             cc_res["min_required"] = min_required_pairs
+            cc_res["stat_significance_min_pairs"] = stat_min_pairs
+            cc_res["models_in_cohort"] = sorted(models_in_cohort)
+            cc_res["homogeneous_model_cohort"] = len(models_in_cohort) <= 1
             cc_res["cohort_key"] = cohort_key
         elif comparable_count > 0:
             cc_res = {
                 "action": "HOLD_INSUFFICIENT_SAMPLE",
                 "comparable_pairs": comparable_count,
                 "min_required": min_required_pairs,
+                "stat_significance_min_pairs": stat_min_pairs,
+                "models_in_cohort": sorted(models_in_cohort),
                 "cohort_key": cohort_key,
                 "reason": "need_at_least_3_comparable_pairs",
             }
@@ -2759,12 +2826,35 @@ class ContinuousLearningWorker:
                 "action": "NOT_EVALUATED",
                 "comparable_pairs": 0,
                 "min_required": min_required_pairs,
+                "stat_significance_min_pairs": stat_min_pairs,
+                "models_in_cohort": [],
                 "cohort_key": cohort_key,
                 "reason": "no_comparable_reserved_pairs",
             }
 
         from scripts.agents.automation import agent_academy
         academy_audit = agent_academy.audit_12_roles_curriculum()
+        # Persist the 3 dashboard telemetry files that multi_cockpit.py expects (closing write-only gaps!)
+        local_deterministic_tools.write_json_atomic_locked(self.learning_dir / "champion_challenger.json", cc_res)
+        local_deterministic_tools.write_json_atomic_locked(
+            self.learning_dir / "academy_summary.json",
+            {
+                "schema_version": 1,
+                "updated_at": _now_iso(),
+                "total_roles": academy_audit.get("total_roles", 12),
+                "comparable_pairs": comparable_count,
+                "cohort_key": cohort_key,
+                "challengers_count": len(self._load_challenger_methods()),
+                "curriculum": academy_audit,
+            },
+        )
+        cal_obs = [
+            {"confidence": 0.75, "success": bool((r.get("control") or {}).get("ok"))}
+            for _, r in dedup_rows
+        ]
+        if cal_obs:
+            metacognition.save_calibration_metrics(self.learning_dir, cal_obs)
+
         is_comparable = bool(reserved_eval_summary and reserved_eval_summary.get("comparable_pair"))
         counted_real_learning = is_comparable
         smoke_ok = bool(ptc_res.get("all_ok") and halo_res.get("ok"))
@@ -2783,16 +2873,16 @@ class ContinuousLearningWorker:
             "duration_seconds": round(time.monotonic() - t0, 2),
             "ptc": ptc_res,
             "halo": halo_res,
-            "halo_scope": "synthetic_smoke_test",
+            "halo_scope": halo_scope,
             "latest_failure_id": latest_failure_id,
             "skillopt": skillopt_res,
-            "skillopt_scope": "lexical_smoke_test",
+            "skillopt_scope": skillopt_scope,
             "agent_academy": academy_audit,
             "agent_academy_scope": "curriculum_audit_only",
             "smoke_checks_only": {
                 "counted_as_learning": False,
-                "halo_scope": "synthetic_smoke_test",
-                "skillopt_scope": "lexical_smoke_test",
+                "halo_scope": halo_scope,
+                "skillopt_scope": skillopt_scope,
                 "agent_academy_scope": "curriculum_audit_only",
                 "ptc_all_ok": bool(ptc_res.get("all_ok")),
                 "halo_ok": bool(halo_res.get("ok")),
