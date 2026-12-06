@@ -1883,7 +1883,7 @@ class ContinuousLearningWorker:
                     method_context=method if arm == "B" else "",
                     trajectory_dir=self.learning_dir,
                 )
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt) as exc:
                 if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
                     # Persist partial arm before propagating deadline/interrupt (zero oracle leakage)
                     rec = {
@@ -1898,6 +1898,7 @@ class ContinuousLearningWorker:
                         "case_id": case["id"], "seed": seed, "order": order,
                         "options_sha256": options_fingerprint, "method_version": method_version,
                         "method_sha256": method_sha, "comparable_pair": False, "paired_model": False,
+                        "request_parity": "unattested",
                         "observed_gain": False, "regression": False, "transport_errors": transport_errors,
                         "control": receipts_by_arm.get("A"), "assisted": receipts_by_arm.get("B"),
                     }
@@ -1925,8 +1926,10 @@ class ContinuousLearningWorker:
         rec_b = receipts_by_arm.get("B") or {"status": "NOT_RUN", "ok": False, "model": None, "failed_checks": ["not_run"]}
         valid_verdicts = {"VERIFIED", "FAILED_VERIFICATION"}
         paired_model = bool(rec_a.get("model") and rec_a.get("model") == rec_b.get("model"))
+        request_parity = _reserved_request_parity(rec_a, rec_b)
         comparable_pair = bool(
             paired_model
+            and request_parity == "matched"
             and rec_a.get("status") in valid_verdicts
             and rec_b.get("status") in valid_verdicts
             and bool(method)
@@ -1973,13 +1976,14 @@ class ContinuousLearningWorker:
             "attempted_arms": attempted_arms,
             "transport_errors": transport_errors,
             "paired_model": paired_model,
+            "request_parity": request_parity,
             "comparable_pair": comparable_pair,
             "already_competent": already_competent,
             "observed_gain": observed_gain,
             "regression": regression,
             "both_failed": both_failed,
-            "control": {k: rec_a.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
-            "assisted": {k: rec_b.get(k) for k in ("status", "ok", "model", "failed_checks", "seconds", "response_sha256")},
+            "control": {k: rec_a.get(k) for k in _RESERVED_ARM_FIELDS},
+            "assisted": {k: rec_b.get(k) for k in _RESERVED_ARM_FIELDS},
         }
         rec_path = self.learning_dir / "reserved_eval_receipts.jsonl"
         rec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2009,6 +2013,7 @@ class ContinuousLearningWorker:
             "attempted_arms": attempted_arms,
             "transport_errors": transport_errors,
             "comparable_pair": comparable_pair,
+            "request_parity": request_parity,
             "role": role,
             "family": family,
             "difficulty_level": eff_level,
@@ -2502,9 +2507,12 @@ class ContinuousLearningWorker:
                     continue
                 if not isinstance(row, dict):
                     continue
-                if not row.get("comparable_pair"):
+                if row.get("comparable_pair") is not True or row.get("request_parity") != "matched":
                     continue
-                if int(row.get("transport_errors") or 0) > 0:
+                control, assisted = row.get("control"), row.get("assisted")
+                if not isinstance(control, dict) or not isinstance(assisted, dict):
+                    continue
+                if _reserved_request_parity(control, assisted) != "matched" or row.get("transport_errors") != 0:
                     continue
                 if family and row.get("family") != family:
                     continue
@@ -4150,10 +4158,27 @@ def _verify_callable_contract(
 
 
 class _OllamaReply(str):
-    def __new__(cls, text: str, model: str):
+    def __new__(cls, text: str, model: str, *, request_settings_sha256: str | None = None):
         reply = super().__new__(cls, text)
         reply.model = model
+        reply.request_settings_sha256 = request_settings_sha256
         return reply
+
+
+_RESERVED_ARM_FIELDS = (
+    "status", "ok", "model", "failed_checks", "seconds", "response_sha256",
+    "prompt_sha256", "request_settings_sha256", "confidence",
+)
+
+
+def _reserved_request_parity(control: dict[str, Any], assisted: dict[str, Any]) -> str:
+    a = control.get("request_settings_sha256")
+    b = assisted.get("request_settings_sha256")
+    if a is None and b is None:
+        return "unattested"
+    if isinstance(a, str) and a == b and re.fullmatch(r"[a-f0-9]{64}", a):
+        return "matched"
+    return "mismatched"
 
 
 def _recall_verified_methods(prompt: str, *, state_root: Path | None = None, max_chars: int = 800) -> str:
@@ -4203,12 +4228,13 @@ def _ollama_model_call(
     exclude_families: Sequence[str] = (),
     state_root: Path | None = None,
 ) -> str:
-    from scripts.agents.automation import mentor_curriculum, provider_router
+    from scripts.agents.automation import intellectual_evaluation, mentor_curriculum, provider_router
 
     station = os.environ.get("TEL99_STATION_RTX") == "1"
     chosen_model = model
     explicit = bool(chosen_model and chosen_model != "auto")
     low_p = prompt.lower()
+    reserved_family = intellectual_evaluation.RESERVED_FAMILY.get()
     base_plan = ollama_native.plan_academy_inference_budget(
         prompt,
         model=str(chosen_model or "auto"),
@@ -4217,19 +4243,27 @@ def _ollama_model_call(
         state_root=state_root,
         station_rtx=station,
     )
-    is_json_discovery = bool(base_plan["critique"] or base_plan["reserved"] or base_plan["prompt_kind"] == "json_generic" or force_no_think)
-    is_test_repair = bool(base_plan["test_repair"])
-    explicit_code_req = bool(base_plan["coding"])
-    is_code = (not is_json_discovery) and (not base_plan["practice"]) and (
-        explicit_code_req or (mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p)
-    )
-    is_concise_council = bool(base_plan["prompt_kind"] == "concise_council") and (not is_json_discovery)
-    needs_deep_r1 = (
-        (not is_json_discovery)
-        and (not is_concise_council)
-        and role in ("tel99-security", "security", "tel99-evaluation", "evaluation")
-        and any(tok in low_p for tok in ("vulnérab", "exploit", "injection", "audit sécurité", "confidenti", "trading", "backtest"))
-    )
+    if reserved_family is not None:
+        is_json_discovery = reserved_family not in intellectual_evaluation.CODE_FAMILIES
+        is_test_repair = reserved_family == "test_repair"
+        explicit_code_req = reserved_family in intellectual_evaluation.CODE_FAMILIES
+        is_code = explicit_code_req
+        is_concise_council = False
+        needs_deep_r1 = False
+    else:
+        is_json_discovery = bool(base_plan["critique"] or base_plan["reserved"] or base_plan["prompt_kind"] == "json_generic" or force_no_think)
+        is_test_repair = bool(base_plan["test_repair"])
+        explicit_code_req = bool(base_plan["coding"])
+        is_code = (not is_json_discovery) and (not base_plan["practice"]) and (
+            explicit_code_req or (mentor_curriculum.is_code_objective(prompt, role) and "en français" not in low_p)
+        )
+        is_concise_council = bool(base_plan["prompt_kind"] == "concise_council") and (not is_json_discovery)
+        needs_deep_r1 = (
+            (not is_json_discovery)
+            and (not is_concise_council)
+            and role in ("tel99-security", "security", "tel99-evaluation", "evaluation")
+            and any(tok in low_p for tok in ("vulnérab", "exploit", "injection", "audit sécurité", "confidenti", "trading", "backtest"))
+        )
     base_excl = list(exclude_models)
     if not explicit and not station and not needs_deep_r1 and "deepseek-r1:14b" not in base_excl:
         base_excl.append("deepseek-r1:14b")
@@ -4249,12 +4283,15 @@ def _ollama_model_call(
             elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
                 chosen_model = "ministral-3:8b"
     # STATION_RTX_JSON_SCHEMA
-    reserved = bool(station and base_plan["reserved"] and base_plan["has_dossier_prefix"])
+    reserved = bool(
+        (reserved_family is not None and is_json_discovery and station)
+        or (station and base_plan["reserved"] and base_plan["has_dossier_prefix"])
+    )
 
-    # Never double-inject MemoryStore recall when an explicit A/B evaluation procedure is already being tested
+    # Never inject implicit MemoryStore recall during any reserved A/B or autonomous retention trial!
     method_hint = (
         _recall_verified_methods(prompt, state_root=state_root)
-        if (not reserved and (is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
+        if (reserved_family is None and not reserved and (is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
         else ""
     )
     if is_json_discovery:
@@ -4281,7 +4318,7 @@ def _ollama_model_call(
         )
 
     candidates = [chosen_model]
-    if not explicit:
+    if not explicit and reserved_family is None:
         fb_excl = [chosen_model, *base_excl]
         fb_model, _ = provider_router.resolve_local_model_for_role(role, exclude=tuple(fb_excl))
         if fb_model and fb_model not in candidates:
@@ -4298,7 +4335,7 @@ def _ollama_model_call(
             station_rtx=station,
         )
         # Preserve mentor_curriculum code classification on non-RTX when prompt lacks explicit "Return only..." marker
-        if not station and is_code and not cand_plan["coding"]:
+        if not station and is_code and (reserved_family is not None or not cand_plan["coding"]):
             cand_profile = "large_module" if any(tag in str(cand) for tag in ("12b", "14b")) else "module"
             cand_budget = ollama_native.compute_adaptive_budget(
                 str(cand),
@@ -4312,7 +4349,10 @@ def _ollama_model_call(
             cand_num_ctx = cand_budget["num_ctx"]
             cand_num_thread = cand_budget["num_thread"]
         else:
-            cand_profile = cand_plan["task_profile"]
+            cand_profile = (
+                "academy_test_repair" if (station and is_test_repair)
+                else ("agent_text" if (reserved_family is not None and is_json_discovery) else cand_plan["task_profile"])
+            )
             cand_max_tok = cand_plan["max_tokens"]
             cand_timeout = cand_plan["timeout"]
             cand_num_ctx = cand_plan["num_ctx"]
@@ -4320,9 +4360,13 @@ def _ollama_model_call(
         is_deep_prompt = (not is_code) and (not is_json_discovery) and (not is_concise_council) and (needs_deep_r1 or "diagnostic" in low_p)
         cand_think: bool | str | None = cand_plan["think"] if station else (None if is_deep_prompt else False)
         resp_fmt = (
-            cand_plan["response_format"]
-            if (reserved or (station and cand_plan["critique"]))
-            else ("json" if is_json_discovery else None)
+            ollama_native.ACADEMY_RESERVED_SCHEMA
+            if (reserved and is_json_discovery)
+            else (
+                cand_plan["response_format"]
+                if (reserved_family is None and station and cand_plan["critique"])
+                else ("json" if is_json_discovery else None)
+            )
         )
         try:
             provider = ollama_native.OllamaNativeProvider(
@@ -4345,12 +4389,21 @@ def _ollama_model_call(
             meta = dict(provider.last_metadata or {})
             if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():
                 raise RuntimeError(f"incomplete_or_truncated_reply:{meta.get('done_reason')}")
+            if reserved_family is not None and meta.get("done_reason") != "stop":
+                raise RuntimeError("reserved_reply_completion_unconfirmed")
             if is_concise_council:
                 body, separator, terminal = out.rstrip().rpartition("\n")
                 if not separator or terminal.strip() != "FIN_CONTRIBUTION" or not body.strip():
                     raise RuntimeError("incomplete_or_truncated_reply:missing_terminal_marker")
                 out = body.rstrip()
-            return _OllamaReply(out, cand)
+            return _OllamaReply(
+                out,
+                cand,
+                request_settings_sha256=(
+                    (getattr(provider, "last_request_settings_sha256", None) or "")
+                    if reserved_family is not None else None
+                ),
+            )
         except Exception as exc:
             if "thermal_headroom_unconfirmed" in str(exc) or "thermal_sensor_unavailable" in str(exc):
                 raise

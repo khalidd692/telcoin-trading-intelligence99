@@ -6,6 +6,7 @@ completion; the separate Docker verifier decides whether to accept it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -717,12 +718,14 @@ class OllamaNativeProvider:
         self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, max_tokens * 32))
         self.last_metadata = {}
         self.last_request_params = {}
+        self.last_request_settings_sha256: str | None = None
 
     def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
         from contextlib import nullcontext
 
         self.last_metadata = {}
         self.last_request_params = {}
+        self.last_request_settings_sha256 = None
         if self.priority == "background":
             _wait_for_thermal_headroom(max_wait_s=120.0)
         payload = {
@@ -894,6 +897,12 @@ class OllamaNativeProvider:
             "eval_count": count,
             "thinking_present": bool(result.get("thinking") or think_info.get("thinking_present")),
         }
+        settings = {key: value for key, value in payload.items() if key != "prompt"}
+        settings["task_profile"] = self.task_profile
+        settings["timeout_limit"] = self.timeout
+        self.last_request_settings_sha256 = hashlib.sha256(
+            json.dumps(settings, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         for field in ("load_duration", "prompt_eval_duration", "eval_duration"):
             duration = result.get(field)
             if type(duration) is int and 0 <= duration <= 86_400_000_000_000:

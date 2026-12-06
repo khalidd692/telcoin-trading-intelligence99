@@ -251,7 +251,7 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                         coordination_state_root=w.state_root,
                     )
                     out = p.complete(system=f"Tu es {role}.", prompt=prompt, response_format=cfg["response_format"])
-                    return worker._OllamaReply(out, model)
+                    return worker._OllamaReply(out, model, request_settings_sha256=p.last_request_settings_sha256)
 
                 w.run_pedagogical_learning_cycle(
                     model_call=_e2e_call,
@@ -487,6 +487,7 @@ class RetentionAndClosedEvolutionLoopTests(unittest.TestCase):
                     "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
                     "failed_checks": [] if method_context else ["oracle"],
                     "seconds": 0.05, "response_sha256": "b" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(ie, "run_case", side_effect=stub_needs_hint):
@@ -548,6 +549,7 @@ class RetentionAndClosedEvolutionLoopTests(unittest.TestCase):
                     "status": "VERIFIED" if ok else "FAILED_VERIFICATION",
                     "failed_checks": [] if ok else ["extra_answer_fields"],
                     "seconds": 0.05, "response_sha256": "c" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(ie, "run_case", side_effect=stub_reg):

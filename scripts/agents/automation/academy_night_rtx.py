@@ -192,7 +192,11 @@ def run_session(
             )
             if meta.get("done_reason") != "stop" or meta.get("thinking_incomplete") or not answer.strip():
                 raise RuntimeError(f"Generation incomplete : {meta}")
-            return clw._OllamaReply(answer, model)
+            return clw._OllamaReply(
+                answer,
+                model,
+                request_settings_sha256=getattr(provider, "last_request_settings_sha256", None),
+            )
         except Exception as exc:
             log(
                 "erreurs.jsonl",

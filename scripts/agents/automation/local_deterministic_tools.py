@@ -511,3 +511,47 @@ def locked_json_update(
         tmp.write_text(json.dumps(updated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, dest)
     return updated
+
+
+def evaluate_contract_replay(
+    payload: dict[str, Any] | str,
+    *,
+    mode: str = "search",
+    strategy: str | None = None,
+    budget: int = 512,
+) -> dict[str, Any]:
+    """Programmatic zero-LLM bridge to Codex's verified deterministic contract reasoning engine.
+
+    Supports ``mode="search"`` (strategies: exhaustive, selective, projected),
+    ``mode="clarify"``, and ``mode="plan"`` (strategies: uniform, heuristic A* + h_max).
+    Enforces strict 64 KiB input, <= 24 events, <= 128 facts, and <= 20,000 expansion bounds.
+    """
+    from scripts.agents.research import contract_model, contract_plan, contract_replay, contract_search
+
+    try:
+        if isinstance(payload, str):
+            raw_bytes = payload.encode("utf-8")
+            if len(raw_bytes) > contract_replay.MAX_INPUT_BYTES:
+                raise ValueError(f"input exceeds {contract_replay.MAX_INPUT_BYTES} bytes")
+            data = json.loads(payload, object_pairs_hook=contract_replay._unique_fields)
+        elif isinstance(payload, dict):
+            serialized = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            if len(serialized) > contract_replay.MAX_INPUT_BYTES:
+                raise ValueError(f"input exceeds {contract_replay.MAX_INPUT_BYTES} bytes")
+            data = payload
+        else:
+            raise ValueError("payload must be a JSON string or dict")
+
+        norm_mode = str(mode or "search").strip().lower()
+        if norm_mode == "search":
+            strat = strategy or "projected"
+            return contract_search.search(contract_model.parse_contract(data), strategy=strat, budget=budget)
+        if norm_mode == "clarify":
+            return contract_replay.clarification(contract_model.parse_contract(data), budget=budget)
+        if norm_mode == "plan":
+            strat = strategy or "heuristic"
+            return contract_plan.plan_workload(data, strategy=strat, budget=budget)
+        raise ValueError(f"unsupported contract_replay mode: {mode!r}")
+    except (ValueError, TypeError, RecursionError) as exc:
+        return {"status": "invalid", "error": str(exc)}
+

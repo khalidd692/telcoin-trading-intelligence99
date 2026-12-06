@@ -1,6 +1,7 @@
 """Reserved TEL99 Academy exercises. Providers and state directories are supplied by the verifier."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import random
@@ -10,6 +11,8 @@ from scripts.agents.automation import agent_academy, evolution_lab, learning_mis
 
 
 FAMILIES = ("transfer", "test_repair", "evidence", "audit", "plan")
+RESERVED_FAMILY: ContextVar[str | None] = ContextVar("reserved_intellectual_family", default=None)
+CODE_FAMILIES = {"transfer", "test_repair"}
 DIFFICULTY_LEVELS = (1, 2, 3, 4)
 CSV_REFERENCE = '''import csv
 
@@ -1089,17 +1092,34 @@ def run_case(
     method_context: str = "", trajectory_dir: Path | None = None,
 ) -> dict:
     """Grade one synchronous, first-attempt trial. No provider or credentials are selected here."""
-    code_task = case["family"] in ("transfer", "test_repair")
+    if phase in ("reserved_control", "retention_autonomous") and method_context:
+        raise ValueError("a reserved control trial cannot receive a method")
+    code_task = case["family"] in CODE_FAMILIES
     row = {"id": case["id"], "family": case["family"], "phase": phase, "role": role}
     if code_task and not missions.runner.check_bwrap_sandbox_ready()[0]:
         return {**row, "ok": False, "status": "DEFERRED", "failed_checks": ["sandbox_unavailable"]}
     prompt = case["prompt"]
     if method_context:
         prompt += "\n\nProcédure à appliquer : " + method_context
+
+    request_settings = None
+
+    def invoke_model(call_role, call_prompt):
+        nonlocal request_settings
+        if phase not in ("reserved_control", "reserved_assisted", "retention_autonomous"):
+            return model_call(call_role, call_prompt)
+        token = RESERVED_FAMILY.set(case["family"])
+        try:
+            response = model_call(call_role, call_prompt)
+            request_settings = getattr(response, "request_settings_sha256", None)
+            return response
+        finally:
+            RESERVED_FAMILY.reset(token)
+
     try:
         if code_task:
             started = time.monotonic()
-            raw = model_call(role, prompt)
+            raw = invoke_model(role, prompt)
             failed = _grade_code(case, raw)
             row.update(
                 model=getattr(raw, "model", None), ok=not failed, failed_checks=failed,
@@ -1108,12 +1128,14 @@ def run_case(
             )
         else:
             contributions = []
-            missions._assessment(role, prompt, None, model_call, contributions,
+            missions._assessment(role, prompt, None, invoke_model, contributions,
                                  diagnose=lambda answer: check_answer(case, answer))
             row.update(contributions[0])
             row.pop("answer", None)
     except missions.EvidenceUnavailable:
         return {**row, "ok": False, "status": "DEFERRED", "failed_checks": ["sandbox_unavailable"]}
+    if request_settings is not None:
+        row["request_settings_sha256"] = request_settings
     if not row["model"]:
         return {**row, "ok": False, "status": "INCONCLUSIVE", "failed_checks": [*row["failed_checks"], "missing_model"]}
     row["status"] = "VERIFIED" if row["ok"] else "FAILED_VERIFICATION"

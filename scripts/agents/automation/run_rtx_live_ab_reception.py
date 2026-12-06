@@ -166,7 +166,11 @@ def run_reception(
             coordination_state_root=state_dir,
         )
         out = p.complete(system=f"Tu es {role}, agent TEL99 autonome.", prompt=prompt, response_format=cfg["response_format"])
-        return clw._OllamaReply(out, model)
+        return clw._OllamaReply(
+            out,
+            model,
+            request_settings_sha256=getattr(p, "last_request_settings_sha256", None),
+        )
 
     def _critic(c_role: str, prompt: str, *, exclude_model: str | None = None) -> clw._OllamaReply:
         fam_ex = (provider_router.model_family_for(exclude_model),) if exclude_model else ()

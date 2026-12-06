@@ -293,6 +293,7 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
             fake_rec = {
                 "ok": True, "status": "VERIFIED", "model": "mock-ministral",
                 "failed_checks": [], "seconds": 0.1, "response_sha256": "0" * 64,
+                "request_settings_sha256": "1" * 64,
             }
             with patch.object(w, "can_run_background", return_value=(True, "ready")), \
                  patch.object(ie, "run_case", side_effect=[
@@ -337,6 +338,7 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
                     "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
                     "failed_checks": [] if method_context else ["oracle"],
                     "seconds": 0.05, "response_sha256": "a" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(ie, "run_case", side_effect=stub_run_case):
@@ -487,6 +489,7 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
                     "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
                     "failed_checks": [] if method_context else ["oracle"],
                     "seconds": 0.05, "response_sha256": "b" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(w, "can_run_background", return_value=(True, "ready")), \
@@ -552,6 +555,7 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
                     "status": "VERIFIED" if method_context else "FAILED_VERIFICATION",
                     "failed_checks": [] if method_context else ["oracle"],
                     "seconds": 0.05, "response_sha256": "c" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(ie, "run_case", side_effect=stub_gain):
@@ -739,6 +743,7 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
                     "id": case["id"], "family": case["family"], "phase": phase, "role": role,
                     "model": "ministral-3:8b", "ok": True, "status": "VERIFIED",
                     "failed_checks": [], "seconds": 0.05, "response_sha256": "d" * 64,
+                    "request_settings_sha256": "1" * 64,
                 }
 
             with patch.object(ie, "run_case", side_effect=stub_already_ok):
