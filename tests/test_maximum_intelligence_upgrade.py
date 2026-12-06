@@ -523,7 +523,44 @@ class RetentionAndClosedEvolutionLoopTests(unittest.TestCase):
             self.assertTrue(rc2["memory_assisted_ok"])
             self.assertFalse(rc2["autonomous_retention_ok"])
             self.assertFalse(rc2["zero_hint_generalization_ok"])
-            self.assertEqual(rc2["status"], "PASSED")
+            # Strict retention invariant: memory-assisted pass MUST NOT be counted as autonomous retention!
+            self.assertFalse(rc2["retained"])
+            self.assertTrue(rc2["retained_with_memory"])
+            self.assertEqual(rc2["status"], "PASSED_MEMORY_ASSISTED")
+
+            # 2) Autonomous pass + structural L+1 zero-hint generalization probe
+            w._schedule_retention_checks(
+                role="tel99-dev", family="evidence", method_version="evidence-v4",
+                method_sha256="def", base_seed=200, difficulty_level=1,
+            )
+            sched = json.loads(sched_path.read_text(encoding="utf-8"))
+            sched["items"][-1]["due_at_ts"] = 1.0
+            sched_path.write_text(json.dumps(sched), encoding="utf-8")
+
+            def stub_autonomous_l1_only(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                ok = int(case.get("difficulty_level") or 1) == 1
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "qwen4:35b-a3b-q4_K_M", "ok": ok,
+                    "status": "VERIFIED" if ok else "FAILED_VERIFICATION",
+                    "failed_checks": [] if ok else ["l2_failed"],
+                    "seconds": 0.05, "response_sha256": "d" * 64,
+                    "request_settings_sha256": "1" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_autonomous_l1_only):
+                r_auto = w._run_due_retention_check(
+                    model_call=lambda r, p: worker._OllamaReply("{}", "qwen4:35b-a3b-q4_K_M"),
+                    test_generalization=True,
+                )
+            rc3 = r_auto["retention_check"]
+            self.assertEqual(rc3["retention_mode"], "autonomous")
+            self.assertEqual(rc3["status"], "PASSED_AUTONOMOUS")
+            self.assertTrue(rc3["retained"])
+            self.assertTrue(rc3["autonomous_retention_ok"])
+            # Proves L1 autonomous retention is separated from L2 zero-hint generalization!
+            self.assertFalse(rc3["zero_hint_generalization_ok"])
+            self.assertIn("l2", str(rc3.get("generalization_case_id") or ""))
 
     def test_critique_synthesizes_challenger_and_regression_blocks_reproposal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -808,6 +845,243 @@ class HybridMemoryRouterAndBugFixTests(unittest.TestCase):
         )
         self.assertEqual(gate["decision"], "ROLLBACK")
         self.assertEqual(gate["regressions"], ["a"])
+
+
+class ClosedEvolutionWiringAndLlamaCppTests(unittest.TestCase):
+    """Verify real HALO (no static demo), non-clobbering SkillOpt, live AlphaEvolve, CC profile activation, contract_replay bridge & llama.cpp."""
+
+    def test_real_halo_non_clobbering_skillopt_alpha_evolve_and_cc_profile_activation(self) -> None:
+        from scripts.agents.automation import local_deterministic_tools
+
+        # 1. Programmatic contract_replay bridge (search, clarify, plan, fail-closed invalid)
+        search_res = local_deterministic_tools.evaluate_contract_replay(
+            {
+                "initial": [],
+                "events": [
+                    {"id": "publish", "after": [], "requires": [], "forbids": [], "add": ["current"], "remove": []},
+                    {"id": "expire", "after": [], "requires": [], "forbids": [], "add": [], "remove": ["current"]},
+                ],
+                "goals": ["current"],
+            },
+            mode="search", strategy="projected", budget=64,
+        )
+        self.assertEqual(search_res["status"], "ambiguous")
+        clarify_res = local_deterministic_tools.evaluate_contract_replay(
+            {
+                "initial": [],
+                "events": [
+                    {"id": "publish", "after": [], "requires": [], "forbids": [], "add": ["current"], "remove": []},
+                    {"id": "expire", "after": [], "requires": [], "forbids": [], "add": [], "remove": ["current"]},
+                ],
+                "goals": ["current"],
+            },
+            mode="clarify", budget=64,
+        )
+        self.assertEqual(clarify_res["status"], "clarify")
+        plan_res = local_deterministic_tools.evaluate_contract_replay(
+            {
+                "initial": [],
+                "events": [
+                    {"id": "inspect", "after": [], "requires": [], "forbids": [], "add": ["ready"], "remove": [], "cost": 0},
+                    {"id": "approve", "after": ["inspect"], "requires": ["ready"], "forbids": [], "add": ["accepted"], "remove": [], "cost": 3},
+                    {"id": "fallback", "after": [], "requires": [], "forbids": [], "add": ["accepted"], "remove": [], "cost": 7},
+                ],
+                "goals": ["accepted"],
+            },
+            mode="plan", strategy="heuristic", budget=16,
+        )
+        self.assertEqual(plan_res["status"], "optimal")
+        self.assertEqual(plan_res["cost"], 3)
+        self.assertEqual(local_deterministic_tools.evaluate_contract_replay({"bad": True}, mode="search")["status"], "invalid")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            w = worker.ContinuousLearningWorker(root)
+
+            # 2. Offline HALO reports honest preflight without fabricating a hardcoded numeric demo pass
+            with patch.object(w, "can_run_background", return_value=(True, "ready")):
+                off = w.run_evolution_cycle(model_call=None, probe_engines=False)
+            self.assertEqual(off["halo_scope"], "offline_preflight_no_real_failure")
+            self.assertFalse(off["halo"].get("synthesized"))
+
+            # 3. SkillOpt workspace is NOT clobbered on subsequent cycles
+            skill_work = w.learning_dir / "skill_workspace" / "tel99-local-precision" / "SKILL.md"
+            skill_work.write_text("# tel99-local-precision\n- PROMOTED_PERSISTENT_RULE\n", encoding="utf-8")
+            with patch.object(w, "can_run_background", return_value=(True, "ready")):
+                w.run_evolution_cycle(model_call=None, probe_engines=False)
+            self.assertIn("PROMOTED_PERSISTENT_RULE", skill_work.read_text(encoding="utf-8"))
+
+            # 4. Real HALO LLM synthesis from real FailureLibrary incident with Bubblewrap + mutation-kill
+            flib = metacognition.FailureLibrary(w.learning_dir, memory_root=w.memory_root)
+            f_rec = flib.record_failure(
+                project="tel99-academy",
+                mission_id="real-bug-1",
+                category="PROGRAMMING_ERROR",
+                context_summary="Empty delimiter crashed parser",
+                cause="split_tokens failed on whitespace-only input",
+                cause_confirmed=True,
+                evidence="IndexError on empty line",
+                validated_solution="Strip input and raise ValueError on empty",
+                preventive_measure="Toujours valider les chaînes vides ou blanches avant découpage.",
+                model="qwen4:35b-a3b-q4_K_M",
+                role="tel99-dev",
+                verified_by_oracle=True,
+                promote_to_memory=False,
+            )
+
+            def fake_halo_llm(_role: str, _prompt: str) -> str:
+                return json.dumps({
+                    "target_path": "scripts/utils/token_splitter.py",
+                    "baseline_code": "def first_token(s):\n    return s.split()[0]\n",
+                    "candidate_patch_code": (
+                        "def first_token(s):\n"
+                        "    if not isinstance(s, str) or not s.strip():\n"
+                        "        raise ValueError('empty')\n"
+                        "    return s.strip().split()[0]\n"
+                    ),
+                    "regression_test_code": (
+                        "assert first_token('  alpha beta ') == 'alpha'\n"
+                        "for bad in ('', '   ', 123):\n"
+                        "    try:\n"
+                        "        first_token(bad)\n"
+                        "    except ValueError:\n"
+                        "        continue\n"
+                        "    raise AssertionError(f'accepted {bad!r}')\n"
+                    ),
+                })
+
+            halo_real = evolution_lab.synthesize_and_verify_halo_from_failure(
+                failure_record=f_rec,
+                state_root=w.learning_dir,
+                model_call=fake_halo_llm,
+                require_mutation_kill=True,
+            )
+            self.assertTrue(halo_real["ok"], halo_real)
+            self.assertTrue(halo_real["baseline_red"])
+            self.assertEqual(halo_real["halo_scope"], "real_failure_llm_synthesized_bwrap_mutation")
+            self.assertGreaterEqual((halo_real.get("mutation_check") or {}).get("mutants_killed", 0), 1)
+            self.assertTrue(list((w.learning_dir / "halo_regressions").glob("*.json")))
+
+            # 5. Multi-generation AlphaEvolve wired into production registers Pareto winner in challenger_methods.json
+            def stub_ae_case(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                ok = "contre-exemple" in method_context.lower() or "chaînes vides" in method_context.lower()
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "qwen4:35b-a3b-q4_K_M", "ok": ok,
+                    "status": "VERIFIED" if ok else "FAILED_VERIFICATION",
+                    "failed_checks": [] if ok else ["oracle"],
+                    "seconds": 0.05, "response_sha256": "e" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_ae_case):
+                ae_out = w.run_method_alpha_evolve(
+                    family="audit", role="tel99-dev",
+                    model_call=lambda r, p: worker._OllamaReply("{}", "qwen4:35b-a3b-q4_K_M"),
+                    failures=[f_rec], difficulty_level=1, max_branches=2, max_generations=2,
+                )
+            self.assertEqual(ae_out["decision"], "SELECTED")
+            self.assertIsNotNone(ae_out["registered_challenger"])
+            self.assertTrue(any(c.get("source") == "alpha_evolve_search" for c in w._load_challenger_methods()))
+
+            # 6. Champion-Challenger populates `methods` so active_profile.json actually activates in _load_reserved_method_meta()!
+            from scripts.agents.intelligence import improvement
+            outcomes = []
+            for i in range(10):
+                outcomes.append(improvement.Outcome(task_id=f"t{i}", model_id="base", success=(i < 2), evidence="base"))
+                outcomes.append(improvement.Outcome(task_id=f"t{i}", model_id="cand", success=True, evidence="cand"))
+            cc_prop = evolution_lab.run_champion_challenger(
+                champion_id="base",
+                challenger_id="cand",
+                champion_profile={"mode": "baseline", "methods": {}},
+                challenger_profile={
+                    "mode": "skill_memory_transfer",
+                    "methods": {"audit": {"method": "METHODE_PROMUE_PAR_CC_VERIFIEE", "version": "audit-cc-v9"}},
+                },
+                paired_outcomes=outcomes,
+                store_dir=w.learning_dir / "profiles",
+                owner_approved=False,
+            )
+            self.assertEqual(cc_prop["action"], "PROPOSE_FOR_OWNER_APPROVAL")
+            # Without owner approval, active_profile stays on champion (fallback to curriculum)
+            self.assertEqual(w._load_reserved_method_meta("audit")["source"], "curriculum")
+
+            # Once owner approves statistical winner, PROMOTE_CHALLENGER activates in _load_reserved_method_meta()!
+            cc_prom = evolution_lab.run_champion_challenger(
+                champion_id="base",
+                challenger_id="cand",
+                champion_profile={"mode": "baseline", "methods": {}},
+                challenger_profile={
+                    "mode": "skill_memory_transfer",
+                    "methods": {"audit": {"method": "METHODE_PROMUE_PAR_CC_VERIFIEE", "version": "audit-cc-v9"}},
+                },
+                paired_outcomes=outcomes,
+                store_dir=w.learning_dir / "profiles",
+                owner_approved=True,
+            )
+            self.assertEqual(cc_prom["action"], "PROMOTE_CHALLENGER")
+            loaded_meta = w._load_reserved_method_meta("audit")
+            self.assertEqual(loaded_meta["source"], "active_profile")
+            self.assertEqual(loaded_meta["version"], "audit-cc-v9")
+            self.assertEqual(loaded_meta["method"], "METHODE_PROMUE_PAR_CC_VERIFIEE")
+
+    def test_llamacpp_native_provider_allowlist_parity_and_router_adapter(self) -> None:
+        class _Resp:
+            status = 200
+
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self, _n: int = -1) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        class _Opener:
+            def __init__(self):
+                self.requests: list[dict] = []
+
+            def open(self, req, timeout=None):
+                body = json.loads(req.data.decode("utf-8"))
+                self.requests.append({"url": req.full_url, "timeout": timeout, "body": body})
+                return _Resp({
+                    "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}],
+                    "usage": {"completion_tokens": 120},
+                    "timings": {"predicted_per_second": 74.5},
+                })
+
+        opener = _Opener()
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {"TEL99_STATION_RTX": "1", "TEL99_DISABLE_THERMAL_PACING": "1", "TEL99_DISABLE_INFERENCE_LEASE": "1"}), \
+             patch.object(ollama_native, "build_opener", return_value=opener):
+            # Reject unapproved model
+            with self.assertRaises(ollama_native.ProviderError):
+                ollama_native.LlamaCppNativeProvider(model="evil-unlisted.gguf")
+
+            # Approved llama.cpp model via existing loopback server (ephemeral_server=False)
+            prov = ollama_native.LlamaCppNativeProvider(
+                model="Inkling-2-Mini-UD-IQ3_XXS.gguf",
+                port=8089,
+                ephemeral_server=False,
+                coordination_state_root=Path(tmp),
+            )
+            out1 = prov.complete(system="Strict agent", prompt="Control prompt", response_format="json")
+            sha1 = prov.last_request_settings_sha256
+            out2 = prov.complete(system="Strict agent", prompt="Assisted prompt", response_format="json")
+            sha2 = prov.last_request_settings_sha256
+            self.assertEqual(out1, '{"ok": true}')
+            self.assertEqual(out2, '{"ok": true}')
+            self.assertEqual(sha1, sha2)
+            self.assertEqual(len(sha1 or ""), 64)
+            self.assertEqual(opener.requests[0]["url"], "http://127.0.0.1:8089/v1/chat/completions")
+            self.assertEqual(ollama_native.get_measured_tok_per_sec("Inkling-2-Mini-UD-IQ3_XXS.gguf", state_root=Path(tmp)), 74.5)
+
+            # Router build_adapter now supports provider="llama.cpp" cleanly!
+            adapter = provider_router.build_adapter({"provider": "llama.cpp", "served_model": "Inkling-2-Mini-UD-IQ3_XXS.gguf"})
+            self.assertIsInstance(adapter, provider_router.LlamaCppAdapter)
 
 
 if __name__ == "__main__":

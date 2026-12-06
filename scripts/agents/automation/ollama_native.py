@@ -956,3 +956,310 @@ class OllamaNativeProvider:
             continuations += 1
         self.last_metadata["continuations"] = continuations
         return answer
+
+
+def discover_local_llamacpp_engine() -> dict[str, Any]:
+    """Read-only inventory of the local llama.cpp launcher and GGUF models on disk (zero downloads/inference)."""
+    station_root = Path(os.environ.get("TEL99_STATION_ROOT") or (Path.home() / "station-ia"))
+    launcher = station_root / "moteurs" / "llama-cuda-b13019" / "lancer-modele"
+    models_dir = station_root / "modeles"
+    gguf_files: dict[str, str] = {}
+    if models_dir.is_dir():
+        for p in sorted(models_dir.glob("*.gguf")):
+            if p.is_file():
+                gguf_files[p.name] = str(p)
+    return {
+        "available": launcher.is_file() and os.access(launcher, os.X_OK),
+        "launcher": str(launcher) if launcher.is_file() else None,
+        "models_dir": str(models_dir),
+        "gguf_files": gguf_files,
+    }
+
+
+def resolve_local_gguf_path(model: str) -> Path | None:
+    """Resolve an approved local GGUF model path on disk (~/station-ia/modeles or local Ollama GGUF blob)."""
+    import subprocess
+
+    inv = discover_local_llamacpp_engine()
+    if model in inv["gguf_files"]:
+        return Path(inv["gguf_files"][model])
+    # Map catalog alias qwen4-35b-a3b-q4_K_M.gguf -> local Ollama blob without copying or network
+    ollama_alias = "qwen4:35b-a3b-q4_K_M" if model in ("qwen4-35b-a3b-q4_K_M.gguf", "qwen4:35b-a3b-q4_K_M") else None
+    if ollama_alias:
+        try:
+            proc = subprocess.run(
+                ["ollama", "show", "--modelfile", ollama_alias],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode == 0:
+                m = re.search(r"^FROM\s+(.+)$", proc.stdout, re.MULTILINE)
+                if m:
+                    p = Path(m.group(1).strip().strip('"'))
+                    if p.is_file():
+                        with p.open("rb") as fh:
+                            if fh.read(4) == b"GGUF":
+                                return p
+        except OSError:
+            pass
+    return None
+
+
+class LlamaCppNativeProvider:
+    """Fail-closed, loopback-only local llama.cpp OpenAI-compatible provider under host-wide CAS GPU lease.
+
+    Reuses the exact same catalog allowlist, thermal pacing, host-wide ``local_inference_lease``
+    (mutually exclusive with Ollama on the RTX 5060 Ti), throughput EMA tracking, and
+    ``last_request_settings_sha256`` parity attestation as ``OllamaNativeProvider``.
+    """
+
+    name = "llama-cpp-local"
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        timeout: int = 300,
+        max_tokens: int = 4096,
+        num_ctx: int = 32768,
+        num_thread: int | None = None,
+        task_profile: str = "agent_text",
+        port: int | None = None,
+        ephemeral_server: bool = True,
+        coordination_state_root: Path | str | None = None,
+        use_coordination_lease: bool = True,
+        lease_wait_timeout: float = 120.0,
+        priority: str = "background",
+    ):
+        approved = [
+            spec for spec in catalog.MODEL_CATALOG
+            if spec.provider == "llama.cpp" and spec.is_local and spec.is_free
+            and model in spec.served_ids
+        ]
+        limits = _effective_task_profile_limits()
+        if task_profile not in limits:
+            raise ProviderError("unapproved llama.cpp task profile")
+        max_tok_limit, max_timeout_limit = limits[task_profile]
+        if len(approved) != 1 or not (1 <= max_tokens <= max_tok_limit) or not (1 <= timeout <= max_timeout_limit):
+            raise ProviderError("unapproved llama.cpp model or generation limit")
+        if port is not None and not (1024 <= int(port) <= 65535):
+            raise ProviderError("invalid loopback port for llama.cpp")
+        self.spec = approved[0]
+        self.model = model
+        self.timeout = int(timeout)
+        self.max_tokens = int(max_tokens)
+        context_cap = 32768 if os.environ.get("TEL99_STATION_RTX") == "1" else 8192
+        self.num_ctx = max(2048, min(context_cap, int(num_ctx)))
+        self.num_thread = optimal_cpu_threads() if num_thread is None else max(2, min(12, int(num_thread)))
+        self.task_profile = task_profile
+        self.port = int(port) if port is not None else None
+        self.ephemeral_server = bool(ephemeral_server)
+        self.coordination_state_root = coordination_state_root
+        self.use_coordination_lease = bool(use_coordination_lease) and os.environ.get("TEL99_DISABLE_INFERENCE_LEASE", "") != "1"
+        self.lease_wait_timeout = float(lease_wait_timeout)
+        self.priority = str(priority or "background")
+        self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, max_tokens * 32))
+        self.last_metadata: dict[str, Any] = {}
+        self.last_request_params: dict[str, Any] = {}
+        self.last_request_settings_sha256: str | None = None
+        self.last_tokens_per_second: float | None = None
+
+    def _build_launch_args(self, launcher: Path, gguf_path: Path, port: int) -> list[str]:
+        if self.spec.id == "local/station-qwen4-llamacpp":
+            placement = [
+                "-ngl", "99", "--cpu-moe", "-ot", "per_layer_token_embd=CPU",
+                "--load-mode", "mmap", "--lazy-mode", "on",
+                "--moe-cache-mib", "8192", "--moe-cache-cpu-share", "0.5", "--fit", "off",
+            ]
+        else:
+            placement = ["--fit", "on", "--fit-target", "1024"]
+        return [
+            str(launcher), "-m", str(gguf_path),
+            "--host", "127.0.0.1", "--port", str(port),
+            *placement,
+            "-c", str(self.num_ctx), "-np", "1", "-fa", "on",
+            "-ctk", "q8_0", "-ctv", "q8_0",
+            "-t", str(self.num_thread), "--jinja",
+        ]
+
+    def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
+        from contextlib import nullcontext
+        import socket
+        import subprocess
+
+        self.last_metadata = {}
+        self.last_request_params = {}
+        self.last_request_settings_sha256 = None
+        self.last_tokens_per_second = None
+        if self.priority == "background":
+            _wait_for_thermal_headroom(max_wait_s=120.0)
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": self.max_tokens,
+            "temperature": 0,
+            "seed": 42,
+            "stream": False,
+        }
+        if response_format == "json":
+            payload["response_format"] = {"type": "json_object"}
+        elif isinstance(response_format, dict):
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "tel99_schema", "strict": True, "schema": response_format},
+            }
+        elif response_format is not None:
+            raise ProviderError("invalid llama.cpp response_format; expected 'json' or JSON schema dict")
+
+        self.last_request_params = {
+            "model": self.model,
+            "engine": "llama.cpp",
+            "task_profile": self.task_profile,
+            "num_predict": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "num_thread": self.num_thread,
+            "temperature": 0,
+            "timeout": self.timeout,
+            "has_format": "response_format" in payload,
+        }
+        settings = {
+            "engine": "llama.cpp",
+            "model": self.model,
+            "system": system,
+            "max_tokens": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "num_thread": self.num_thread,
+            "temperature": 0,
+            "seed": 42,
+            "response_format": payload.get("response_format"),
+            "task_profile": self.task_profile,
+            "timeout_limit": self.timeout,
+        }
+        settings_sha = hashlib.sha256(
+            json.dumps(settings, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        lease_cm = (
+            ide_coordination.local_inference_lease(
+                "llama.cpp",
+                state_root=self.coordination_state_root,
+                model=self.model,
+                wait_timeout=local_deterministic_tools.bounded_timeout(self.lease_wait_timeout),
+                ttl_seconds=max(180, self.timeout + 180),
+                priority=self.priority,
+            )
+            if self.use_coordination_lease
+            else nullcontext(None)
+        )
+        client = build_opener(ProxyHandler({}), _NoRedirect())
+        proc: subprocess.Popen | None = None
+        t0 = time.monotonic()
+        try:
+            with lease_cm:
+                target_port = self.port or 8080
+                if self.ephemeral_server:
+                    inv = discover_local_llamacpp_engine()
+                    if not inv["available"] or not inv["launcher"]:
+                        raise ResourceUnavailableError("llama.cpp launcher unavailable on workstation")
+                    gguf_path = resolve_local_gguf_path(self.model)
+                    if gguf_path is None:
+                        raise ResourceUnavailableError(f"local GGUF not found for {self.model!r}")
+                    if self.port is None:
+                        with socket.socket() as sock:
+                            sock.bind(("127.0.0.1", 0))
+                            target_port = int(sock.getsockname()[1])
+                    cmd = self._build_launch_args(Path(inv["launcher"]), gguf_path, target_port)
+                    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    health_url = f"http://127.0.0.1:{target_port}/health"
+                    ready = False
+                    load_deadline = time.monotonic() + min(180.0, float(local_deterministic_tools.bounded_timeout(180.0)))
+                    while time.monotonic() < load_deadline:
+                        if proc.poll() is not None:
+                            raise ResourceUnavailableError(f"llama-server exited early (rc={proc.returncode})")
+                        try:
+                            with client.open(Request(health_url, method="GET"), timeout=2) as hresp:
+                                if hresp.status == 200 and json.loads(hresp.read(4096)).get("status") == "ok":
+                                    ready = True
+                                    break
+                        except Exception:
+                            pass
+                        time.sleep(0.5)
+                    if not ready:
+                        raise ResourceUnavailableError("llama-server did not become healthy within load deadline")
+
+                load_s = round(time.monotonic() - t0, 3)
+                req = Request(
+                    f"http://127.0.0.1:{target_port}/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                req_t0 = time.monotonic()
+                timeout = local_deterministic_tools.bounded_timeout(self.timeout)
+                with client.open(req, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        raise ProviderError(f"llama.cpp returned HTTP {resp.status}")
+                    raw = resp.read(self.max_response_bytes + 1)
+                req_s = round(time.monotonic() - req_t0, 3)
+        except ide_coordination.LeaseConflict as exc:
+            raise ResourceUnavailableError(f"Local inference resource busy: {exc}") from exc
+        except TimeoutError as exc:
+            raise ResourceUnavailableError("llama.cpp request timed out") from exc
+        except OSError as exc:
+            if isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower():
+                raise ResourceUnavailableError("llama.cpp request timed out") from exc
+            raise ProviderError(f"llama.cpp API unavailable ({type(exc).__name__}: {str(exc)[:100]})") from exc
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+        if len(raw) > self.max_response_bytes:
+            raise ProviderError("llama.cpp response exceeds limit")
+        try:
+            result = json.loads(raw)
+            choice = (result.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            raw_content = str(msg.get("content") or "")
+        except (ValueError, UnicodeDecodeError, IndexError, TypeError) as exc:
+            raise ProviderError("llama.cpp response is not valid JSON") from exc
+
+        cleaned, think_info = parse_and_validate_thinking(raw_content)
+        finish = choice.get("finish_reason")
+        done_reason = "stop" if finish == "stop" else ("length" if finish == "length" else "unknown")
+        if think_info.get("thinking_incomplete") or (not cleaned.strip() and raw_content.strip()):
+            done_reason = "incomplete_think"
+        answer = cleaned or raw_content
+        usage = result.get("usage") or {}
+        timings = result.get("timings") or {}
+        eval_count = usage.get("completion_tokens")
+        tok_s = timings.get("predicted_per_second")
+        if isinstance(tok_s, (int, float)) and 0.2 <= float(tok_s) <= 500.0:
+            self.last_tokens_per_second = round(float(tok_s), 2)
+        elif isinstance(eval_count, int) and eval_count > 0 and req_s > 0.1:
+            self.last_tokens_per_second = round(eval_count / req_s, 2)
+        self.last_request_settings_sha256 = settings_sha
+        self.last_metadata = {
+            "engine": "llama.cpp",
+            "model": self.model,
+            "done_reason": done_reason,
+            "eval_count": eval_count if isinstance(eval_count, int) else None,
+            "thinking_present": bool(msg.get("reasoning_content") or think_info.get("thinking_present")),
+            "load_duration_seconds": load_s,
+            "eval_duration_seconds": req_s,
+            "task_profile": self.task_profile,
+            "num_predict": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "timeout": self.timeout,
+            **({"tokens_per_second": self.last_tokens_per_second} if self.last_tokens_per_second is not None else {}),
+        }
+        if self.last_tokens_per_second is not None and self.coordination_state_root is not None:
+            record_model_throughput(self.model, self.last_tokens_per_second, state_root=self.coordination_state_root)
+        return answer

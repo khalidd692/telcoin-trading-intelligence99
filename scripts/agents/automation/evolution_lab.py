@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any, Callable, Sequence
@@ -236,11 +237,19 @@ _COMPARE_MUTATIONS = {
     ast.GtE: ast.Gt,
     ast.Eq: ast.NotEq,
     ast.NotEq: ast.Eq,
+    ast.Is: ast.IsNot,
+    ast.IsNot: ast.Is,
+    ast.In: ast.NotIn,
+    ast.NotIn: ast.In,
 }
 _BINOP_MUTATIONS = {
     ast.Add: ast.Sub,
     ast.Sub: ast.Add,
     ast.Mult: ast.FloorDiv,
+}
+_BOOLOP_MUTATIONS = {
+    ast.And: ast.Or,
+    ast.Or: ast.And,
 }
 
 
@@ -264,7 +273,7 @@ def run_mutation_check(
     tree = ast.parse(source_code)
     mutants: list[tuple[str, str]] = []
 
-    # Collect comparison & binary operator positions
+    # Collect comparison, binary, boolean & guard-bypass operator positions
     nodes = list(ast.walk(tree))
     for idx, node in enumerate(nodes):
         if len(mutants) >= max_mutants:
@@ -283,6 +292,18 @@ def run_mutation_check(
             new_cls = _BINOP_MUTATIONS[type(target.op)]
             target.op = new_cls()
             mutants.append((f"line {getattr(node, 'lineno', '?')}: {old_op}->{new_cls.__name__}", ast.unparse(cloned)))
+        elif isinstance(node, ast.BoolOp) and type(node.op) in _BOOLOP_MUTATIONS:
+            cloned = copy.deepcopy(tree)
+            target = list(ast.walk(cloned))[idx]
+            old_op = type(target.op).__name__
+            new_cls = _BOOLOP_MUTATIONS[type(target.op)]
+            target.op = new_cls()
+            mutants.append((f"line {getattr(node, 'lineno', '?')}: {old_op}->{new_cls.__name__}", ast.unparse(cloned)))
+        elif isinstance(node, ast.If) and not isinstance(node.test, ast.Constant):
+            cloned = copy.deepcopy(tree)
+            target = list(ast.walk(cloned))[idx]
+            target.test = ast.Constant(value=False)
+            mutants.append((f"line {getattr(node, 'lineno', '?')}: If->False", ast.unparse(cloned)))
 
     killed = 0
     details: list[dict[str, Any]] = []
@@ -1200,6 +1221,153 @@ def halo_from_real_failure(
     out["failure_id"] = failure_record.get("id")
     out["original_target_path"] = norm_target
     return out
+
+
+def synthesize_and_verify_halo_from_failure(
+    *,
+    failure_record: dict[str, Any] | None,
+    state_root: Path | str | None = None,
+    model_call: Callable[[str, str], str] | None = None,
+    project_artifact: dict[str, str] | None = None,
+    require_mutation_kill: bool = True,
+) -> dict[str, Any]:
+    """Drive HALO exclusively from REAL agent/project failures (NEVER a hardcoded numeric demo).
+
+    Resolution order:
+    1) Real project failure/repair artifact (``project_artifact`` with ``target_path``,
+       ``baseline_code``, ``candidate_patch_code``, ``regression_test_code``).
+    2) Real ``FailureLibrary`` incident + ``model_call``: synthesizes a minimal executable
+       reproduction, candidate fix, and discriminating regression test, then verifies
+       security gate + baseline_red + candidate_green (Bubblewrap) + AST mutation-kill.
+    3) Otherwise returns an honest offline preflight receipt without fabricating a pass.
+    """
+    from scripts.agents.automation import local_deterministic_tools
+
+    if isinstance(project_artifact, dict) and all(
+        str(project_artifact.get(k) or "").strip()
+        for k in ("target_path", "baseline_code", "candidate_patch_code", "regression_test_code")
+    ):
+        rec = failure_record if isinstance(failure_record, dict) else {
+            "id": str(project_artifact.get("failure_id") or "project-failure"),
+            "category": str(project_artifact.get("category") or "PROGRAMMING_ERROR"),
+            "cause": str(project_artifact.get("cause") or "Real project failure artifact"),
+            "evidence": str(project_artifact.get("evidence") or project_artifact["target_path"]),
+        }
+        res = halo_from_real_failure(
+            failure_record=rec,
+            target_path=str(project_artifact["target_path"]),
+            baseline_code=str(project_artifact["baseline_code"]),
+            candidate_patch_code=str(project_artifact["candidate_patch_code"]),
+            regression_test_code=str(project_artifact["regression_test_code"]),
+            allow_project_paths=True,
+            require_mutation_kill=require_mutation_kill,
+        )
+        res["halo_scope"] = "real_project_failure_bwrap_mutation"
+        res["synthesized"] = False
+        if res.get("ok") and state_root is not None:
+            _persist_verified_halo_artifact(Path(state_root), rec, project_artifact, res)
+        return res
+
+    if isinstance(failure_record, dict) and model_call is not None:
+        cause = str(failure_record.get("cause") or "").strip()
+        evidence = str(failure_record.get("evidence") or "").strip()
+        preventive = str(failure_record.get("preventive_measure") or "").strip()
+        category = str(failure_record.get("category") or "PROGRAMMING_ERROR").strip()
+        prompt = (
+            "Réponds STRICTEMENT en JSON RFC 8259 valide (aucun texte hors JSON) avec exactement les clés : "
+            '{"target_path": "scripts/utils/...", "baseline_code": str, "candidate_patch_code": str, "regression_test_code": str}.\n'
+            "Tâche HALO : à partir de cette erreur réelle enregistrée dans FailureLibrary, produis :\n"
+            "1) baseline_code : fonction Python minimale reproduisant fidèlement le défaut réel,\n"
+            "2) candidate_patch_code : version corrigée stricte (stdlib uniquement, aucune sécurité affaiblie),\n"
+            "3) regression_test_code : assertions discriminantes qui ÉCHOUENT sur baseline_code, PASSENT sur candidate_patch_code, "
+            "et tuent des mutants évidents.\n"
+            f"Catégorie : {category}\n"
+            f"Cause : {cause[:260]}\n"
+            f"Preuve : {evidence[:260]}\n"
+            f"Règle préventive : {preventive[:260]}"
+        )
+        try:
+            raw = str(model_call("tel99-dev", prompt) or "").strip()
+            parsed = json.loads(local_deterministic_tools.extract_clean_json(raw))
+        except Exception as exc:
+            return {
+                "ok": False,
+                "blocked": False,
+                "synthesized": True,
+                "halo_scope": "real_failure_llm_synthesis_failed",
+                "failure_id": failure_record.get("id"),
+                "reason": f"halo_synthesis_error:{type(exc).__name__}",
+            }
+        if not isinstance(parsed, dict) or not all(
+            isinstance(parsed.get(k), str) and parsed[k].strip()
+            for k in ("baseline_code", "candidate_patch_code", "regression_test_code")
+        ):
+            return {
+                "ok": False,
+                "blocked": False,
+                "synthesized": True,
+                "halo_scope": "real_failure_llm_synthesis_invalid",
+                "failure_id": failure_record.get("id"),
+                "reason": "halo_synthesis_missing_code_fields",
+            }
+        tpath = str(parsed.get("target_path") or f"scripts/utils/halo_{str(failure_record.get('id') or 'case')[:16]}.py")
+        res = halo_from_real_failure(
+            failure_record=failure_record,
+            target_path=tpath,
+            baseline_code=parsed["baseline_code"],
+            candidate_patch_code=parsed["candidate_patch_code"],
+            regression_test_code=parsed["regression_test_code"],
+            allow_project_paths=True,
+            require_mutation_kill=require_mutation_kill,
+        )
+        res["halo_scope"] = "real_failure_llm_synthesized_bwrap_mutation"
+        res["synthesized"] = True
+        if res.get("ok") and state_root is not None:
+            _persist_verified_halo_artifact(Path(state_root), failure_record, {**parsed, "target_path": tpath}, res)
+        return res
+
+    return {
+        "ok": True,
+        "blocked": False,
+        "synthesized": False,
+        "baseline_red": None,
+        "regression_test_present": False,
+        "halo_scope": "offline_preflight_no_real_failure",
+        "failure_id": failure_record.get("id") if isinstance(failure_record, dict) else None,
+        "reason": (
+            "awaiting_real_failure_record"
+            if not isinstance(failure_record, dict)
+            else "awaiting_project_artifact_or_model_call"
+        ),
+    }
+
+
+def _persist_verified_halo_artifact(
+    state_root: Path,
+    failure_record: dict[str, Any],
+    artifact: dict[str, Any],
+    verification: dict[str, Any],
+) -> None:
+    """Persist a verified HALO discriminating regression test artifact atomically."""
+    from scripts.agents.automation import local_deterministic_tools
+
+    fid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(failure_record.get("id") or "halo"))[:40]
+    out_dir = Path(state_root) / "halo_regressions"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": 1,
+        "verified_at": _now_iso(),
+        "failure_id": failure_record.get("id"),
+        "category": failure_record.get("category"),
+        "target_path": artifact.get("target_path"),
+        "baseline_red": verification.get("baseline_red"),
+        "mutation_check": verification.get("mutation_check"),
+        "regression_test_code": str(artifact.get("regression_test_code") or "")[:4000],
+        "candidate_patch_sha256": hashlib.sha256(
+            str(artifact.get("candidate_patch_code") or "").encode("utf-8")
+        ).hexdigest(),
+    }
+    local_deterministic_tools.write_json_atomic_locked(out_dir / f"{fid}.json", payload)
 
 
 def alpha_evolve_candidates(

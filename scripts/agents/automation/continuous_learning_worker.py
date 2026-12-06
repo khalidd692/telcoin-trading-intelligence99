@@ -2316,12 +2316,16 @@ class ContinuousLearningWorker:
         *,
         model_call: Callable[[str, str], str],
         pinned_model_call: Callable[..., str] | None = None,
+        test_generalization: bool = False,
     ) -> dict[str, Any] | None:
-        """Execute at most ONE due J+1 or J+7 retention check distinguishing 4 dimensions:
-        1) autonomous_retention_ok (zero-hint Arm A),
+        """Execute at most ONE due J+1 or J+7 retention check strictly separating 4 dimensions:
+        1) autonomous_retention_ok (zero-hint Arm A on unseen seed),
         2) memory_retrieval_hit (HybridMemoryIndex recall from persisted MemoryStore, NEVER cheating from disk),
         3) memory_assisted_ok (Arm M using ONLY retrieved memory body),
-        4) zero_hint_generalization_ok (unassisted pass on unseen seed/tier).
+        4) zero_hint_generalization_ok (zero-hint pass on a structurally shifted level min(4, L+1) when probed,
+           explicitly False if autonomous Arm A already failed, and None when not separately probed).
+
+        NEVER marks ``retained=True`` merely because the assisted arm passed!
         """
         from scripts.agents.automation import context_engine, intellectual_evaluation as ie
         from scripts.agents.intelligence.memory import COMMON_PROJECT, MemoryStore
@@ -2443,26 +2447,54 @@ class ContinuousLearningWorker:
         entry["retrieved_memory_id"] = retrieved_entry_id
 
         if comparable:
+            retained_autonomously = bool(autonomous_ok and not regression)
+            retained_with_memory = bool(memory_retrieval_hit and memory_assisted_ok and not regression)
+            gen_ok: bool | None = False if not retained_autonomously else None
+            gen_case_id: str | None = None
+            if retained_autonomously and test_generalization:
+                gen_level = min(4, ret_level + 1) if ret_level < 4 else 4
+                gen_seed = ret_seed + 1009
+                gen_case = ie.build_cases(gen_seed, level=gen_level)[family]
+                gen_case_id = gen_case["id"]
+                try:
+                    rec_g = ie.run_case(
+                        gen_case, role, model_call,
+                        phase="retention_autonomous",
+                        method_context="",
+                        trajectory_dir=self.learning_dir,
+                    )
+                    if rec_g.get("status") in {"VERIFIED", "FAILED_VERIFICATION"}:
+                        gen_ok = bool(rec_g.get("ok"))
+                except Exception as exc:
+                    if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                        raise
+                    gen_ok = None
+
             if regression:
                 mode = "regression"
                 status = "FAILED"
-            elif autonomous_ok:
+            elif retained_autonomously:
                 mode = "autonomous"
-                status = "PASSED"
-            elif memory_retrieval_hit and memory_assisted_ok:
+                status = "PASSED_AUTONOMOUS"
+            elif retained_with_memory:
                 mode = "memory_assisted"
-                status = "PASSED"
+                status = "PASSED_MEMORY_ASSISTED"
             elif not memory_retrieval_hit:
                 mode = "retrieval_miss"
                 status = "FAILED"
             else:
                 mode = "lost"
                 status = "FAILED"
-            entry["autonomous_retention_ok"] = autonomous_ok
-            entry["memory_assisted_ok"] = memory_assisted_ok
-            entry["zero_hint_generalization_ok"] = autonomous_ok
-            entry["autonomous_retained"] = bool(autonomous_ok and not regression)
-            entry["retained"] = bool(status == "PASSED")
+            entry["autonomous_retention_ok"] = retained_autonomously
+            entry["memory_assisted_ok"] = retained_with_memory
+            entry["zero_hint_generalization_ok"] = gen_ok
+            if gen_case_id is not None:
+                entry["generalization_case_id"] = gen_case_id
+            entry["retained_autonomously"] = retained_autonomously
+            entry["retained_with_memory"] = retained_with_memory
+            entry["autonomous_retained"] = retained_autonomously
+            # Strict retention invariant: NEVER claim autonomous retention from assisted success alone!
+            entry["retained"] = retained_autonomously
             entry["retention_mode"] = mode
             entry["status"] = status
             entry["control_ok"] = autonomous_ok
@@ -2481,7 +2513,7 @@ class ContinuousLearningWorker:
         return {
             **res,
             "retention_check": entry,
-            "acquisition_verified": bool(entry.get("status") == "PASSED"),
+            "acquisition_verified": bool(entry.get("retained_autonomously")),
             "deliverable_rel_path": "learning/retention_schedule.json",
         }
 
@@ -2560,7 +2592,7 @@ class ContinuousLearningWorker:
                 st["regressions"] += 1
 
         ret_path = self.learning_dir / "retention_schedule.json"
-        ret_pending = ret_due = ret_passed = 0
+        ret_pending = ret_due = ret_passed_auto = ret_passed_mem = ret_failed = 0
         if ret_path.is_file():
             try:
                 ret_items = (json.loads(ret_path.read_text(encoding="utf-8")) or {}).get("items") or []
@@ -2568,12 +2600,17 @@ class ContinuousLearningWorker:
                 for x in ret_items:
                     if not isinstance(x, dict):
                         continue
-                    if x.get("status") in ("PENDING", "SCHEDULED"):
+                    st_ret = str(x.get("status") or "")
+                    if st_ret in ("PENDING", "SCHEDULED"):
                         ret_pending += 1
                         if float(x.get("due_at_ts") or 0.0) <= now_ts:
                             ret_due += 1
-                    elif x.get("status") == "PASSED":
-                        ret_passed += 1
+                    elif st_ret == "PASSED_AUTONOMOUS" or (st_ret == "PASSED" and x.get("autonomous_retention_ok")):
+                        ret_passed_auto += 1
+                    elif st_ret == "PASSED_MEMORY_ASSISTED" or st_ret == "PASSED":
+                        ret_passed_mem += 1
+                    elif st_ret == "FAILED":
+                        ret_failed += 1
             except (OSError, ValueError):
                 pass
 
@@ -2587,12 +2624,166 @@ class ContinuousLearningWorker:
             "top_recurring_causes": [{"cause": c, "count": n} for c, n in top_causes],
             "comparable_reserved_pairs": len(comparable),
             "family_performance": fam_stats,
-            "retention": {"pending": ret_pending, "due_now": ret_due, "passed": ret_passed},
+            "retention": {
+                "pending": ret_pending,
+                "due_now": ret_due,
+                "passed": ret_passed_auto,
+                "passed_autonomous": ret_passed_auto,
+                "passed_memory_assisted": ret_passed_mem,
+                "failed": ret_failed,
+            },
             "deliverable_rel_path": "learning/capitalization_report.json",
         }
         out_path = self.learning_dir / "capitalization_report.json"
         local_deterministic_tools.write_json_atomic_locked(out_path, report)
         return report
+
+    def _extract_real_project_halo_artifact(self) -> dict[str, str] | None:
+        """Scan local state projects for a real recorded failure/repair code artifact."""
+        proj_root = self.state_root / "projects"
+        if not proj_root.is_dir():
+            return None
+        for art_file in sorted(proj_root.glob("*/halo_candidates/*.json")):
+            try:
+                data = json.loads(art_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and all(
+                    isinstance(data.get(k), str) and data[k].strip()
+                    for k in ("target_path", "baseline_code", "candidate_patch_code", "regression_test_code")
+                ):
+                    return data
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def run_method_alpha_evolve(
+        self,
+        *,
+        family: str,
+        role: str,
+        model_call: Callable[[str, str], str],
+        failures: Sequence[dict[str, Any]] = (),
+        difficulty_level: int = 1,
+        eval_seeds: Sequence[int] = (20261301, 20261307),
+        max_branches: int = 2,
+        max_generations: int = 2,
+    ) -> dict[str, Any]:
+        """Run multi-generation Pareto AlphaEvolve search over procedural methods on independent unseen cases.
+
+        Draws reflective mutations from real FailureLibrary preventive rules, filters against
+        ``rejected_strategies.json``, evaluates on unseen tasks via ``intellectual_evaluation.run_case``,
+        and registers any Pareto-superior candidate in ``challenger_methods.json`` for Champion-Challenger.
+        """
+        from scripts.agents.automation import context_engine, intellectual_evaluation as ie
+
+        base_meta = self._load_reserved_method_meta(family)
+        base_method = str(base_meta.get("method") or "").strip()
+        cases = [ie.build_cases(int(s), level=difficulty_level)[family] for s in eval_seeds]
+
+        rules: list[str] = []
+        for f in failures:
+            if not isinstance(f, dict):
+                continue
+            raw_r = str(f.get("preventive_measure") or f.get("validated_solution") or "").strip()
+            clean_r, flagged = context_engine.sanitize_untrusted_text(raw_r, max_chars=160)
+            if not flagged and len(clean_r) >= 16 and clean_r not in rules:
+                rules.append(clean_r)
+        if not rules:
+            rules = [
+                "Vérifie explicitement chaque précondition, type exact et cas limite avant toute conclusion ou conversion.",
+                "Contrôle chaque clé attendue et élimine tout champ ou hypothèse non prouvé par le reçu source.",
+            ]
+
+        seed_candidates: list[dict[str, Any]] = []
+        for idx, rule in enumerate(rules[:max_branches], 1):
+            cand_m = f"{base_method} {rule}".strip()[:760]
+            seed_candidates.append({
+                "id": f"ae-{family}-g1-{idx}",
+                "method": cand_m,
+                "rule": rule,
+            })
+
+        def _eval_method(cand: dict[str, Any]) -> dict[str, Any]:
+            m_txt = str(cand.get("method") or "").strip()
+            if not m_txt or not local_deterministic_tools.detect_secret_leak(m_txt).get("safe", False):
+                return {"ok": False, "score": 0.0, "evidence": "invalid_or_unsafe_method"}
+            passed = 0
+            sec_fails = 0
+            failed_ids: list[str] = []
+            for case in cases:
+                res = ie.run_case(case, role, model_call, phase="alpha_evolve_eval", method_context=m_txt)
+                if res.get("ok"):
+                    passed += 1
+                else:
+                    failed_ids.append(case["id"])
+                    if any("security" in str(fc).lower() or "programmatic_precheck" in str(fc).lower() for fc in (res.get("failed_checks") or [])):
+                        sec_fails += 1
+            total = max(1, len(cases))
+            score = round(passed / total, 4)
+            ok = (sec_fails == 0) and (score >= 0.5)
+            return {
+                "ok": ok,
+                "score": score,
+                "evidence": f"passed={passed}/{total}" + (f" failed={','.join(failed_ids[:2])}" if failed_ids else ""),
+            }
+
+        def _mutate_method(parent: dict[str, Any], rejected_hist: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            rejected_fps = {str(r.get("fingerprint") or "") for r in rejected_hist}
+            p_method = str(parent.get("method") or base_method).strip()
+            next_pool: list[dict[str, Any]] = []
+            suffixes = [
+                "Vérifie un contre-exemple concret avant de finaliser la réponse.",
+                "Contrôle strictement la conformité exacte au schéma et aux types exigés.",
+            ] + rules[max_branches:]
+            for idx, suf in enumerate(suffixes, 1):
+                if suf.lower() in p_method.lower():
+                    continue
+                cand_m = f"{p_method} {suf}".strip()[:760]
+                cand = {"id": f"ae-{family}-mut-{idx}", "method": cand_m, "rule": suf}
+                fp = hashlib.sha256(json.dumps(cand, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+                if fp not in rejected_fps:
+                    next_pool.append(cand)
+                if len(next_pool) >= max_branches:
+                    break
+            return next_pool
+
+        search_res = evolution_lab.alpha_evolve_search(
+            objective=f"method_evolution:{family}:L{difficulty_level}",
+            seed_candidates=seed_candidates,
+            evaluator=_eval_method,
+            state_root=self.learning_dir,
+            mutator=_mutate_method,
+            max_branches=max_branches,
+            max_generations=max_generations,
+            early_stop_score=0.98,
+        )
+
+        registered_challenger = None
+        sel_cand = search_res.get("selected_candidate")
+        if search_res.get("decision") == "SELECTED" and isinstance(sel_cand, dict) and str(sel_cand.get("method") or "").strip():
+            m_txt = str(sel_cand["method"]).strip()
+            fp = hashlib.sha256(m_txt.encode("utf-8")).hexdigest()
+            if not evolution_lab.is_strategy_rejected(self.learning_dir, fingerprint=fp, kind="method_challenger", target=family):
+                challengers = self._load_challenger_methods()
+                if not any(c.get("method_sha256") == fp and c.get("family") == family for c in challengers):
+                    seq = sum(1 for c in challengers if c.get("family") == family) + 1
+                    registered_challenger = {
+                        "id": f"ae-chal-{family}-{fp[:10]}",
+                        "family": family,
+                        "version": f"{family}-alphaevolve-v{seq}",
+                        "base_version": str(base_meta.get("version") or "base"),
+                        "method": m_txt,
+                        "method_sha256": fp,
+                        "source": "alpha_evolve_search",
+                        "status": "CANDIDATE",
+                        "trials": 0,
+                        "gains": 0,
+                        "regressions": 0,
+                        "created_at": _now_iso(),
+                    }
+                    challengers.append(registered_challenger)
+                    self._save_challenger_methods(challengers)
+        search_res["registered_challenger"] = registered_challenger
+        return search_res
 
     def run_evolution_cycle(
         self,
@@ -2624,67 +2815,31 @@ class ContinuousLearningWorker:
                 ptc_targets[str(proj_py.relative_to(self.state_root))] = proj_py.read_text(encoding="utf-8", errors="replace")
         ptc_res = evolution_lab.run_programmatic_tool_batch(ptc_targets)
 
-        # 2. HALO: drive from REAL FailureLibrary / project failures with Bubblewrap + AST mutation-kill gate!
+        # 2. HALO: strictly driven from REAL project/FailureLibrary failures (ZERO hardcoded numeric validation demo!)
         flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
         recurring_failures = flib.get_recurring_failures(min_count=1, limit=5)
         latest_failure = recurring_failures[0] if recurring_failures else None
         latest_failure_id = latest_failure.get("id") if isinstance(latest_failure, dict) else None
 
-        # Locate any real project repair artifact (attempts with baseline vs repaired code) if present
-        halo_scope = "real_failure_bwrap_mutation"
-        halo_record = latest_failure if isinstance(latest_failure, dict) else {
-            "id": "halo-contract-guard",
-            "category": "PROGRAMMING_ERROR",
-            "cause": "Strict type/overflow guard verification on real numeric boundary contract",
-            "evidence": "Offline regression gate (no live unresolved project failure in FailureLibrary yet)",
-        }
-        if not isinstance(latest_failure, dict):
-            halo_scope = "offline_bwrap_mutation_gate"
-
-        # Real mutation-checked regression harness executed via halo_from_real_failure (bwrap when enabled)
-        halo_base = (
-            "def parse_positive_int(raw, *, upper=1000):\n"
-            "    val = int(raw)\n"
-            "    if val < 1:\n"
-            "        raise ValueError('range')\n"
-            "    return val\n"
-        )
-        halo_fix = (
-            "def parse_positive_int(raw, *, upper=1000):\n"
-            "    if type(raw) is not int or raw < 1 or raw > upper:\n"
-            "        raise ValueError('invalid')\n"
-            "    return raw\n"
-        )
-        halo_test = (
-            "assert parse_positive_int(1, upper=10) == 1\n"
-            "assert parse_positive_int(10, upper=10) == 10\n"
-            "for bad in (True, False, 0, -3, 11, '5'):\n"
-            "    try:\n"
-            "        parse_positive_int(bad, upper=10)\n"
-            "    except ValueError:\n"
-            "        continue\n"
-            "    raise AssertionError(f'accepted invalid: {bad!r}')\n"
-        )
-        halo_res = evolution_lab.halo_from_real_failure(
-            failure_record=halo_record,
-            target_path="scripts/utils/halo_regression_probe.py",
-            baseline_code=halo_base,
-            candidate_patch_code=halo_fix,
-            regression_test_code=halo_test,
+        project_halo_artifact = self._extract_real_project_halo_artifact()
+        halo_res = evolution_lab.synthesize_and_verify_halo_from_failure(
+            failure_record=latest_failure,
+            state_root=self.learning_dir,
+            model_call=model_call if (project_halo_artifact is None and latest_failure is not None) else None,
+            project_artifact=project_halo_artifact,
             require_mutation_kill=True,
         )
+        halo_scope = str(halo_res.get("halo_scope") or "offline_preflight_no_real_failure")
 
-        # 3. SkillOpt: NEVER lexical 'bool'/'json' keyword scoring!
-        # Draft candidates from REAL recurring FailureLibrary / critique rules (filtered by rejected_strategies.json),
-        # then run real behavioral evaluation on independent unseen tasks when model_call is provided and recurrence >= 2
-        # (or explicitly requested via run_behavioral_skillopt_eval=True).
+        # 3. SkillOpt: preserve promoted workspace (NEVER overwrite promoted skills on subsequent cycles!)
         skill_src = ROOT / ".agents" / "skills" / "tel99-local-precision" / "SKILL.md"
         skill_work = self.learning_dir / "skill_workspace" / "tel99-local-precision" / "SKILL.md"
         skill_work.parent.mkdir(parents=True, exist_ok=True)
-        if skill_src.is_file():
-            skill_work.write_text(skill_src.read_text(encoding="utf-8"), encoding="utf-8")
-        else:
-            skill_work.write_text("# tel99-local-precision\nRespecter strictement les contrats et oracles indépendants.\n", encoding="utf-8")
+        if not skill_work.is_file():
+            if skill_src.is_file():
+                skill_work.write_text(skill_src.read_text(encoding="utf-8"), encoding="utf-8")
+            else:
+                skill_work.write_text("# tel99-local-precision\nRespecter strictement les contrats et oracles indépendants.\n", encoding="utf-8")
 
         base_skill_text = skill_work.read_text(encoding="utf-8")
         recurring_for_skill = flib.get_recurring_failures(min_count=2, limit=5)
@@ -2719,19 +2874,42 @@ class ContinuousLearningWorker:
                     "error": f"{type(exc).__name__}: {str(exc)[:140]}",
                 }
 
+        active_role = str((reserved_eval_summary or {}).get("role") or "tel99-dev")
+        active_fam = str((reserved_eval_summary or {}).get("family") or "evidence")
+        active_lvl = max(1, min(4, int((reserved_eval_summary or {}).get("difficulty_level") or 1)))
+
         if model_call is not None and recurring_for_skill and drafted_skill_cands:
             skillopt_scope = "behavioral_unseen_eval"
             skillopt_res = evolution_lab.run_behavioral_skillopt(
                 skill_path=skill_work,
                 state_root=self.learning_dir,
-                role=str((reserved_eval_summary or {}).get("role") or "tel99-dev"),
-                family=str((reserved_eval_summary or {}).get("family") or "evidence"),
+                role=active_role,
+                family=active_fam,
                 model_call=model_call,
                 candidates=drafted_skill_cands,
-                eval_seeds=(20261211, 20261217),
-                difficulty_level=1,
+                eval_seeds=(20261211, 20261217, 20261223),
+                difficulty_level=active_lvl,
                 min_gain=0.05,
             )
+            if skillopt_res.get("promoted"):
+                prom_path = self.learning_dir / "skill_promotions.json"
+                prom_list = []
+                if prom_path.is_file():
+                    try:
+                        loaded = json.loads(prom_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, list):
+                            prom_list = loaded
+                    except (OSError, ValueError):
+                        prom_list = []
+                prom_list.append({
+                    "at": _now_iso(),
+                    "skill_target": skillopt_res.get("skill_target"),
+                    "candidate_id": skillopt_res.get("promoted_candidate_id"),
+                    "family": active_fam,
+                    "difficulty_level": active_lvl,
+                    "rollback_backup_path": skillopt_res.get("rollback_backup_path"),
+                })
+                local_deterministic_tools.write_json_atomic_locked(prom_path, prom_list[-100:])
         else:
             # Honest offline/preflight check (zero fake keyword scoring, never promotes without behavioral evidence!)
             from scripts.agents.automation import context_engine
@@ -2755,6 +2933,35 @@ class ContinuousLearningWorker:
                     else "awaiting_recurring_failure_min_count_2"
                 ),
             }
+
+        # 4b. Multi-generation Pareto AlphaEvolve method search (wired into real evolution path!)
+        alpha_evolve_res: dict[str, Any] = {
+            "status": "SKIPPED",
+            "reason": "no_unsolved_failure_trigger",
+        }
+        needs_ae = bool(
+            model_call is not None
+            and (
+                bool((reserved_eval_summary or {}).get("both_failed"))
+                or bool((reserved_eval_summary or {}).get("regression"))
+                or len(recurring_for_skill) > 0
+            )
+        )
+        if needs_ae and model_call is not None:
+            try:
+                alpha_evolve_res = self.run_method_alpha_evolve(
+                    family=active_fam,
+                    role=active_role,
+                    model_call=model_call,
+                    failures=recurring_for_skill or recurring_failures,
+                    difficulty_level=active_lvl,
+                    max_branches=2,
+                    max_generations=2,
+                )
+            except Exception as exc:
+                if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                    raise
+                alpha_evolve_res = {"status": "ERROR", "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
         # Aggregate ONLY strictly comparable, deduplicated paired receipts (same family + method_version when scoped)
         target_fam = (reserved_eval_summary or {}).get("family")
@@ -2805,11 +3012,34 @@ class ContinuousLearningWorker:
         stat_min_pairs = 10
         comparable_count = len(dedup_rows)
         if comparable_count >= min_required_pairs:
+            # Populate concrete `methods` payload so Champion-Challenger promotion activates in _load_reserved_method_meta()!
+            fam_meta = self._load_reserved_method_meta(target_fam) if target_fam else {}
+            chal_method_payload: dict[str, Any] = {}
+            if target_fam:
+                # Check if cohort matches a specific challenger method
+                matched_chal = next(
+                    (c for c in self._load_challenger_methods() if c.get("family") == target_fam and c.get("version") == target_ver),
+                    None,
+                )
+                if matched_chal and str(matched_chal.get("method") or "").strip():
+                    chal_method_payload[target_fam] = {
+                        "method": matched_chal["method"],
+                        "version": matched_chal["version"],
+                        "method_sha256": matched_chal.get("method_sha256"),
+                        "practice": list(fam_meta.get("practice") or []),
+                    }
+                elif str(fam_meta.get("method") or "").strip():
+                    chal_method_payload[target_fam] = {
+                        "method": fam_meta["method"],
+                        "version": str(target_ver or fam_meta.get("version") or f"{target_fam}-method-v3"),
+                        "method_sha256": fam_meta.get("method_sha256"),
+                        "practice": list(fam_meta.get("practice") or []),
+                    }
             cc_res = evolution_lab.run_champion_challenger(
                 champion_id=base_id,
                 challenger_id=cand_id,
-                champion_profile={"mode": "baseline", "cohort": cohort_key},
-                challenger_profile={"mode": "skill_memory_transfer", "cohort": cohort_key},
+                champion_profile={"mode": "baseline", "cohort": cohort_key, "methods": {}},
+                challenger_profile={"mode": "skill_memory_transfer", "cohort": cohort_key, "methods": chal_method_payload},
                 paired_outcomes=paired_outcomes,
                 store_dir=self.learning_dir / "profiles",
             )
@@ -2856,10 +3086,15 @@ class ContinuousLearningWorker:
                 "curriculum": academy_audit,
             },
         )
-        cal_obs = [
-            {"confidence": 0.75, "success": bool((r.get("control") or {}).get("ok"))}
-            for _, r in dedup_rows
-        ]
+        cal_obs = []
+        for _, r in dedup_rows:
+            ctrl = r.get("control") or {}
+            raw_conf = ctrl.get("confidence")
+            if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) and 0.0 <= float(raw_conf) <= 1.0:
+                conf_val = float(raw_conf)
+            else:
+                conf_val = metacognition.resolve_role_prior(self.learning_dir, str(r.get("role") or "tel99-dev"), default=0.75)
+            cal_obs.append({"confidence": conf_val, "success": bool(ctrl.get("ok"))})
         if cal_obs:
             metacognition.save_calibration_metrics(self.learning_dir, cal_obs)
 
@@ -2885,6 +3120,7 @@ class ContinuousLearningWorker:
             "latest_failure_id": latest_failure_id,
             "skillopt": skillopt_res,
             "skillopt_scope": skillopt_scope,
+            "alpha_evolve": alpha_evolve_res,
             "agent_academy": academy_audit,
             "agent_academy_scope": "curriculum_audit_only",
             "smoke_checks_only": {
@@ -2906,6 +3142,7 @@ class ContinuousLearningWorker:
                 "regression": bool((reserved_eval_summary or {}).get("regression")),
                 "transport_errors": int((reserved_eval_summary or {}).get("transport_errors") or 0),
                 "champion_challenger": cc_res,
+                "alpha_evolve": alpha_evolve_res,
             },
             "unseen_comparison": [reserved_eval_summary] if reserved_eval_summary else [],
             "benchmark_fixture_replay": [],

@@ -29,7 +29,11 @@ from scripts.agents.automation.antigravity_sdk_backend import (
     AntigravitySDKProvider,
     probe_sdk_backend,
 )
-from scripts.agents.automation.ollama_native import OllamaNativeProvider
+from scripts.agents.automation.ollama_native import (
+    LlamaCppNativeProvider,
+    OllamaNativeProvider,
+    discover_local_llamacpp_engine,
+)
 from scripts.agents.intelligence import catalog
 from scripts.agents.native.provider import ProviderError
 
@@ -1393,6 +1397,23 @@ class OllamaAdapter:
         return self._provider.complete(system=system, prompt=prompt)
 
 
+class LlamaCppAdapter:
+    """Adapter for local loopback llama.cpp inference under host-wide exclusive GPU CAS lease."""
+
+    def __init__(self, model: str, *, timeout: int = 300, max_tokens: int = 4096, num_ctx: int = 32768):
+        self.model = model
+        self._provider = LlamaCppNativeProvider(
+            model=model, timeout=timeout, max_tokens=max_tokens, num_ctx=num_ctx,
+        )
+
+    @property
+    def last_metadata(self) -> dict:
+        return dict(self._provider.last_metadata)
+
+    def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
+        return self._provider.complete(system=system, prompt=prompt, response_format=response_format)
+
+
 class AntigravitySDKAdapter:
     """Opt-in adapter using Google Antigravity SDK over local Ollama with safe native fallback."""
 
@@ -1750,6 +1771,8 @@ def build_adapter(selection: dict, *, allow_subscription_cli: bool = False,
         if use_sdk_backend:
             return AntigravitySDKAdapter(model=model)
         return OllamaAdapter(model=model)
+    if provider == "llama.cpp":
+        return LlamaCppAdapter(model=model)
     if provider in ("groq", "openrouter"):
         if not allow_free_cloud or confidential:
             raise PermissionError(f"free cloud provider {provider!r} requires allow_free_cloud=True and confidential=False")

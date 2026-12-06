@@ -584,7 +584,9 @@ class CognitiveEvolutionWiringTests(unittest.TestCase):
                     pinned_model_call=fake_call,
                 )
             self.assertIsNotNone(ret_res)
-            self.assertEqual(ret_res["retention_check"]["status"], "PASSED")
+            self.assertEqual(ret_res["retention_check"]["status"], "PASSED_MEMORY_ASSISTED")
+            self.assertFalse(ret_res["retention_check"]["retained"])
+            self.assertTrue(ret_res["retention_check"]["retained_with_memory"])
 
     def test_ast_node_symbol_rejection_and_selective_upstream_reopen(self):
         # 1. AST node class names must be rejected on .py contracts
