@@ -36,6 +36,10 @@ TASK_PROFILE_LIMITS: dict[str, tuple[int, int]] = {
     "large_module": (4096, 360),
     "agent_text": (4096, 3600),
 }
+
+if os.environ.get("TEL99_STATION_RTX") == "1":
+    TASK_PROFILE_LIMITS["academy_test_repair"] = (12288, 420)
+
 MAX_RESPONSE_BYTES_CAP = 512 * 1024
 
 
@@ -218,7 +222,8 @@ class OllamaNativeProvider:
         self.max_tokens = max_tokens
         self.keep_alive = keep_alive
         self.task_profile = task_profile
-        self.num_ctx = max(2048, min(8192, int(num_ctx)))
+        context_cap = 32768 if os.environ.get("TEL99_STATION_RTX") == "1" else 8192
+        self.num_ctx = max(2048, min(context_cap, int(num_ctx)))
         self.num_thread = optimal_cpu_threads() if num_thread is None else max(2, min(12, int(num_thread)))
         self.coordination_state_root = coordination_state_root
         self.use_coordination_lease = bool(use_coordination_lease) and os.environ.get("TEL99_DISABLE_INFERENCE_LEASE", "") != "1"

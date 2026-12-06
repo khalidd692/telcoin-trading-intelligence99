@@ -12,6 +12,7 @@ second supervisor, router, or competing memory system:
 from __future__ import annotations
 
 import argparse
+import os
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -748,6 +749,9 @@ def make_server(
                     )
                     self._send_json(res)
                 elif path == "/api/cc/projects/launch":
+                    # STATION_RTX_CONTROLS
+                    if os.environ.get("TEL99_STATION_RTX") == "1":
+                        raise PermissionError("Runner RTX en cours de reception")
                     body = self._read_json_body()
                     res = service.launch_autonomous_project(
                         goal_text=str(body.get("goal_text") or ""),
@@ -760,6 +764,8 @@ def make_server(
                     )
                     self._send_json(res, code=202 if res.get("ok") else 409)
                 elif path == "/api/cc/projects/control":
+                    if os.environ.get("TEL99_STATION_RTX") == "1":
+                        raise PermissionError("Runner RTX en cours de reception")
                     body = self._read_json_body()
                     res = service.control_autonomous_project(
                         project_dir=str(body.get("project_dir") or ""),

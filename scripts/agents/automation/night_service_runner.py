@@ -82,9 +82,41 @@ def read_hwmon_temp(driver: str, label: str, *, hwmon_root: Path = Path("/sys/cl
 
 
 def read_temps(*, hwmon_root: Path = Path("/sys/class/hwmon")) -> tuple[float, float]:
-    return (
-        read_hwmon_temp("k10temp", "Tctl", hwmon_root=hwmon_root),
-        read_hwmon_temp("amdgpu", "edge", hwmon_root=hwmon_root),
+    # STATION_RTX_THERMAL
+    cpu = read_hwmon_temp("k10temp", "Tctl", hwmon_root=hwmon_root)
+
+    if os.environ.get("TEL99_STATION_RTX") == "1":
+        result = subprocess.run(
+            ["/usr/bin/nvidia-smi",
+             "--query-gpu=temperature.gpu",
+             "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+
+        temps = [
+            float(line.strip())
+            for line in result.stdout.splitlines()
+            if line.strip()
+        ]
+
+        if not temps or not all(
+            math.isfinite(t) and 0 < t <= 120
+            for t in temps
+        ):
+            raise RuntimeError("Capteur NVIDIA invalide")
+
+        gpu = max(temps)
+
+        if not math.isfinite(cpu) or not 0 < cpu <= 125:
+            raise RuntimeError("Capteur CPU invalide")
+
+        return cpu, gpu
+
+    return cpu, read_hwmon_temp(
+        "amdgpu", "edge", hwmon_root=hwmon_root
     )
 
 

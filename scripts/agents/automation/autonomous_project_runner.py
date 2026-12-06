@@ -1694,6 +1694,59 @@ def _call_model(
         measured_quality=measured_quality,
         fallback_model=eff_fb,
     )
+    # STATION_RTX_PROJECT
+    if os.environ.get("TEL99_STATION_RTX") == "1":
+
+        approved = {
+            "qwen4:35b-a3b-q4_K_M",
+            "qwen3.6:35b",
+            "gemma4:26b-a4b-it-qat",
+        }
+
+        selected_model, route = provider_router.resolve_local_model_for_role(
+            role,
+            exclude=exclude_models,
+            measured_quality=measured_quality,
+            fallback_model="",
+        )
+
+        if (
+            selected_model not in approved
+            or not route
+            or route.get("served_model") != selected_model
+        ):
+            raise RuntimeError("Aucun modele RTX admissible")
+
+        provider = ollama_native.OllamaNativeProvider(
+            model=selected_model,
+            timeout=420,
+            max_tokens=4096,
+            keep_alive="0s",
+            task_profile="agent_text",
+            num_ctx=32768,
+            priority="background",
+            think=True,
+        )
+
+        out = provider.complete(
+            system=system,
+            prompt=prompt,
+            response_format=response_format,
+        )
+
+        meta = dict(provider.last_metadata)
+
+        if (
+            meta.get("done_reason") != "stop"
+            or meta.get("thinking_incomplete")
+            or not out.strip()
+        ):
+            raise RuntimeError("Generation incomplete")
+
+        meta["station_profile"] = "rtx-deep-v1"
+
+        return out, "ollama", selected_model, 0, meta
+
     policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential, allow_cloud=hybrid, prompt_text=f"{system}\n{prompt}"
     )

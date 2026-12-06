@@ -590,7 +590,13 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
 
     norm_role = _normalize_linux_role(role)
     inventory = _probe_ollama() if inventory is None else inventory
-    allowed = frozenset(_LINUX_AGENT_MODELS) - frozenset(exclude)
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
+    approved = (
+        ("local/station-qwen4", "local/station-qwen36",
+         "local/station-gemma4")
+        if station else _LINUX_AGENT_MODELS
+    )
+    allowed = frozenset(approved) - frozenset(exclude)
     verified = []
     if inventory.get("available"):
         for row in inventory.get("models", []):
@@ -613,6 +619,12 @@ def route_local_agent(task, *, role="general", quota_remaining, exclude=(), meas
         measured_quality=eff_quality or None,
     )
     preferred = _LINUX_ROLE_PREFERENCE.get(norm_role, _LINUX_AGENT_MODELS[0])
+    if station:
+        preferred = {
+            "documentation": "local/station-gemma4",
+            "research": "local/station-qwen36",
+            "market_data": "local/station-qwen36",
+        }.get(norm_role, "local/station-qwen4")
     candidates = ([decision.chosen] + decision.fallbacks) if decision.ok else []
     # Respect explicit caller measured_quality override, while keeping qualified
     # role specialization across the championship-verified survivors.

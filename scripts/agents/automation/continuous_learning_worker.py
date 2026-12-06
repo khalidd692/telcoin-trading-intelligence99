@@ -1705,6 +1705,8 @@ class ContinuousLearningWorker:
                 "temperature": 0,
                 "family": family,
                 "seed": seed,
+                **({"academy_profile": os.environ["TEL99_ACADEMY_PROFILE"]}
+                   if os.environ.get("TEL99_ACADEMY_PROFILE") else {}),
             }, sort_keys=True).encode("utf-8")
         ).hexdigest()
 
@@ -3819,10 +3821,30 @@ def _ollama_model_call(
             chosen_model = "ministral-3:8b"
         elif (is_code or cpu_only) and chosen_model in ("nemotron-3.5-bolt:e4b", "mimo-v2.6:9b-q4_K_M"):
             chosen_model = "ministral-3:8b"
+    # STATION_RTX_JSON_SCHEMA
+    reserved = (
+        os.environ.get("TEL99_STATION_RTX") == "1"
+        and prompt.startswith("Réponds STRICTEMENT en JSON, objet à deux champs exacts")
+        and "Dossier " in prompt[:250]
+    )
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "answer": {
+                "type": "object",
+                "additionalProperties": True
+            },
+            "confidence": {"type": "number"}
+        },
+        "required": ["answer", "confidence"],
+        "additionalProperties": False
+    }
+
     # Never double-inject MemoryStore recall when an explicit A/B evaluation procedure is already being tested
     method_hint = (
         _recall_verified_methods(prompt)
-        if ((is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
+        if (not reserved and (is_json_discovery or is_code) and "Procédure à appliquer :" not in prompt)
         else ""
     )
     if is_json_discovery:
@@ -3882,7 +3904,7 @@ def _ollama_model_call(
             out = str(provider.complete(
                 system=sys_msg,
                 prompt=prompt,
-                response_format="json" if is_json_discovery else None,
+                response_format=schema if reserved else ("json" if is_json_discovery else None),
             ) or "")
             meta = dict(provider.last_metadata or {})
             if meta.get("thinking_incomplete") or meta.get("done_reason") in ("length", "incomplete_think") or not out.strip():

@@ -302,8 +302,10 @@ def _linux_local_plan(req, *, exclude=()):
     raw_bytes = len((req["system_prompt"] + req["user_prompt"]).encode("utf-8"))
     input_est = (raw_bytes + 1) // 2 + 512
     is_complex = bool(req.get("is_complex")) or task_mode == "code"
-    cap = 1800 if is_complex else 750
-    output_budget = min(cap, 8192 - input_est)
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
+    cap = 4096 if station else (1800 if is_complex else 750)
+    context_cap = 32768 if station else 8192
+    output_budget = min(cap, context_cap - input_est)
     if output_budget < 512:
         return {"served_model": None, "reasons": ["context planning budget exceeded; split mission"]}, 0
     task = TaskProfile(kind=kind, confidential=True, needs_tools=False,
@@ -553,7 +555,8 @@ def run_agent_task(
         for _attempt in range(2):
             provider = ollama_native.OllamaNativeProvider(
                 model=cur_model, timeout=3600, max_tokens=output_budget,
-                keep_alive="0s", task_profile="agent_text", num_ctx=8192,
+                keep_alive="0s", task_profile="agent_text",
+                num_ctx=32768 if os.environ.get("TEL99_STATION_RTX") == "1" else 8192,
                 priority="owner",
                 think=None if (cur_model == "deepseek-r1:14b" and req.get("target_domain") in ("security", "evaluation", "quant", "coordination")) else False,
             )

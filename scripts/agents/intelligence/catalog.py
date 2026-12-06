@@ -65,6 +65,54 @@ class ModelSpec:
 #    ``/api/settings`` on 2026-11-15. Cost is unknown, so it is excluded from a
 #    real run (the project may not spend).
 MODEL_CATALOG: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        id="local/station-qwen4",
+        provider="ollama",
+        location=LOCAL,
+        cost_tier=COST_FREE,
+        supports_tools=False,
+        context_tokens=32768,
+        latency_tier="fast",
+        quality_prior=0.65,
+        evidence="Station RTX 5060 Ti: prior provisoire; recette agents requise.",
+        verified=False,
+        tags=("free", "local", "ollama-native"),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        served_ids=('qwen4:35b-a3b-q4_K_M',),
+    ),
+
+    ModelSpec(
+        id="local/station-qwen36",
+        provider="ollama",
+        location=LOCAL,
+        cost_tier=COST_FREE,
+        supports_tools=False,
+        context_tokens=32768,
+        latency_tier="fast",
+        quality_prior=0.65,
+        evidence="Station RTX 5060 Ti: prior provisoire; recette agents requise.",
+        verified=False,
+        tags=("free", "local", "ollama-native"),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        served_ids=('qwen3.6:35b',),
+    ),
+
+    ModelSpec(
+        id="local/station-gemma4",
+        provider="ollama",
+        location=LOCAL,
+        cost_tier=COST_FREE,
+        supports_tools=False,
+        context_tokens=32768,
+        latency_tier="fast",
+        quality_prior=0.65,
+        evidence="Station RTX 5060 Ti: prior provisoire; recette agents requise.",
+        verified=False,
+        tags=("free", "local", "ollama-native"),
+        endpoint="http://127.0.0.1:11434/api/generate",
+        served_ids=('gemma4:26b-a4b-it-qat',),
+    ),
+
     # TEL99 Linux local catalogue 2026-11-30
     ModelSpec(
         id='local/ollama-mimo-v2.6-9b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,

@@ -448,6 +448,21 @@ def _default_model_call(
     job_id: str | None = None,
 ) -> dict[str, Any]:
     """Invoke real local Ollama (concurrence=1 CAS + owner priority) or opt-in free Groq mentor ($0.00)."""
+    # STATION_RTX_CHAT
+    station = os.environ.get("TEL99_STATION_RTX") == "1"
+    if station:
+        from scripts.agents import specialist_dispatch
+        hybrid, confidential = False, True
+        roster = ", ".join(
+            a["role"] for a in specialist_dispatch.list_specialists()
+        )
+        system += (
+            "\nEquipe officielle existante : " + roster +
+            ". Ne pas inventer de nouveaux agents. "
+            "Distinguer faits, propositions et preuves. "
+            "Ne jamais pretendre avoir execute un outil sans preuve."
+        )
+
     policy = local_deterministic_tools.check_cloud_escalation_policy(
         confidential=confidential,
         allow_cloud=hybrid,
@@ -534,10 +549,15 @@ def _default_model_call(
                 )
             time.sleep(1.0)
 
+        model = LOCAL_MODEL
+        if station:
+            model, route = provider_router.resolve_local_model_for_role(role)
+            if not route or not route.get("served_model"):
+                raise ProviderError("Aucun modele RTX admissible")
         eng = ide_coordination.probe_local_engines()
-        resident = LOCAL_MODEL in ((eng.get("ollama") or {}).get("loaded_models") or [])
+        resident = model in ((eng.get("ollama") or {}).get("loaded_models") or [])
         budget = ollama_native.compute_adaptive_budget(
-            LOCAL_MODEL,
+            model,
             task_profile="module",
             estimated_lines=55,
             available_memory_mib=eng.get("available_memory_mib"),
@@ -550,21 +570,27 @@ def _default_model_call(
         if status_cb:
             status_cb("RUNNING_LOCAL")
         provider = ollama_native.OllamaNativeProvider(
-            model=LOCAL_MODEL,
+            model=model,
             timeout=min(240, max(140, int(budget["timeout"]))),
-            max_tokens=min(1200, int(budget["max_tokens"])),
-            keep_alive="120s",
-            task_profile=budget["effective_profile"],
-            num_ctx=budget["num_ctx"],
+            max_tokens=4096 if station else min(1200, int(budget["max_tokens"])),
+            keep_alive="0s" if station else "120s",
+            task_profile="agent_text" if station else budget["effective_profile"],
+            num_ctx=32768 if station else budget["num_ctx"],
+            think=False if station else None,
             num_thread=budget["num_thread"],
             lease_wait_timeout=180.0,
             priority="owner",
         )
         reply = provider.complete(system=system, prompt=prompt)
+        if station and (
+            provider.last_metadata.get("done_reason") != "stop"
+            or not reply.strip()
+        ):
+            raise ProviderError("Generation incomplete : non validee")
         return {
             "response": reply,
             "provider_used": "ollama",
-            "model_used": LOCAL_MODEL,
+            "model_used": model,
             "cloud_calls": 0,
             "cost_usd": 0.0,
             "duration_seconds": round(time.monotonic() - t0, 2),
