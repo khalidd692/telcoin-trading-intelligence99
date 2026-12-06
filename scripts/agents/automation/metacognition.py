@@ -17,8 +17,10 @@ import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
+import unicodedata
 
 from scripts.agents.intelligence.memory import Entry, MemoryStore
+from scripts.agents.protocol.store import FileStore
 
 FAILURE_CATEGORIES = (
     "PROGRAMMING_ERROR",
@@ -32,6 +34,55 @@ FAILURE_CATEGORIES = (
     "TRUNCATED_OUTPUT",
     "INEFFECTIVE_REPAIR",
 )
+
+CAUSAL_AXIS_TO_FAILURE_CATEGORY: dict[str, str] = {
+    "contract": "PROGRAMMING_ERROR",
+    "tool": "TOOL_USAGE_ERROR",
+    "reasoning": "VERIFICATION_ERROR",
+    "context": "CONTEXT_ERROR",
+    "model": "MODEL_SELECTION_ERROR",
+    "infra": "ENGINE_ERROR",
+    "plan": "PLANNING_ERROR",
+    "planning": "PLANNING_ERROR",
+    "permission": "PERMISSION_ERROR",
+    "truncation": "TRUNCATED_OUTPUT",
+    "repair": "INEFFECTIVE_REPAIR",
+}
+
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "when", "then",
+    "les", "des", "une", "pour", "dans", "par", "sur", "avec", "sans", "est",
+    "sont", "pas", "plus", "qui", "que", "aux", "tout", "tous", "mais", "comme",
+})
+
+
+def map_causal_axis_to_category(causal_axis: str, *, default: str = "VERIFICATION_ERROR") -> str:
+    """Map any critique/runtime causal axis onto a valid FAILURE_CATEGORIES member."""
+    raw = str(causal_axis or "").strip()
+    if raw in FAILURE_CATEGORIES:
+        return raw
+    return CAUSAL_AXIS_TO_FAILURE_CATEGORY.get(raw.lower(), default if default in FAILURE_CATEGORIES else "VERIFICATION_ERROR")
+
+
+def _fold_text(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch)).lower()
+
+
+def _tokenize_unicode(text: str, *, min_len: int = 3) -> set[str]:
+    folded = _fold_text(text)
+    raw = set(re.findall(r"[a-z0-9_]+", folded))
+    return {tok for tok in raw if len(tok) >= min_len and tok not in _STOPWORDS}
+
+
+def _clip_clean(text: str, max_len: int) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[: max(1, max_len - 3)]
+    if " " in cut and len(cut) > 24:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:-") + "..."
 
 SECRET_REDACT_PATTERNS = (
     re.compile(
@@ -203,6 +254,90 @@ def compute_calibration_metrics(observations: Sequence[dict[str, Any]]) -> dict[
     }
 
 
+def save_calibration_metrics(learning_dir: Path | str, observations: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Compute and atomically persist rolling calibration metrics to learning/calibration_metrics.json."""
+    metrics = compute_calibration_metrics(observations)
+    payload = {
+        "schema_version": 1,
+        "updated_at": _now_iso(),
+        **metrics,
+    }
+    root = Path(learning_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "calibration_metrics.json"
+    fs = FileStore(root)
+    with fs._locked(path):
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        FileStore._retry_file_access(lambda: tmp.replace(path))
+    return payload
+
+
+def load_calibration_penalty(learning_dir: Path | str) -> float:
+    """Read active overconfidence penalty from calibration_metrics.json (or calibration_observations.jsonl)."""
+    root = Path(learning_dir)
+    cal_path = root / "calibration_metrics.json"
+    if cal_path.is_file():
+        try:
+            data = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("recommended_penalty"), (int, float)):
+                return max(0.0, min(0.35, float(data["recommended_penalty"])))
+        except (OSError, ValueError):
+            pass
+    obs_path = root / "calibration_observations.jsonl"
+    if obs_path.is_file():
+        obs: list[dict[str, Any]] = []
+        try:
+            for line in obs_path.read_text(encoding="utf-8").splitlines()[-200:]:
+                if line.strip():
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        obs.append(row)
+            if obs:
+                return float(compute_calibration_metrics(obs).get("recommended_penalty") or 0.0)
+        except (OSError, ValueError):
+            pass
+    return 0.0
+
+
+def resolve_role_prior(state_root: Path | str | None, role: str, *, default: float = 0.75) -> float:
+    """Resolve empirical prior success rate for a role from passports/competency matrix/receipts."""
+    if state_root is None:
+        return default
+    root = Path(state_root)
+    norm_role = str(role or "").strip().lower()
+    alias_to_key = {
+        "tel99-dev": "development", "dev": "development",
+        "tel99-analyst": "quant", "analyst": "quant",
+        "tel99-verifier": "quality", "verifier": "quality",
+        "tel99-market-data": "market_data", "market-data": "market_data",
+    }
+    short = norm_role[6:] if norm_role.startswith("tel99-") else norm_role
+    role_key = alias_to_key.get(norm_role, alias_to_key.get(short, short.replace("-", "_")))
+
+    for cand_path in (
+        root / "learning" / "agent_passports.json",
+        root / "agent_passports.json",
+    ):
+        if not cand_path.is_file():
+            continue
+        try:
+            data = json.loads(cand_path.read_text(encoding="utf-8"))
+            agents = data.get("agents") if isinstance(data, dict) else None
+            if isinstance(agents, dict):
+                row = agents.get(role_key) or agents.get(norm_role)
+                if isinstance(row, dict):
+                    rate = row.get("success_rate")
+                    completed = int(row.get("tasks_completed") or 0)
+                    if isinstance(rate, (int, float)) and completed >= 3:
+                        # Bayesian shrinkage toward default so small samples stay conservative
+                        weight = min(1.0, completed / 10.0)
+                        return round(max(0.20, min(0.95, weight * float(rate) + (1.0 - weight) * default)), 4)
+        except (OSError, ValueError):
+            continue
+    return default
+
+
 # ---------------------------------------------------------------------------
 # 3. Structured Failure Library (§13)
 # ---------------------------------------------------------------------------
@@ -213,6 +348,7 @@ class FailureLibrary:
         self.root = Path(root)
         self.path = self.root / "failure_library.json"
         self.memory_root = Path(memory_root) if memory_root is not None else None
+        self._file_store = FileStore(self.root)
 
     def _load(self) -> list[dict[str, Any]]:
         if not self.path.is_file():
@@ -227,7 +363,7 @@ class FailureLibrary:
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(self.path)
+        FileStore._retry_file_access(lambda: tmp.replace(self.path))
 
     def record_failure(
         self,
@@ -244,66 +380,146 @@ class FailureLibrary:
         preventive_measure: str = "",
         model: str = "",
         role: str = "tel99-dev",
+        verified_by_oracle: bool = True,
+        verified_by: str = "",
+        promote_to_memory: bool = True,
     ) -> dict[str, Any]:
         if category not in FAILURE_CATEGORIES:
             raise ValueError(f"unknown failure category: {category!r}")
-        rows = self._load()
+        self.root.mkdir(parents=True, exist_ok=True)
+        now = _now_iso()
         fid = f"fail-{hashlib.sha256(f'{project}:{mission_id}:{category}:{cause}'.encode()).hexdigest()[:12]}"
-        item = scrub_secrets({
-            "id": fid,
-            "recorded_at": _now_iso(),
-            "project": project,
-            "mission_id": mission_id,
-            "category": category,
-            "model": model,
-            "role": role,
-            "context_summary": context_summary[:350],
-            "cause": cause[:300],
-            "cause_status": "CONFIRMED" if cause_confirmed else "HYPOTHESIS",
-            "evidence": evidence[:400],
-            "attempts_count": len(attempts),
-            "validated_solution": validated_solution[:350],
-            "preventive_measure": preventive_measure[:350],
-        })
-        rows = [r for r in rows if r.get("id") != fid]
-        rows.append(item)
-        self._save(rows)
+        with self._file_store._locked(self.path):
+            rows = self._load()
+            prev = next((r for r in rows if r.get("id") == fid), None)
+            recurrence = int((prev or {}).get("recurrence_count") or (1 if prev else 0)) + 1
+            first_seen = str((prev or {}).get("first_recorded_at") or (prev or {}).get("recorded_at") or now)
+            item = scrub_secrets({
+                "id": fid,
+                "recorded_at": now,
+                "first_recorded_at": first_seen,
+                "last_seen_at": now,
+                "recurrence_count": recurrence,
+                "project": project,
+                "mission_id": mission_id,
+                "category": category,
+                "model": model,
+                "role": role,
+                "context_summary": _clip_clean(context_summary, 420),
+                "cause": _clip_clean(cause, 360),
+                "cause_status": "CONFIRMED" if cause_confirmed else "HYPOTHESIS",
+                "solution_verified": bool(validated_solution and cause_confirmed and verified_by_oracle),
+                "evidence": _clip_clean(evidence, 450),
+                "attempts_count": len(attempts),
+                "validated_solution": _clip_clean(validated_solution, 420),
+                "preventive_measure": _clip_clean(preventive_measure, 420),
+            })
+            rows = [r for r in rows if r.get("id") != fid]
+            rows.append(item)
+            self._save(rows)
 
-        if self.memory_root is not None and validated_solution and cause_confirmed:
+        if (
+            promote_to_memory
+            and self.memory_root is not None
+            and validated_solution
+            and cause_confirmed
+            and verified_by_oracle
+        ):
             store = MemoryStore(self.memory_root)
             if store.get(project, fid) is None:
+                sol_clean = _clip_clean(validated_solution, 280)
+                prev_clean = _clip_clean(preventive_measure, 240)
+                if prev_clean and _fold_text(prev_clean) != _fold_text(sol_clean):
+                    mem_body = f"Solution: {sol_clean} | Prevention: {prev_clean}"
+                else:
+                    mem_body = f"Solution: {sol_clean}"
+                reviewer = str(verified_by or "").strip()
+                if not reviewer or reviewer == role:
+                    reviewer = "tel99-evaluation" if role == "tel99-verifier" else "tel99-verifier"
                 store.record(
                     Entry(
                         id=fid,
                         project=project,
                         kind="fix",
-                        title=f"[{category}] {cause[:80]}",
-                        body=f"Solution: {validated_solution[:150]} | Prevention: {preventive_measure[:120]}",
+                        title=f"[{category}] {_clip_clean(cause, 140)}",
+                        body=mem_body,
                         tags=(category.lower(), mission_id, role, "failure-library"),
                         source=f"failure-library/{mission_id}",
                         author=role,
                         verified=True,
-                        verified_by="tel99-verifier",
+                        verified_by=reviewer,
                         confidence=0.9,
                     ),
                     actor="failure-library",
                 )
         return item
 
-    def query(self, project: str, text: str, *, limit: int = 3) -> list[dict[str, Any]]:
-        tokens = set(re.findall(r"[a-z0-9_]{3,}", (text or "").lower()))
-        scored: list[tuple[int, dict[str, Any]]] = []
+    def query(
+        self,
+        project: str | None,
+        text: str,
+        *,
+        limit: int = 3,
+        include_global: bool = False,
+    ) -> list[dict[str, Any]]:
+        tokens = _tokenize_unicode(text or "", min_len=3)
+        scored: list[tuple[float, dict[str, Any]]] = []
         for row in self._load():
-            if row.get("project") != project:
+            row_proj = str(row.get("project") or "")
+            if not include_global and project not in (None, "*", "") and row_proj != project:
                 continue
-            blob = " ".join(str(row.get(k) or "") for k in ("category", "context_summary", "cause", "validated_solution", "preventive_measure")).lower()
-            hay = set(re.findall(r"[a-z0-9_]{3,}", blob))
+            blob = " ".join(
+                str(row.get(k) or "")
+                for k in ("category", "context_summary", "cause", "validated_solution", "preventive_measure")
+            )
+            hay = _tokenize_unicode(blob, min_len=3)
             hits = len(tokens & hay)
             if hits > 0 or not tokens:
-                bonus = 2 if row.get("validated_solution") else 0
-                scored.append((hits + bonus, row))
+                score = float(hits)
+                if row.get("validated_solution"):
+                    score += 2.0
+                if row.get("solution_verified"):
+                    score += 1.0
+                if project and row_proj == project:
+                    score += 0.5
+                score += min(1.5, 0.25 * max(0, int(row.get("recurrence_count") or 1) - 1))
+                scored.append((score, row))
         scored.sort(key=lambda x: (-x[0], x[1].get("id", "")))
         return [r for _, r in scored[:limit]]
+
+    def find_similar(
+        self,
+        text: str,
+        *,
+        project: str | None = None,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Alias used by repair loops to find similar historical failures (project-scoped or global)."""
+        return self.query(project, text, limit=limit, include_global=(project is None))
+
+    def get_recurring_failures(
+        self,
+        *,
+        project: str | None = None,
+        min_count: int = 1,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Return failures ranked by recurrence count and recency for HALO/SkillOpt synthesis."""
+        rows = self._load()
+        filtered = [
+            r for r in rows
+            if (project is None or r.get("project") == project)
+            and int(r.get("recurrence_count") or 1) >= min_count
+        ]
+        filtered.sort(
+            key=lambda r: (
+                int(r.get("recurrence_count") or 1),
+                str(r.get("last_seen_at") or r.get("recorded_at") or ""),
+                str(r.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        return filtered[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +531,7 @@ class TrajectoryRecorder:
     def __init__(self, root: Path | str) -> None:
         self.root = Path(root)
         self.path = self.root / "trajectories.jsonl"
+        self._file_store = FileStore(self.root)
 
     def record(
         self,
@@ -355,8 +572,9 @@ class TrajectoryRecorder:
             "cost_usd": round(float(cost_usd), 6),
         })
         self.root.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with self._file_store._locked(self.path):
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         return entry
 
     def load_all(self, *, project: str | None = None, verdict: str | None = None) -> list[dict[str, Any]]:

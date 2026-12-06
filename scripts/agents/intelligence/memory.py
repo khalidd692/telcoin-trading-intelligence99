@@ -29,6 +29,7 @@ import os
 import pathlib
 import re
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -238,18 +239,27 @@ class MemoryStore:
     @staticmethod
     def _record_entry(data: dict, entry: Entry, actor: str) -> None:
         previous = [e for e in data["entries"] if e["id"] == entry.id]
+        prev_snapshot: dict | None = None
         if previous:
             entry.version = max(int(e.get("version", 1)) for e in previous) + 1
+            prev_last = previous[-1]
+            prev_snapshot = {
+                "previous_version": int(prev_last.get("version", 1)),
+                "previous_title": str(prev_last.get("title", ""))[:120],
+            }
         data["entries"] = [e for e in data["entries"] if e["id"] != entry.id]
         data["entries"].append(entry.to_dict())
         data["entries"].sort(key=lambda e: (e["project"], e["id"]))
-        data["history"].append({
+        event = {
             "at": utcnow_iso(),
             "actor": actor,
             "action": "record",
             "id": entry.id,
             "version": entry.version,
-        })
+        }
+        if prev_snapshot:
+            event.update(prev_snapshot)
+        data["history"].append(event)
 
     def supersede(self, project: str, old_id: str, new: Entry, *,
                   actor: str = "agent") -> Entry:
@@ -324,18 +334,24 @@ class MemoryStore:
                         for e in self._load(COMMON_PROJECT)["entries"]]
         return entries
 
+    @staticmethod
+    def _folded_tokens(text: str) -> set[str]:
+        norm = unicodedata.normalize("NFKD", str(text or ""))
+        folded = "".join(ch for ch in norm if not unicodedata.combining(ch)).casefold()
+        return set(re.findall(r"[^\W_]+", folded)) | set(re.findall(r"[^\W_]+", (text or "").casefold()))
+
     def search(self, project: str, query: str, *, limit: int = 5,
                kinds: tuple[str, ...] | None = None,
                include_superseded: bool = False, include_common: bool = True,
                verified_only: bool = False) -> list[Entry]:
         """Rank stored experiences against a free-text query.
 
-        Scoring is deterministic and explainable: a token overlap on title,
+        Scoring is deterministic and explainable: an accent-folded token overlap on title,
         body and tags, boosted for verified and high-confidence entries and for
         an exact tag match. Superseded entries are excluded by default, because
         retrieving a belief we already corrected would repeat the old mistake.
         """
-        tokens = set(re.findall(r"[^\W_]+", query.casefold()))
+        tokens = self._folded_tokens(query)
         scored: list[tuple[float, Entry]] = []
         for entry in self.all_entries(project, include_common=include_common):
             if verified_only and (entry.verified is not True or not entry.verified_by):
@@ -344,9 +360,12 @@ class MemoryStore:
                 continue
             if kinds and entry.kind not in kinds:
                 continue
-            hay_title = set(re.findall(r"[^\W_]+", entry.title.casefold()))
-            hay_body = set(re.findall(r"[^\W_]+", entry.body.casefold()))
-            hay_tags = {t.casefold() for t in entry.tags}
+            hay_title = self._folded_tokens(entry.title)
+            hay_body = self._folded_tokens(entry.body)
+            hay_tags = set()
+            for t in entry.tags:
+                hay_tags.add(t.casefold())
+                hay_tags.update(self._folded_tokens(t))
             if tokens and not tokens.intersection(hay_title | hay_body | hay_tags):
                 continue
             score = 0.0

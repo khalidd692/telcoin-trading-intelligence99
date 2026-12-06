@@ -10,14 +10,100 @@ Design principles (TEL99 Ultimate Agent Evolution — Reuse-First):
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from datetime import datetime, timezone
 import json
+import math
+import os
 from pathlib import Path
 import re
 import sqlite3
 from typing import Any, Sequence
+import unicodedata
 
 from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
+
+_RETRIEVAL_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "when", "then",
+    "only", "must", "each", "your", "have", "will", "not", "are", "was", "were",
+    "les", "des", "une", "pour", "dans", "par", "sur", "avec", "sans", "est",
+    "sont", "pas", "plus", "qui", "que", "aux", "tout", "tous", "mais", "comme",
+    "fait", "etre", "dans", "cette", "cet", "ces", "son", "ses", "leur", "leurs",
+})
+
+
+def _fold_text(text: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch)).lower()
+
+
+def _extract_query_tokens(text: str, *, min_len: int = 2, max_tokens: int = 24) -> list[str]:
+    """Extract accent-folded informative tokens (non-stopwords prioritized over alphabetical order)."""
+    raw = re.findall(r"[a-z0-9_]+", _fold_text(text))
+    counts = Counter(tok for tok in raw if len(tok) >= min_len)
+    informative = [tok for tok in counts if tok not in _RETRIEVAL_STOPWORDS and len(tok) >= max(min_len, 3)]
+    fallback = [tok for tok in counts if tok not in informative]
+    # Rank by informativeness (longer domain terms + frequency, deterministic tiebreak)
+    informative.sort(key=lambda t: (-min(len(t), 16), -counts[t], t))
+    fallback.sort(key=lambda t: (-len(t), -counts[t], t))
+    return (informative + fallback)[:max_tokens]
+
+
+def _char_ngrams(text: str, n: int = 3) -> Counter[str]:
+    folded = re.sub(r"[^a-z0-9_]+", " ", _fold_text(text)).strip()
+    if len(folded) < n:
+        return Counter({folded: 1}) if folded else Counter()
+    grams: Counter[str] = Counter()
+    for word in folded.split():
+        if len(word) < 2 or word in _RETRIEVAL_STOPWORDS:
+            continue
+        padded = f"_{word}_"
+        for i in range(len(padded) - n + 1):
+            grams[padded[i : i + n]] += 1
+    return grams
+
+
+def _cosine_similarity(vec_a: Counter[str], vec_b: Counter[str], idf: dict[str, float]) -> float:
+    if not vec_a or not vec_b:
+        return 0.0
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+    for k, va in vec_a.items():
+        w = idf.get(k, 1.0)
+        wa = (1.0 + math.log(va)) * w
+        norm_a += wa * wa
+        vb = vec_b.get(k)
+        if vb:
+            wb = (1.0 + math.log(vb)) * w
+            dot += wa * wb
+    if dot <= 0.0:
+        return 0.0
+    for k, vb in vec_b.items():
+        w = idf.get(k, 1.0)
+        wb = (1.0 + math.log(vb)) * w
+        norm_b += wb * wb
+    denom = math.sqrt(norm_a) * math.sqrt(norm_b)
+    return (dot / denom) if denom > 0.0 else 0.0
+
+
+def _recency_bonus(created_at: str) -> float:
+    if not created_at:
+        return 0.0
+    try:
+        ts = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        age_days = max(0.0, (datetime.now(timezone.utc) - ts).total_seconds() / 86400.0)
+        return round(0.25 * math.exp(-age_days / 30.0), 4)
+    except ValueError:
+        return 0.0
+
+
+def _expects_int_not_bool(expected_type: type | tuple[type, ...]) -> bool:
+    if expected_type is int:
+        return True
+    if isinstance(expected_type, tuple):
+        return (int in expected_type) and (bool not in expected_type)
+    return False
 
 INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -126,14 +212,42 @@ def build_code_graph(workspace_root: Path | str, *, max_files: int = 300) -> dic
             "is_test": rel.startswith("tests/") or mod_stem.startswith("test_"),
         }
 
-    # Resolve intra-repo dependencies & map tests to source modules
-    stem_to_rel = {info.get("module_stem"): rel for rel, info in files_index.items() if info.get("module_stem")}
+    # Resolve intra-repo dependencies & map tests to source modules (qualified module path first)
+    qualified_to_rel: dict[str, str] = {}
+    stem_counts: Counter[str] = Counter()
+    stem_to_rel: dict[str, str] = {}
+    for rel, info in files_index.items():
+        stem = info.get("module_stem")
+        if stem:
+            stem_counts[stem] += 1
+            stem_to_rel[stem] = rel
+        no_ext = rel[:-3] if rel.endswith(".py") else rel
+        parts = no_ext.split("/")
+        if parts and parts[-1] == "__init__":
+            parts = parts[:-1]
+        if parts:
+            for start in range(len(parts)):
+                dotted = ".".join(parts[start:])
+                if dotted and dotted not in qualified_to_rel:
+                    qualified_to_rel[dotted] = rel
+
     for rel, info in files_index.items():
         local_deps: set[str] = set()
         for imp in info.get("imports", ()):
-            tail = imp.rsplit(".", 1)[-1]
-            if tail in stem_to_rel and stem_to_rel[tail] != rel:
-                dep_rel = stem_to_rel[tail]
+            dep_rel = qualified_to_rel.get(imp)
+            if dep_rel is None:
+                # Try longest dotted suffix match before falling back to unique stem
+                imp_parts = imp.split(".")
+                for start in range(1, len(imp_parts)):
+                    cand = qualified_to_rel.get(".".join(imp_parts[start:]))
+                    if cand is not None:
+                        dep_rel = cand
+                        break
+            if dep_rel is None:
+                tail = imp.rsplit(".", 1)[-1]
+                if stem_counts.get(tail, 0) == 1:
+                    dep_rel = stem_to_rel.get(tail)
+            if dep_rel and dep_rel != rel:
                 local_deps.add(dep_rel)
                 reverse_imports.setdefault(dep_rel, set()).add(rel)
                 if info.get("is_test"):
@@ -211,7 +325,7 @@ class HybridMemoryIndex:
         include_common: bool = True,
         role: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid BM25 (SQLite FTS5) + verification/confidence/role boost over project-isolated MemoryStore."""
+        """Hybrid BM25 (SQLite FTS5) + char n-gram TF-IDF cosine + verification/freshness ranker."""
         if not self.memory_root.exists():
             return []
         entries = self.store.all_entries(project, include_common=include_common)
@@ -222,9 +336,14 @@ class HybridMemoryIndex:
         if not active:
             return []
 
-        tokens = re.findall(r"[A-Za-z0-9_]{2,}", (query or "").lower())
+        tokens = _extract_query_tokens(query or "", min_len=2, max_tokens=24)
         if not tokens:
             return []
+
+        query_grams = _char_ngrams(query or "", n=3)
+        by_id: dict[str, Entry] = {}
+        doc_grams: dict[str, Counter[str]] = {}
+        df: Counter[str] = Counter()
 
         conn = sqlite3.connect(":memory:")
         try:
@@ -232,29 +351,49 @@ class HybridMemoryIndex:
                 "CREATE VIRTUAL TABLE mem_fts USING fts5("
                 "entry_id UNINDEXED, title, body, tags, tokenize='porter unicode61')"
             )
-            by_id: dict[str, Entry] = {}
             for e in active:
                 by_id[e.id] = e
-                safe_title, _ = sanitize_untrusted_text(e.title, max_chars=200)
-                safe_body, _ = sanitize_untrusted_text(e.body, max_chars=500)
+                safe_title, _ = sanitize_untrusted_text(e.title, max_chars=240)
+                safe_body, _ = sanitize_untrusted_text(e.body, max_chars=1600)
+                folded_title = _fold_text(safe_title)
+                folded_body = _fold_text(safe_body)
+                folded_tags = _fold_text(" ".join(e.tags))
                 conn.execute(
                     "INSERT INTO mem_fts(entry_id, title, body, tags) VALUES (?, ?, ?, ?)",
-                    (e.id, safe_title, safe_body, " ".join(e.tags)),
+                    (e.id, folded_title, folded_body, folded_tags),
                 )
-            fts_query = " OR ".join(f'"{tok}"' for tok in sorted(set(tokens))[:12])
+                grams = _char_ngrams(f"{safe_title} {safe_body} {' '.join(e.tags)}", n=3)
+                doc_grams[e.id] = grams
+                for g in grams:
+                    df[g] += 1
+            fts_query = " OR ".join(f'"{tok}"' for tok in tokens)
             rows = conn.execute(
                 "SELECT entry_id, bm25(mem_fts, 3.0, 1.0, 2.0) AS rank "
                 "FROM mem_fts WHERE mem_fts MATCH ? ORDER BY rank LIMIT ?",
-                (fts_query, max(limit * 4, 12)),
+                (fts_query, max(limit * 6, 20)),
             ).fetchall()
         finally:
             conn.close()
 
+        n_docs = max(1, len(active))
+        idf = {g: math.log((n_docs + 1.0) / (cnt + 1.0)) + 1.0 for g, cnt in df.items()}
+        bm25_scores: dict[str, float] = {entry_id: max(0.0, -float(bm25_rank)) for entry_id, bm25_rank in rows}
+
+        candidate_ids = set(bm25_scores.keys())
+        # Include strong subword cosine matches (French inflections / renamed identifiers) even if FTS missed
+        cos_scores: dict[str, float] = {}
+        for eid, grams in doc_grams.items():
+            sim = _cosine_similarity(query_grams, grams, idf)
+            cos_scores[eid] = sim
+            if sim >= 0.14:
+                candidate_ids.add(eid)
+
         ranked: list[tuple[float, dict[str, Any]]] = []
-        for entry_id, bm25_rank in rows:
+        for entry_id in candidate_ids:
             e = by_id[entry_id]
-            # SQLite bm25() returns negative scores where more negative = stronger match
-            score = -float(bm25_rank)
+            bm25_s = bm25_scores.get(entry_id, 0.0)
+            cos_s = cos_scores.get(entry_id, 0.0)
+            score = bm25_s + 2.8 * cos_s
             if e.verified:
                 score += 1.5
             if e.kind in ("fix", "procedure"):
@@ -264,8 +403,9 @@ class HybridMemoryIndex:
             if e.project == project:
                 score += 0.4
             score += 0.5 * float(e.confidence)
-            safe_title, f1 = sanitize_untrusted_text(e.title, max_chars=120)
-            safe_body, f2 = sanitize_untrusted_text(e.body, max_chars=240)
+            score += _recency_bonus(e.created_at)
+            safe_title, f1 = sanitize_untrusted_text(e.title, max_chars=180)
+            safe_body, f2 = sanitize_untrusted_text(e.body, max_chars=420)
             ranked.append((
                 score,
                 {
@@ -275,10 +415,14 @@ class HybridMemoryIndex:
                     "title": safe_title,
                     "body": safe_body,
                     "author": e.author,
+                    "source": e.source,
+                    "version": e.version,
                     "verified": e.verified,
                     "verified_by": e.verified_by,
                     "created_at": e.created_at,
                     "score": round(score, 4),
+                    "bm25_score": round(bm25_s, 4),
+                    "cosine_score": round(cos_s, 4),
                     "injection_sanitized": bool(f1 or f2),
                     "scope": (
                         "procedural" if e.kind == "procedure"
@@ -299,7 +443,7 @@ def select_relevant_skills(skills_root: Path | str, query: str, *, limit: int = 
     root = Path(skills_root)
     if not root.is_dir():
         return []
-    tokens = set(re.findall(r"[a-z0-9_-]{3,}", (query or "").lower()))
+    tokens = set(_extract_query_tokens(query or "", min_len=3, max_tokens=24))
     scored: list[tuple[int, str, str, str]] = []
     for skill_md in sorted(root.glob("*/SKILL.md")):
         try:
@@ -307,10 +451,10 @@ def select_relevant_skills(skills_root: Path | str, query: str, *, limit: int = 
         except OSError:
             continue
         name = skill_md.parent.name
-        hay = set(re.findall(r"[a-z0-9_-]{3,}", (name + " " + text[:800]).lower()))
+        hay = set(_extract_query_tokens(name + " " + text[:1200], min_len=3, max_tokens=80))
         hits = len(tokens & hay)
         if hits > 0:
-            scored.append((hits, name, str(skill_md), text[:500].strip()))
+            scored.append((hits, name, str(skill_md), text[:650].strip()))
     scored.sort(key=lambda x: (-x[0], x[1]))
     return [{"name": n, "path": p, "excerpt": ex} for _, n, p, ex in scored[:limit]]
 
@@ -366,29 +510,47 @@ def build_mission_context(
 
     skills = select_relevant_skills(skills_root, f"{target} {objective}", limit=2) if skills_root else []
 
-    sections = [
+    head_sections = [
         f"OBJECTIVE: {objective.strip()[:900]}",
         "HARD CONSTRAINTS (preserved verbatim):\n- " + "\n- ".join(hard_constraints or ("Follow contract strictly", "No security bypass")),
     ]
+    middle_sections: list[str] = []
     if file_summaries:
         lines = []
         for fs in file_summaries:
             lines.append(f"- {fs['path']} ({fs['lines']}L): " + "; ".join(fs["signatures"][:8]))
-        sections.append("CODE GRAPH INTERFACES:\n" + "\n".join(lines))
+        middle_sections.append("CODE GRAPH INTERFACES:\n" + "\n".join(lines))
     if impact.get("direct_dependents"):
-        sections.append("IMPACT DEPENDENTS: " + ", ".join(impact["direct_dependents"][:8]))
+        middle_sections.append("IMPACT DEPENDENTS: " + ", ".join(impact["direct_dependents"][:8]))
+
+    tail_sections: list[str] = []
     if memories:
-        sections.append(
-            "VERIFIED MEMORY (FTS5 hybrid):\n- "
-            + "\n- ".join(f"[{m['scope']}|{m['kind']}] {m['title']}: {m['body']}" for m in memories)
+        tail_sections.append(
+            "VERIFIED MEMORY (FTS5+subword hybrid):\n- "
+            + "\n- ".join(
+                f"[{m['scope']}|{m['kind']}|id={m['id']}|by={m.get('verified_by') or 'n/a'}] {m['title']}: {m['body']}"
+                for m in memories
+            )
         )
     if skills:
-        sections.append("RELEVANT SKILLS: " + ", ".join(s["name"] for s in skills))
+        tail_sections.append("RELEVANT SKILLS: " + ", ".join(s["name"] for s in skills))
 
-    packed = "\n\n".join(sections)
+    packed = "\n\n".join(head_sections + middle_sections + tail_sections)
     if len(packed) > max_chars:
-        # Preserve hard constraints at top and truncate middle softly
-        packed = packed[: max_chars - 24].rstrip() + "\n[context budget cap]"
+        # Preserve hard constraints at top AND verified memory/skills at bottom by trimming middle code graph first
+        head_txt = "\n\n".join(head_sections)
+        tail_txt = "\n\n".join(tail_sections)
+        mid_txt = "\n\n".join(middle_sections)
+        fixed_len = len(head_txt) + (len(tail_txt) + 2 if tail_txt else 0) + 28
+        avail_mid = max_chars - fixed_len
+        if avail_mid > 60 and mid_txt:
+            trimmed_mid = mid_txt[:avail_mid].rstrip() + "\n[code graph trimmed]"
+            parts = [head_txt, trimmed_mid] + ([tail_txt] if tail_txt else [])
+            packed = "\n\n".join(parts)
+        elif tail_txt and len(head_txt) + len(tail_txt) + 24 <= max_chars:
+            packed = f"{head_txt}\n\n[code graph trimmed]\n\n{tail_txt}"
+        else:
+            packed = packed[: max_chars - 24].rstrip() + "\n[context budget cap]"
 
     compression_ratio = round(len(packed) / max(1, repo_total_chars), 4) if repo_total_chars else 1.0
     return {
@@ -435,7 +597,7 @@ def validate_structured_json(
         if key not in data:
             return {"ok": False, "error": f"Missing required field: {key}", "data": None}
         val = data[key]
-        if expected_type is int and type(val) is bool:
+        if _expects_int_not_bool(expected_type) and type(val) is bool:
             return {"ok": False, "error": f"Field {key} cannot be bool when int expected", "data": None}
         if not isinstance(val, expected_type):
             return {"ok": False, "error": f"Field {key} wrong type: got {type(val).__name__}", "data": None}
@@ -443,7 +605,7 @@ def validate_structured_json(
     for key, expected_type in opt.items():
         if key in data and data[key] is not None:
             val = data[key]
-            if expected_type is int and type(val) is bool:
+            if _expects_int_not_bool(expected_type) and type(val) is bool:
                 return {"ok": False, "error": f"Field {key} cannot be bool when int expected", "data": None}
             if not isinstance(val, expected_type):
                 return {"ok": False, "error": f"Optional field {key} wrong type: got {type(val).__name__}", "data": None}

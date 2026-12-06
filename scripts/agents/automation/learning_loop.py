@@ -67,9 +67,10 @@ def retrieve_lessons(memory_root: Path | str, project: str, mission: dict,
         include_superseded=False,
         include_common=(project != COMMON_PROJECT),
     )
-    # Prioritize verified entries and capitalized fixes/errors over raw facts.
-    kind_rank = {"fix": 0, "error": 1, "procedure": 2, "decision": 3, "fact": 4}
-    entries.sort(key=lambda e: (not e.verified, kind_rank.get(e.kind, 9), e.id))
+    # Preserve relevance rank from store.search while prioritizing verified entries & actionable kinds
+    rank_by_id = {e.id: idx for idx, e in enumerate(entries)}
+    kind_rank = {"fix": 0, "procedure": 1, "error": 2, "decision": 3, "fact": 4}
+    entries.sort(key=lambda e: (not e.verified, rank_by_id.get(e.id, 999) // 2, kind_rank.get(e.kind, 9), rank_by_id.get(e.id, 999)))
     notes: list[str] = []
     total_bytes = 0
     for entry in entries:
@@ -128,9 +129,10 @@ def retrieve_scoped_lessons(
         include_common=(project != COMMON_PROJECT),
     )
     if verified_only:
-        entries = [e for e in entries if e.verified]
+        entries = [e for e in entries if e.verified and bool(e.verified_by)]
+    rank_by_id = {e.id: idx for idx, e in enumerate(entries)}
     kind_rank = {"fix": 0, "procedure": 1, "error": 2, "decision": 3, "fact": 4}
-    entries.sort(key=lambda e: (not e.verified, kind_rank.get(e.kind, 9), e.id))
+    entries.sort(key=lambda e: (not e.verified, rank_by_id.get(e.id, 999) // 2, kind_rank.get(e.kind, 9), rank_by_id.get(e.id, 999)))
 
     by_scope: dict[str, list[str]] = {"individual": [], "project": [], "collective": [], "procedural": []}
     seen_ids: set[str] = set()
@@ -206,25 +208,35 @@ def record_outcome(memory_root: Path | str, mission: dict, state: dict) -> list[
         eid = f"fix-{mid}"
         if store.get(project, eid) is None:
             fb_kinds = []
+            fb_details = []
             for row in history:
                 fb = row.get("feedback") if isinstance(row, dict) else None
-                if isinstance(fb, dict) and isinstance(fb.get("kind"), str):
-                    fb_kinds.append(fb["kind"])
+                if isinstance(fb, dict):
+                    if isinstance(fb.get("kind"), str):
+                        fb_kinds.append(fb["kind"])
+                    detail = fb.get("detail") or fb.get("message") or fb.get("summary") or fb.get("hint")
+                    if isinstance(detail, str) and detail.strip():
+                        fb_details.append(_clean_text(detail, limit=120))
             attempts = state.get("attempt") or (len(history) + 1)
+            detail_suffix = f" Root cause fixed: {'; '.join(fb_details[:2])}." if fb_details else ""
+            author = str(mission.get("specialist") or "tel99-dev")
+            verifier = str(verification.get("verifier") or "tel99-local-docker-code-v1")
+            if verifier == author:
+                verifier = "tel99-local-docker-code-v1"
             entry = Entry(
                 id=eid,
                 project=project,
                 kind="fix",
-                title=f"Repaired {func} in {path} after feedback",
+                title=f"Repaired {func} in {path} after {', '.join(fb_kinds[:2]) or 'feedback'}",
                 body=(
                     f"Mission {mid} passed independent verification on attempt {attempts} "
-                    f"with {model} after {', '.join(fb_kinds) or 'retry feedback'}."
+                    f"with {model} after {', '.join(fb_kinds) or 'retry feedback'}.{detail_suffix}"
                 ),
-                tags=tuple(t for t in (path, func, model, "repaired") if t),
+                tags=tuple(t for t in (path, func, model, "repaired", *fb_kinds[:2]) if t),
                 source=f"kilo-local/{mid}",
-                author=str(mission.get("specialist") or "tel99-dev"),
+                author=author,
                 verified=True,
-                verified_by=str(verification.get("verifier") or "tel99-local-docker-code-v1"),
+                verified_by=verifier,
                 confidence=0.95,
             )
             store.record(entry, actor="learning-loop")
