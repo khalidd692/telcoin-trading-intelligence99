@@ -1786,17 +1786,20 @@ def _call_model(
             measured_tok_per_sec=ollama_native.get_measured_tok_per_sec(selected_model),
             model_is_resident=resident,
         )
-        # Strict JSON planning uses think=False so hidden thinking cannot exhaust the JSON budget;
-        # deep code/reasoning uses bounded 'medium' thinking on Qwen4 or True on other RTX models.
-        rtx_think: bool | str = (
-            False if response_format == "json"
-            else ("medium" if "qwen4" in selected_model.lower() else True)
+        # Permanent Owner Directive: full HIGH/XHIGH/MAX thinking on RTX (zero OFF/LOW throttling)
+        # with adapted generation/context/timeout headroom and resident keep_alive to avoid cold reloads.
+        rtx_think: bool | str = ollama_native.resolve_model_thinking_level(
+            selected_model,
+            difficulty=3 if attempt >= 2 else 2,
+            prompt_kind="json_generic" if response_format == "json" else "coding",
+            station_rtx=True,
         )
+        rtx_max_tokens = min(12288, max(8192 if response_format != "json" else 6144, int(budget["max_tokens"])))
         provider = ollama_native.OllamaNativeProvider(
             model=selected_model,
-            timeout=max(420, int(budget["timeout"])),
-            max_tokens=max(4096, int(budget["max_tokens"])),
-            keep_alive="0s",
+            timeout=max(480, int(budget["timeout"])),
+            max_tokens=rtx_max_tokens,
+            keep_alive=ollama_native.default_keep_alive(selected_model, station_rtx=True),
             task_profile="agent_text",
             num_ctx=32768,
             priority="background",

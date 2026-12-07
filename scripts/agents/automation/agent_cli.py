@@ -560,13 +560,26 @@ def run_agent_task(
         last_meta: dict[str, Any] = {}
         cur_route = linux_route
         cur_model = selected_model
+        station_rtx_cli = os.environ.get("TEL99_STATION_RTX") == "1"
         for _attempt in range(2):
+            cli_think: bool | str | None = (
+                ollama_native.resolve_model_thinking_level(
+                    cur_model,
+                    difficulty=3 if req.get("target_domain") in ("security", "evaluation", "quant", "coordination", "strategy") else 2,
+                    prompt_kind="coding" if req.get("is_code") else "general_text",
+                    station_rtx=True,
+                )
+                if station_rtx_cli
+                else (None if (cur_model == "deepseek-r1:14b" and req.get("target_domain") in ("security", "evaluation", "quant", "coordination")) else False)
+            )
+            cli_max_tok = max(output_budget, 8192) if station_rtx_cli else output_budget
             provider = ollama_native.OllamaNativeProvider(
-                model=cur_model, timeout=3600, max_tokens=output_budget,
-                keep_alive="0s", task_profile="agent_text",
-                num_ctx=32768 if os.environ.get("TEL99_STATION_RTX") == "1" else 8192,
+                model=cur_model, timeout=3600, max_tokens=cli_max_tok,
+                keep_alive=ollama_native.default_keep_alive(cur_model, station_rtx=station_rtx_cli),
+                task_profile="agent_text",
+                num_ctx=32768 if station_rtx_cli else 8192,
                 priority="owner",
-                think=None if (cur_model == "deepseek-r1:14b" and req.get("target_domain") in ("security", "evaluation", "quant", "coordination")) else False,
+                think=cli_think,
             )
             try:
                 reply = provider.complete(system=req["system_prompt"], prompt=req["user_prompt"])
@@ -742,12 +755,12 @@ def run_reviewed_task(
     critic_provider = ollama_native.OllamaNativeProvider(
         model=critic_model,
         timeout=600,
-        max_tokens=1024 if station_rtx else 320,
-        keep_alive="0s",
+        max_tokens=6144 if station_rtx else 320,
+        keep_alive=ollama_native.default_keep_alive(critic_model, station_rtx=station_rtx),
         task_profile="agent_text",
         num_ctx=32768 if station_rtx else 8192,
         priority="owner",
-        think=False,
+        think=ollama_native.resolve_model_thinking_level(critic_model, difficulty=2, prompt_kind="critique", station_rtx=station_rtx) if station_rtx else False,
     )
     critic_raw = critic_provider.complete(
         system=(

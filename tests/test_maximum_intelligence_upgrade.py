@@ -95,15 +95,15 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                 req_a = opener.requests[idx]
                 req_b = opener.requests[idx + 1]
                 self.assertEqual(req_a["url"], "http://127.0.0.1:11434/api/generate")
-                # Must NEVER fall back to agent_text / 4096 (L1 calibrated to 9216 on RTX, L2..L4 -> 12288)
-                self.assertEqual(req_a["body"]["options"]["num_predict"], 9216)
-                self.assertEqual(req_a["body"]["options"]["num_ctx"], 16384)
-                self.assertEqual(req_a["body"]["think"], "medium")
+                # Must NEVER fall back to OFF/LOW or 4096 (L1 calibrated to 12288 / 32768 on RTX, think='high')
+                self.assertEqual(req_a["body"]["options"]["num_predict"], 12288)
+                self.assertEqual(req_a["body"]["options"]["num_ctx"], 32768)
+                self.assertEqual(req_a["body"]["think"], "high")
                 # Strict A/B comparability: Arm A and Arm B transmit identical engine budgets
                 self.assertEqual(req_a["body"]["options"], req_b["body"]["options"])
                 self.assertEqual(req_a["body"]["think"], req_b["body"]["think"])
 
-            # 2. Difficulty-scaled progression across L1 -> L2 -> L3 -> L4 (strictly inside existing caps!)
+            # 2. Difficulty-scaled progression across L1 -> L2 -> L3 -> L4 (HIGH -> XHIGH -> MAX, zero OFF/LOW!)
             tr_budgets = {}
             for lvl in (1, 2, 3, 4):
                 c = ie.build_cases(777, level=lvl)["test_repair"]
@@ -111,15 +111,15 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                 tr_budgets[lvl] = plan
                 self.assertEqual(plan["task_profile"], "academy_test_repair")
                 self.assertEqual(plan["difficulty_level"], lvl)
-                self.assertLessEqual(plan["max_tokens"], 12288)
+                self.assertLessEqual(plan["max_tokens"], 16384)
             self.assertEqual(
                 [tr_budgets[l]["max_tokens"] for l in (1, 2, 3, 4)],
-                [9216, 12288, 12288, 12288],
+                [12288, 12288, 16384, 16384],
             )
-            self.assertEqual([tr_budgets[l]["num_ctx"] for l in (1, 2, 3, 4)], [16384, 32768, 32768, 32768])
-            self.assertEqual([tr_budgets[l]["think"] for l in (1, 2, 3, 4)], ["medium", "medium", "high", "high"])
+            self.assertEqual([tr_budgets[l]["num_ctx"] for l in (1, 2, 3, 4)], [32768, 32768, 32768, 32768])
+            self.assertEqual([tr_budgets[l]["think"] for l in (1, 2, 3, 4)], ["high", "high", "xhigh", "max"])
 
-            # Verify L4 transmits 12288 & 32768 & think='high' directly to Ollama HTTP payload + last_metadata
+            # Verify L4 transmits 16384 & 32768 & think='max' & keep_alive='180s' directly to Ollama HTTP payload
             l4_case = ie.build_cases(777, level=4)["test_repair"]
             l4_plan = academy_night_rtx.classify_academy_prompt(l4_case["prompt"], model=model, role="tel99-security")
             prov = ollama_native.OllamaNativeProvider(
@@ -129,23 +129,25 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                 num_ctx=l4_plan["num_ctx"],
                 num_thread=l4_plan["num_thread"],
                 task_profile=l4_plan["task_profile"],
-                keep_alive="0s",
+                keep_alive=l4_plan["keep_alive"],
                 priority="background",
                 think=l4_plan["think"],
                 coordination_state_root=Path(tmp),
             )
             prov.complete(system="You are tel99-security.", prompt=l4_case["prompt"])
             sent_l4 = opener.requests[-1]["body"]
-            self.assertEqual(sent_l4["options"]["num_predict"], 12288)
+            self.assertEqual(sent_l4["options"]["num_predict"], 16384)
             self.assertEqual(sent_l4["options"]["num_ctx"], 32768)
-            self.assertEqual(sent_l4["think"], "high")
+            self.assertEqual(sent_l4["think"], "max")
+            self.assertEqual(sent_l4["keep_alive"], "180s")
             self.assertEqual(prov.last_metadata["task_profile"], "academy_test_repair")
-            self.assertEqual(prov.last_metadata["num_predict"], 12288)
+            self.assertEqual(prov.last_metadata["num_predict"], 16384)
             self.assertEqual(prov.last_metadata["num_ctx"], 32768)
-            self.assertEqual(prov.last_metadata["think"], "high")
-            self.assertEqual(prov.last_request_params["num_predict"], 12288)
+            self.assertEqual(prov.last_metadata["think"], "max")
+            self.assertEqual(prov.last_request_params["num_predict"], 16384)
+            self.assertEqual(prov.last_request_params["keep_alive"], "180s")
 
-            # 3. Simple practice, critique (even quoting unittest/validate_manifest!), and L1 JSON stay tightly bounded
+            # 3. Permanent Owner Directive: practice, critique, L1/L4 JSON ALL use HIGH/XHIGH/MAX (zero OFF/LOW!)
             practice_p = (
                 "Exercice d'entraînement (test_repair, niveau L1, distinct de toute évaluation réservée) : "
                 "Expliquer comment tester validate_manifest avec unittest sans mocker."
@@ -169,26 +171,28 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
             c_plan = academy_night_rtx.classify_academy_prompt(critique_p, model=model)
             j1_plan = academy_night_rtx.classify_academy_prompt(ev_l1_prompt, model=model)
             j4_plan = academy_night_rtx.classify_academy_prompt(ev_l4_prompt, model=model)
-            self.assertEqual((p_plan["task_profile"], p_plan["max_tokens"], p_plan["num_ctx"], p_plan["think"]), ("agent_text", 1536, 8192, False))
-            self.assertEqual((c_plan["task_profile"], c_plan["max_tokens"], c_plan["num_ctx"], c_plan["think"]), ("agent_text", 1536, 8192, False))
+            self.assertEqual((p_plan["task_profile"], p_plan["max_tokens"], p_plan["num_ctx"], p_plan["think"]), ("agent_text", 4096, 16384, "high"))
+            self.assertEqual((c_plan["task_profile"], c_plan["max_tokens"], c_plan["num_ctx"], c_plan["think"]), ("agent_text", 4096, 16384, "high"))
             self.assertIsInstance(c_plan["response_format"], dict)
-            self.assertEqual((j1_plan["task_profile"], j1_plan["max_tokens"], j1_plan["num_ctx"], j1_plan["think"]), ("agent_text", 1536, 8192, "low"))
-            self.assertEqual((j4_plan["task_profile"], j4_plan["max_tokens"], j4_plan["num_ctx"], j4_plan["think"]), ("agent_text", 4096, 16384, "high"))
+            self.assertEqual((j1_plan["task_profile"], j1_plan["max_tokens"], j1_plan["num_ctx"], j1_plan["think"]), ("agent_text", 6144, 16384, "high"))
+            self.assertEqual((j4_plan["task_profile"], j4_plan["max_tokens"], j4_plan["num_ctx"], j4_plan["think"]), ("agent_text", 12288, 32768, "max"))
 
-            # 4. Codex frozen test-repair & numeric prompts route accurately without touching frozen cases.py
+            # 4. Codex frozen test-repair & numeric prompts route accurately with HIGH thinking & adapted headroom
             codex_tr = frozen_cases.prompt("test-repair/a")
             codex_num = frozen_cases.prompt("numeric/a")
             ctr_plan = ollama_native.plan_academy_inference_budget(codex_tr, model=model)
             cnum_plan = ollama_native.plan_academy_inference_budget(codex_num, model=model)
             self.assertEqual(ctr_plan["task_profile"], "academy_test_repair")
             self.assertEqual(ctr_plan["max_tokens"], 12288)
+            self.assertEqual(ctr_plan["think"], "high")
             self.assertEqual(cnum_plan["task_profile"], "agent_text")
             self.assertTrue(cnum_plan["coding"])
-            self.assertEqual(cnum_plan["max_tokens"], 4096)
-            self.assertEqual(cnum_plan["think"], "low")
-            # Gemma4 full-thinking JSON L2 gets 4096 headroom so plan/a never truncates at 2560
+            self.assertEqual(cnum_plan["max_tokens"], 8192)
+            self.assertEqual(cnum_plan["think"], "high")
+            # Gemma4 full-thinking JSON gets 8192 headroom (never truncates at 2048!) and think=True
             gemma_plan = ollama_native.plan_academy_inference_budget(frozen_cases.prompt("plan/a"), model="gemma4:26b-a4b-it-qat")
-            self.assertEqual(gemma_plan["max_tokens"], 4096)
+            self.assertEqual(gemma_plan["max_tokens"], 8192)
+            self.assertIs(gemma_plan["think"], True)
 
             # 5. Persisted measured tok/s dynamically tunes timeout (slower model -> longer timeout)
             slow_dir = Path(tmp) / "slow"
@@ -201,11 +205,11 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
             self.assertEqual(b_fast["budget"]["tok_per_sec_source"], "measured")
             self.assertGreater(b_slow["timeout"], b_fast["timeout"])
 
-            # 6. Backward compatibility: legacy compute_adaptive_budget without difficulty preserves 12288/32768
+            # 6. Backward compatibility: legacy compute_adaptive_budget without difficulty uses full RTX cap 16384/32768
             legacy_b = ollama_native.compute_adaptive_budget(
                 model, task_profile="academy_test_repair", estimated_lines=90, measured_tok_per_sec=60.0,
             )
-            self.assertEqual(legacy_b["max_tokens"], 12288)
+            self.assertEqual(legacy_b["max_tokens"], 16384)
             self.assertEqual(legacy_b["num_ctx"], 32768)
 
             # 7. End-to-end run_pedagogical_learning_cycle (Practice -> Critique -> Arm A -> Arm B) through real OllamaNativeProvider
@@ -267,13 +271,13 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
 
             self.assertEqual(len(e2e_opener.requests), 4)
             prac_b, crit_b, arm1_b, arm2_b = [r["body"] for r in e2e_opener.requests]
-            # Practice & Critique stay tightly bounded (1536 / 8192 / think=False)
-            self.assertEqual((prac_b["options"]["num_predict"], prac_b["options"]["num_ctx"], prac_b["think"]), (1536, 8192, False))
-            self.assertEqual((crit_b["options"]["num_predict"], crit_b["options"]["num_ctx"], crit_b["think"]), (1536, 8192, False))
+            # Practice & Critique run full HIGH thinking (4096 / 16384 / think='high', zero OFF/LOW!)
+            self.assertEqual((prac_b["options"]["num_predict"], prac_b["options"]["num_ctx"], prac_b["think"]), (4096, 16384, "high"))
+            self.assertEqual((crit_b["options"]["num_predict"], crit_b["options"]["num_ctx"], crit_b["think"]), (4096, 16384, "high"))
             self.assertIsInstance(crit_b.get("format"), dict)
-            # Both Arm A and Arm B get exact L1 academy_test_repair budget (9216 / 16384 / think='medium') with A/B parity
-            self.assertEqual((arm1_b["options"]["num_predict"], arm1_b["options"]["num_ctx"], arm1_b["think"]), (9216, 16384, "medium"))
-            self.assertEqual((arm2_b["options"]["num_predict"], arm2_b["options"]["num_ctx"], arm2_b["think"]), (9216, 16384, "medium"))
+            # Both Arm A and Arm B get exact L1 academy_test_repair budget (12288 / 32768 / think='high') with A/B parity
+            self.assertEqual((arm1_b["options"]["num_predict"], arm1_b["options"]["num_ctx"], arm1_b["think"]), (12288, 32768, "high"))
+            self.assertEqual((arm2_b["options"]["num_predict"], arm2_b["options"]["num_ctx"], arm2_b["think"]), (12288, 32768, "high"))
             # Intra-pair throughput EMA freeze guarantees request_parity == "matched" even when Arm A persists new tok/s!
             rec_lines = (w.learning_dir / "reserved_eval_receipts.jsonl").read_text(encoding="utf-8").splitlines()
             last_rec = json.loads(rec_lines[-1])
@@ -1308,14 +1312,14 @@ class FairRotationSkillsOrchestrationAndMagnitudeTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 provider_router.build_adapter({"provider": "magnitude", "served_model": "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0"})
 
-        # 2) Hard bounded budget enforcement (reject > 2048 tokens or > 600s timeout)
+        # 2) Hard bounded budget enforcement (reject > 4096 tokens or > 900s timeout)
         with self.assertRaises(ollama_native.ProviderError):
             ollama_native.MagnitudeNativeProvider(
-                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", max_tokens=4096, experimental_opt_in=True,
+                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", max_tokens=8192, experimental_opt_in=True,
             )
         with self.assertRaises(ollama_native.ProviderError):
             ollama_native.MagnitudeNativeProvider(
-                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", timeout=900, experimental_opt_in=True,
+                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", timeout=1200, experimental_opt_in=True,
             )
 
         # 3) Router selection: blocked on medium tasks, selectable on hard tasks ONLY with experimental opt-in
@@ -1522,6 +1526,26 @@ class FairRotationSkillsOrchestrationAndMagnitudeTests(unittest.TestCase):
             self.assertEqual(len(chals), 1)
             self.assertEqual(chals[0]["source"], "local_mentor_curriculum")
             self.assertEqual(chals[0]["status"], "CANDIDATE")
+
+    def test_permanent_owner_directive_no_off_low_and_constitution_inscribed(self) -> None:
+        from scripts.agents import team_config
+
+        # 1) Constitution inscribed in AGENTS.md and team_config (propagated to all 13 generated agent definitions)
+        agents_md = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("Directive permanente du propriétaire", agents_md)
+        self.assertIn("HIGH", agents_md)
+        for spec in team_config.role_catalog().values():
+            fp = spec.full_prompt()
+            self.assertIn("DIRECTIVE PERMANENTE DU PROPRIETAIRE", fp)
+            self.assertIn("HIGH, XHIGH ou MAX", fp)
+
+        # 2) Zero OFF / LOW / medium on ANY RTX intellectual prompt_kind across Qwen4, Gemma4, Qwen3.6
+        for mdl in ("qwen4:35b-a3b-q4_K_M", "gemma4:26b-a4b-it-qat", "qwen3.6:35b"):
+            for kind in ("practice", "critique", "concise_council", "transfer", "test_repair", "reserved_json", "json_generic", "general_text"):
+                for lvl in (1, 2, 3, 4):
+                    th = ollama_native.resolve_model_thinking_level(mdl, difficulty=lvl, prompt_kind=kind, station_rtx=True)
+                    self.assertNotIn(th, (False, "low", "medium"), f"Throttled thinking {th!r} for {mdl}/{kind}/L{lvl}")
+        self.assertEqual(ollama_native.default_keep_alive("qwen4:35b-a3b-q4_K_M", station_rtx=True), "180s")
 
 
 if __name__ == "__main__":

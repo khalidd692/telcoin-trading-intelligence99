@@ -31,3 +31,10 @@ Tests reproductibles et CI, sources/horodatages, vérification du site et JSON d
 - Sécurité : garde-fou `PreToolUse` (`scripts/agents/guard/guard.py`, sortie 2 = blocage), outils réduits à `terminal`, `sub_agent_scope`, noms d'agents uniques par exécution, budgets plafonnés.
 - Relance complète : `docs/agents/RELAUNCH_TEAM.md`.
 - Ces fichiers n'activent aucune planification cloud, aucune fusion, aucun ordre. Ne pas ajouter de secret au dépôt.
+
+## Directive permanente du propriétaire — Pleine capacité intellectuelle (2026-12-07)
+- **Interdiction de brider le raisonnement** : les politiques de raisonnement `OFF` (`think=False`) et `LOW` (`think="low"`) sont supprimées pour toutes les missions intellectuelles sur station RTX (critiques, exercices pédagogiques, transferts, planification, recherche, stratégie, évaluation, production).
+- **Niveaux de réflexion privilégiés** : `HIGH`, `XHIGH` ou `MAX` selon les capacités réelles de chaque modèle (`qwen4` : `high` / `xhigh` / `max` ; `gemma4` / `qwen3.6` : `true` natif), avec budgets de génération, de contexte (`16384`–`32768`) et timeouts adaptés pour éliminer toute troncature en cours de pensée (`ollama_native.resolve_model_thinking_level()`).
+- **Exploitation maximale** : mobiliser pleinement nos 7 familles locales, nos Skills spécialisés et transversaux, nos mémoires vérifiées (`MemoryStore` / `FailureLibrary`), nos outils déterministes (`contract_replay`, `smart_repair`, `HALO`, `AlphaEvolve`, `SkillOpt`) et le mentorat local multi-familles.
+- **Vitesse sans perte d'intelligence** : optimiser uniquement les pertes techniques (ex. `keep_alive="180s"` sur RTX pour supprimer les rechargements à froid inutiles), jamais en dégradant la profondeur de raisonnement.
+- **Garde-fous maintenus** : sécurité fail-closed, protections thermiques, Bubblewrap, bail GPU exclusif CAS et parité cryptographique stricte des évaluations A/B.

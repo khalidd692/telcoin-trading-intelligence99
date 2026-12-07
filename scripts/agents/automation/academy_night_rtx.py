@@ -166,7 +166,7 @@ def run_session(
             num_ctx=cfg["num_ctx"],
             num_thread=cfg["num_thread"],
             task_profile=cfg["task_profile"],
-            keep_alive="0s",
+            keep_alive=cfg.get("keep_alive") or ollama_native.default_keep_alive(model, station_rtx=True),
             priority="background",
             think=cfg["think"],
             coordination_state_root=state_dir,

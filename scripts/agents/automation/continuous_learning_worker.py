@@ -4900,7 +4900,7 @@ def _ollama_model_call(
                 timeout=cand_timeout,
                 num_ctx=cand_num_ctx,
                 num_thread=cand_num_thread,
-                keep_alive="0s" if cand != "gemma4:e4b-tel99-8k" else "60s",
+                keep_alive=ollama_native.default_keep_alive(str(cand), station_rtx=station),
                 task_profile=cand_profile,
                 priority="background",
                 think=cand_think,

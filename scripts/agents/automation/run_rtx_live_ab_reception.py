@@ -187,9 +187,12 @@ def _run_contract_replay_pilot(*, model: str, state_dir: Path) -> dict:
     for sc in scenarios:
         ref_out = local_deterministic_tools.evaluate_contract_replay(sc["reference_contract"], mode=sc["mode"], budget=512)
         p = OllamaNativeProvider(
-            model=model, timeout=180, max_tokens=2048, num_ctx=16384,
-            task_profile="agent_text", keep_alive="0s", priority="background",
-            think="low", coordination_state_root=state_dir,
+            model=model, timeout=360, max_tokens=6144, num_ctx=16384,
+            task_profile="agent_text",
+            keep_alive=ollama_native.default_keep_alive(model, station_rtx=True),
+            priority="background",
+            think=ollama_native.resolve_model_thinking_level(model, difficulty=2, prompt_kind="json_generic", station_rtx=True),
+            coordination_state_root=state_dir,
         )
         t0 = time.monotonic()
         prompt = (

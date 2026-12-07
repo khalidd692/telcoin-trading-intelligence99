@@ -578,12 +578,12 @@ def _default_model_call(
             status_cb("RUNNING_LOCAL")
         provider = ollama_native.OllamaNativeProvider(
             model=model,
-            timeout=min(240, max(140, int(budget["timeout"]))),
-            max_tokens=4096 if station else min(1200, int(budget["max_tokens"])),
-            keep_alive="0s" if station else "120s",
+            timeout=min(480, max(240, int(budget["timeout"]))) if station else min(240, max(140, int(budget["timeout"]))),
+            max_tokens=8192 if station else min(1200, int(budget["max_tokens"])),
+            keep_alive=ollama_native.default_keep_alive(model, station_rtx=station) if station else "120s",
             task_profile="agent_text" if station else budget["effective_profile"],
             num_ctx=32768 if station else budget["num_ctx"],
-            think=False if station else None,
+            think=ollama_native.resolve_model_thinking_level(model, difficulty=2, prompt_kind="general_text", station_rtx=True) if station else None,
             num_thread=budget["num_thread"],
             lease_wait_timeout=180.0,
             priority="owner",

@@ -32,8 +32,9 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-ALLOWED_KEEP_ALIVE = frozenset({"0s", "60s", "90s", "120s"})
+ALLOWED_KEEP_ALIVE = frozenset({"0s", "60s", "90s", "120s", "180s", "300s"})
 ALLOWED_THINK_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
+INTELLECTUAL_THINKING_POLICY_VERSION = "owner-permanent-no-off-low-v1"
 TASK_PROFILE_LIMITS: dict[str, tuple[int, int]] = {
     "patch": (1024, 90),
     "module": (2048, 240),
@@ -42,9 +43,9 @@ TASK_PROFILE_LIMITS: dict[str, tuple[int, int]] = {
 }
 
 if os.environ.get("TEL99_STATION_RTX") == "1":
-    TASK_PROFILE_LIMITS["academy_test_repair"] = (12288, 420)
+    TASK_PROFILE_LIMITS["academy_test_repair"] = (16384, 600)
 
-MAX_RESPONSE_BYTES_CAP = 512 * 1024
+MAX_RESPONSE_BYTES_CAP = 1024 * 1024
 
 # Per-pair throughput snapshot ContextVar so Arm A updating model_throughput.json
 # NEVER shifts Arm B's computed timeout and breaks cryptographic A/B request parity!
@@ -66,8 +67,51 @@ def _effective_task_profile_limits() -> dict[str, tuple[int, int]]:
     """Return active task profile limits, checking TEL99_STATION_RTX dynamically at runtime."""
     limits = dict(TASK_PROFILE_LIMITS)
     if os.environ.get("TEL99_STATION_RTX") == "1":
-        limits["academy_test_repair"] = (12288, 420)
+        limits["module"] = (8192, 480)
+        limits["large_module"] = (12288, 600)
+        limits["agent_text"] = (12288, 3600)
+        limits["academy_test_repair"] = (16384, 600)
     return limits
+
+
+def default_keep_alive(model: str = "", *, station_rtx: bool | None = None) -> str:
+    """Eliminate cold-reload waste on RTX while keeping legacy 16GB CPU laptop RAM-safe."""
+    station = (os.environ.get("TEL99_STATION_RTX") == "1") if station_rtx is None else bool(station_rtx)
+    if station:
+        return "180s"
+    return "60s" if model == "gemma4:e4b-tel99-8k" else "0s"
+
+
+def resolve_model_thinking_level(
+    model: str,
+    *,
+    difficulty: int = 1,
+    prompt_kind: str = "general_text",
+    station_rtx: bool | None = None,
+) -> bool | str:
+    """Permanent Owner Directive: NEVER throttle intellectual missions to OFF or LOW.
+
+    - Qwen4 (supports high / xhigh / max): 'high' for L1-L2 intellectual missions (critique, practice,
+      council, JSON, transfer, test_repair), 'xhigh' for L3 / hard missions, 'max' for L4 frontier missions.
+    - Boolean-thinking RTX models (gemma4:26b, qwen3.6:35b, deepseek-r1, etc.): True (full native reasoning).
+    - Legacy non-RTX 8k CPU laptop: False on constrained 8k CPU models unless deep reasoning model.
+    """
+    station = (os.environ.get("TEL99_STATION_RTX") == "1") if station_rtx is None else bool(station_rtx)
+    low_m = str(model or "").strip().lower()
+    tier = max(1, min(4, int(difficulty or 1)))
+    kind = str(prompt_kind or "general_text").strip().lower()
+    if not station:
+        if "deepseek-r1" in low_m and kind not in ("patch",):
+            return True
+        return False
+    if "qwen4" in low_m:
+        if tier >= 4 and kind in ("test_repair", "transfer", "reserved_json", "coding", "strategy", "architecture"):
+            return "max"
+        if tier >= 3 or kind in ("strategy", "architecture"):
+            return "xhigh"
+        return "high"
+    # Boolean-thinking RTX models (gemma4:26b-a4b-it-qat, qwen3.6:35b, etc.) support true/false
+    return True
 
 
 def _throughput_store_path(state_root: Path | str | None = None) -> Path:
@@ -240,7 +284,10 @@ def compute_adaptive_budget(
     station = (os.environ.get("TEL99_STATION_RTX") == "1") if station_rtx is None else bool(station_rtx)
     limits = dict(TASK_PROFILE_LIMITS)
     if station:
-        limits["academy_test_repair"] = (12288, 420)
+        limits["module"] = (8192, 480)
+        limits["large_module"] = (12288, 600)
+        limits["agent_text"] = (12288, 3600)
+        limits["academy_test_repair"] = (16384, 600)
     else:
         limits.pop("academy_test_repair", None)
     if task_profile not in limits:
@@ -277,28 +324,37 @@ def compute_adaptive_budget(
         if diff_tier is None:
             chosen_tokens = max_cap
         else:
-            # Empirically calibrated on RTX 5060 Ti (Codex test-repair/a=8006, transfer=8655, b>9216):
-            # L1 (9216) gives wide margin; L2..L4 use the approved 12288 RTX cap (zero global cap hike).
-            tier_tokens = {1: 9216, 2: 12288, 3: 12288, 4: 12288}[diff_tier]
+            # Permanent HIGH/XHIGH/MAX thinking budgets on RTX 5060 Ti (zero mid-thought truncation)
+            tier_tokens = {1: 12288, 2: 12288, 3: 16384, 4: 16384}[diff_tier]
             chosen_tokens = min(max_cap, max(tier_tokens, est_tokens))
     elif effective_profile == "agent_text" and diff_tier is not None:
         kind_norm = str(task_kind or "").strip().lower()
-        if thinking_enabled is False or kind_norm in ("practice", "critique", "concise_council", "general_text"):
+        if station and thinking_enabled is not False:
+            # RTX Permanent Owner Directive: full HIGH/XHIGH/MAX thinking on ALL intellectual missions
+            # with generous output+thought headroom so thinking never truncates at done_reason='length'.
+            if kind_norm in ("transfer", "coding"):
+                base_tok = {1: 8192, 2: 10240, 3: 12288, 4: 12288}[diff_tier]
+            elif kind_norm in ("reserved_json", "json_generic"):
+                base_tok = {1: 6144, 2: 8192, 3: 10240, 4: 12288}[diff_tier]
+            elif kind_norm in ("practice", "critique"):
+                base_tok = {1: 4096, 2: 6144, 3: 8192, 4: 8192}[diff_tier]
+            elif kind_norm == "concise_council":
+                base_tok = {1: 4096, 2: 4096, 3: 6144, 4: 6144}[diff_tier]
+            else:
+                base_tok = {1: 4096, 2: 6144, 3: 8192, 4: 10240}[diff_tier]
+            chosen_tokens = min(max_cap, max(base_tok, est_tokens))
+        elif thinking_enabled is False or kind_norm in ("practice", "critique", "concise_council", "general_text"):
             if kind_norm == "concise_council":
                 base_tok = 1024 if station else 520
             elif kind_norm == "general_text":
                 base_tok = {1: 1536, 2: 1792, 3: 2048, 4: 2048}[diff_tier] if station else 900
             else:
-                # Live RTX observation: practice on test_repair occasionally exceeded 1024 -> 1536..2048 clears it cleanly.
                 base_tok = {1: 1536, 2: 1536, 3: 1792, 4: 2048}[diff_tier]
             chosen_tokens = min(max_cap, base_tok)
         elif kind_norm in ("transfer", "coding"):
-            # Live RTX observation: transfer L1/L2 peaked near 4096 -> full 4096 inside agent_text cap.
             base_tok = {1: 4096, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
             chosen_tokens = min(max_cap, max(base_tok, est_tokens))
         else:
-            # Structured JSON reasoning: Qwen4 supports low/medium effort throttling, whereas Gemma4/Qwen3.6
-            # run full thinking whenever think=True (e.g. Gemma4 hit 2560 on plan/a -> 4096 on L2-L4).
             if station and "qwen4" not in model.lower():
                 base_tok = {1: 2048, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
             else:
@@ -330,7 +386,9 @@ def compute_adaptive_budget(
         tok_source = "cpu_prior"
 
     cold_load_pad = (12 if station else 40) if model_is_resident is False else 0
-    computed_timeout = int(round((chosen_tokens / tok_s) * 1.35 + 35 + cold_load_pad))
+    pad_mult = 1.45 if (station and thinking_enabled) else 1.35
+    pad_base = 45 if (station and thinking_enabled) else 35
+    computed_timeout = int(round((chosen_tokens / tok_s) * pad_mult + pad_base + cold_load_pad))
     chosen_timeout = max(30, min(timeout_cap, computed_timeout))
     if station:
         if diff_tier is None:
@@ -339,6 +397,9 @@ def compute_adaptive_budget(
             est_prompt_tok = int(max(0, prompt_chars) / 2.5)
             est_total_ctx = est_prompt_tok + chosen_tokens + 2048
             if effective_profile == "academy_test_repair":
+                num_ctx = 16384 if (diff_tier <= 1 and est_total_ctx <= 14336) else 32768
+            elif thinking_enabled:
+                # Full HIGH/XHIGH/MAX thinking needs >= 16384 ctx (32768 for L3-L4 or larger inputs)
                 num_ctx = 16384 if (diff_tier <= 2 and est_total_ctx <= 14336) else 32768
             elif est_total_ctx <= 6144 and diff_tier <= 1 and str(task_kind or "").lower() not in ("transfer", "coding"):
                 num_ctx = 8192
@@ -571,25 +632,20 @@ def plan_academy_inference_budget(
         else:
             task_profile = "agent_text"
 
-    # Difficulty-aware thinking budget (only when reasoning adds measurable value)
-    if force_no_think or not deep or not station:
+    # Permanent Owner Directive: ALL intellectual missions on RTX (including practice, critique,
+    # council, transfer, reserved JSON, test_repair) use HIGH/XHIGH/MAX (or True on boolean-thinking models).
+    # Zero OFF/LOW throttling on intellectual missions.
+    if not station:
         think_val: bool | str | None = False
         thinking_enabled = False
-    else:
+    elif force_no_think:
+        # Honor explicit legacy opt-out ONLY if caller explicitly forced it; never default OFF on intellectual tasks.
+        think_val = resolve_model_thinking_level(model, difficulty=diff_level, prompt_kind=prompt_kind, station_rtx=True)
         thinking_enabled = True
-        if "qwen4" in model.lower():
-            if prompt_kind == "test_repair":
-                think_val = "medium" if diff_level <= 2 else "high"
-            elif prompt_kind == "transfer":
-                # Live RTX: transfer L1/L2 truncated at 4096 under think='medium'; low clears 4096 cleanly while preserving accuracy.
-                think_val = "low" if diff_level <= 2 else ("medium" if diff_level == 3 else "high")
-            elif prompt_kind == "json_generic" and "baseline_code" in core_low and "regression_test_code" in core_low:
-                think_val = "low"
-            else:
-                # Reserved JSON (evidence/audit/plan): low on L1, medium on L2, high on L3-L4
-                think_val = "low" if diff_level <= 1 else ("medium" if diff_level == 2 else "high")
-        else:
-            think_val = True
+    else:
+        think_val = resolve_model_thinking_level(model, difficulty=diff_level, prompt_kind=prompt_kind, station_rtx=True)
+        thinking_enabled = True
+    deep = True if station else (prompt_kind in ("reserved_json", "json_generic", "transfer", "test_repair"))
 
     est_lines = {
         "test_repair": {1: 110, 2: 125, 3: 145, 4: 170}[diff_level],
@@ -650,7 +706,9 @@ def plan_academy_inference_budget(
         "num_ctx": budget["num_ctx"],
         "timeout": budget["timeout"],
         "num_thread": budget["num_thread"],
+        "keep_alive": default_keep_alive(model, station_rtx=station),
         "think": think_val,
+        "thinking_policy": INTELLECTUAL_THINKING_POLICY_VERSION if station else "legacy_cpu_8k",
         "response_format": response_format,
         "budget": budget,
     }
@@ -796,6 +854,7 @@ class OllamaNativeProvider:
             "num_thread": payload["options"]["num_thread"],
             "temperature": payload["options"]["temperature"],
             "timeout": self.timeout,
+            "keep_alive": self.keep_alive,
             "think": payload.get("think"),
             "has_format": "format" in payload,
         }
@@ -1292,12 +1351,12 @@ class LlamaCppNativeProvider:
 
 MAGNITUDE_DEFAULT_PORT = 10100
 MAGNITUDE_EXPERIMENTAL_LIMITS: dict[str, int] = {
-    "max_tokens_cap": 2048,
-    "default_max_tokens": 1024,
+    "max_tokens_cap": 4096,
+    "default_max_tokens": 2048,
     "num_ctx_cap": 16384,
-    "default_num_ctx": 8192,
-    "timeout_cap": 600,
-    "default_timeout": 300,
+    "default_num_ctx": 12288,
+    "timeout_cap": 900,
+    "default_timeout": 420,
     "min_free_ram_mib": 4096,
 }
 
