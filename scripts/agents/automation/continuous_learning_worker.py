@@ -2442,6 +2442,11 @@ class ContinuousLearningWorker:
                     confidence=0.9,
                 ), actor="tel99-pedagogical-loop")
                 promoted_entry_id = entry_id
+                try:
+                    from scripts.agents.automation import competency_matrix
+                    competency_matrix.sync_cross_agent_shared_knowledge(self.memory_root)
+                except Exception:
+                    pass
             except Exception:
                 pass
         # Schedule J+1/J+7 retention ONLY when skill acquisition or clean non-regressing mastery was verified (never on regressions or double failures!)
@@ -2753,6 +2758,53 @@ class ContinuousLearningWorker:
         except OSError:
             return []
         return rows
+
+    def run_local_mentor_distillation_step(
+        self,
+        *,
+        role: str,
+        family: str | None = None,
+        model_call: Callable[..., str],
+        unseen_verify_call: Callable[..., str] | None = None,
+        include_experimental_magnitude: bool = False,
+        update_skill_file: bool = False,
+        eval_seed: int = 20261209,
+    ) -> dict[str, Any]:
+        """Run a bounded local multi-family mentor distillation step and register verified methods as Challengers."""
+        from scripts.agents.automation import mentor_curriculum
+
+        res = mentor_curriculum.distill_role_with_local_mentors(
+            role,
+            model_call=model_call,
+            unseen_verify_call=unseen_verify_call,
+            eval_family=family,
+            memory_dir=self.memory_root,
+            artifacts_dir=self.learning_dir / "artifacts",
+            state_root=self.state_root,
+            include_experimental_magnitude=include_experimental_magnitude,
+            update_skill_file=update_skill_file,
+            eval_seed=eval_seed,
+        )
+        if res.get("promoted") and res.get("distilled_method"):
+            challengers = self._load_challenger_methods()
+            fp = str(res["method_sha256"])
+            fam = str(res["family"])
+            if not any(c.get("method_sha256") == fp and c.get("family") == fam for c in challengers):
+                challengers.append({
+                    "id": f"mentor-{fam}-{fp[:10]}",
+                    "family": fam,
+                    "version": f"{fam}-local-mentor-{fp[:8]}",
+                    "method": res["distilled_method"],
+                    "method_sha256": fp,
+                    "status": "CANDIDATE",
+                    "source": "local_mentor_curriculum",
+                    "trials": 1,
+                    "gains": 1 if (res.get("unseen_verification") or {}).get("observed_gain") else 0,
+                    "regressions": 0,
+                    "created_at": _now_iso(),
+                })
+                self._save_challenger_methods(challengers)
+        return res
 
     def run_local_capitalization(self) -> dict[str, Any]:
         """Offline deterministic capitalization: synthesize recurring FailureLibrary causes, reserved eval gaps & retention status."""
@@ -3269,8 +3321,12 @@ class ContinuousLearningWorker:
                 "reason": "no_comparable_reserved_pairs",
             }
 
-        from scripts.agents.automation import agent_academy
+        from scripts.agents.automation import agent_academy, mentor_curriculum
         academy_audit = agent_academy.audit_12_roles_curriculum()
+        local_mentor_panel = mentor_curriculum.select_local_mentors_for_role(
+            active_role, family=active_fam, state_root=self.state_root
+        )
+        speed_quality_profiles = ollama_native.summarize_speed_quality_profiles(state_root=self.state_root)
         # Persist the 3 dashboard telemetry files that multi_cockpit.py expects (closing write-only gaps!)
         local_deterministic_tools.write_json_atomic_locked(self.learning_dir / "champion_challenger.json", cc_res)
         local_deterministic_tools.write_json_atomic_locked(
@@ -3320,6 +3376,8 @@ class ContinuousLearningWorker:
             "skillopt": skillopt_res,
             "skillopt_scope": skillopt_scope,
             "alpha_evolve": alpha_evolve_res,
+            "local_mentor_panel": local_mentor_panel,
+            "speed_quality_profiles": speed_quality_profiles,
             "agent_academy": academy_audit,
             "agent_academy_scope": "curriculum_audit_only",
             "smoke_checks_only": {

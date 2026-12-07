@@ -1302,6 +1302,52 @@ MAGNITUDE_EXPERIMENTAL_LIMITS: dict[str, int] = {
 }
 
 
+def summarize_speed_quality_profiles(*, state_root: Path | None = None) -> list[dict[str, Any]]:
+    """Read-only speed-vs-quality profile summary across local station models (zero inference)."""
+    champ_path = Path(__file__).resolve().parents[3] / "memory" / "station_rtx_championship_quality.json"
+    models_data: dict[str, dict[str, Any]] = {}
+    if champ_path.is_file():
+        try:
+            payload = json.loads(champ_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("models"), dict):
+                models_data = payload["models"]
+        except (OSError, ValueError):
+            models_data = {}
+    rows: list[dict[str, Any]] = []
+    for mid, info in models_data.items():
+        if not isinstance(info, dict):
+            continue
+        served = str(info.get("served_model") or "")
+        live_tps = get_measured_tok_per_sec(served, state_root=state_root) if served else None
+        tps = live_tps if live_tps is not None else info.get("measured_tok_per_sec")
+        budget = compute_adaptive_budget(
+            served or mid,
+            task_profile="module",
+            estimated_lines=60,
+            state_root=state_root,
+            measured_tok_per_sec=float(tps) if isinstance(tps, (int, float)) else None,
+            station_rtx=True,
+        )
+        rows.append({
+            "id": mid,
+            "served_model": served,
+            "family": info.get("family"),
+            "engine": info.get("engine"),
+            "success_rate": info.get("success_rate"),
+            "measured_tok_per_sec": round(float(tps), 2) if isinstance(tps, (int, float)) else None,
+            "tok_per_sec_source": "live_ema" if live_tps is not None else "championship_baseline",
+            "peak_vram_mib": info.get("peak_vram_mib"),
+            "recommended_module_budget": {
+                "max_tokens": budget["max_tokens"],
+                "timeout": budget["timeout"],
+                "num_ctx": budget["num_ctx"],
+                "num_thread": budget["num_thread"],
+            },
+        })
+    rows.sort(key=lambda r: (-(r.get("success_rate") or 0.0), -(r.get("measured_tok_per_sec") or 0.0)))
+    return rows
+
+
 def discover_local_magnitude_engine(
     *,
     probe_http: bool = False,

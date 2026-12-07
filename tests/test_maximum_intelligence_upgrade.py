@@ -1411,6 +1411,118 @@ class FairRotationSkillsOrchestrationAndMagnitudeTests(unittest.TestCase):
         )
         self.assertIsInstance(adapter, provider_router.MagnitudeAdapter)
 
+    def test_local_7_family_mentorship_unseen_gate_cross_agent_transfer_and_speed_profiles(self) -> None:
+        from scripts.agents.automation import mentor_curriculum
+
+        # 1) All 7 local families are represented honestly (6 measured + 1 experimental opt-in qwen38)
+        comps = mentor_curriculum.load_local_mentor_competencies(include_experimental_magnitude=False)
+        fams = {c["family"] for c in comps}
+        self.assertEqual(fams, set(mentor_curriculum.LOCAL_MENTOR_FAMILIES))
+        q38 = next(c for c in comps if c["family"] == "qwen38")
+        self.assertFalse(q38["measured"])
+        self.assertIsNone(q38["success_rate"])
+        self.assertFalse(q38["eligible_for_routing"])
+
+        # 2) Cross-family local mentor selection for multiple roles uses >= 3 distinct measured local families + speed tuning
+        panel_sec = mentor_curriculum.select_local_mentors_for_role("tel99-security", family="audit")
+        self.assertTrue(panel_sec["cross_family_diversity"])
+        self.assertEqual(len(panel_sec["distinct_mentor_families"]), 3)
+        self.assertIn("max_tokens", panel_sec["recommended_inference_params"])
+
+        # Speed-vs-quality summary uses measured tok/s and championship success rates
+        sq_profiles = ollama_native.summarize_speed_quality_profiles()
+        self.assertGreaterEqual(len(sq_profiles), 6)
+        self.assertGreaterEqual(sq_profiles[0]["success_rate"], sq_profiles[-1]["success_rate"])
+
+        # 3) Local mentor distillation: unseen gain -> promotes to MemoryStore + cross-agent sync + Challenger + backed-up Skill!
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            skills_copy = tmp_p / "skills"
+            sec_skill_dir = skills_copy / "tel99-role-security"
+            sec_skill_dir.mkdir(parents=True, exist_ok=True)
+            (sec_skill_dir / "SKILL.md").write_text("# tel99-role-security\nBase rules.\n", encoding="utf-8")
+
+            w = worker.ContinuousLearningWorker(tmp_p)
+            mentor_models_called: list[str] = []
+
+            def fake_mentor_call(role: str, prompt: str, *, model: str | None = None):
+                if model:
+                    mentor_models_called.append(model)
+                if '"general_method"' in prompt:
+                    return json.dumps({
+                        "general_method": "Séparer faits observés et hypothèses, contrôler chaque digest et statut de sortie avant verdict.",
+                        "edge_case_guards": ["Rejeter les preuves partielles ou périmées", "Vérifier l'exactitude des clés JSON"],
+                        "self_check": ["Rejouer un contre-exemple avant validation"],
+                    })
+                return "Séparer faits observés et hypothèses, contrôler digest et code retour exact avant verdict, zéro champ JSON superflu."
+
+            def stub_unseen_gain(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                ok = bool(method_context.strip())
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "qwen4:35b-a3b-q4_K_M", "ok": ok,
+                    "status": "VERIFIED" if ok else "FAILED_VERIFICATION",
+                    "failed_checks": [] if ok else ["wrong_answer"],
+                    "seconds": 0.02, "response_sha256": "a" * 64, "request_settings_sha256": "b" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_unseen_gain):
+                res_ok = mentor_curriculum.distill_role_with_local_mentors(
+                    "tel99-security",
+                    model_call=fake_mentor_call,
+                    eval_family="audit",
+                    skills_dir=skills_copy,
+                    memory_dir=w.memory_root,
+                    artifacts_dir=w.learning_dir / "artifacts",
+                    state_root=tmp_p,
+                    update_skill_file=True,
+                )
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["cloud_calls"], 0)
+            self.assertFalse(res_ok["weights_modified"])
+            self.assertTrue(res_ok["promoted"])
+            self.assertTrue(res_ok["unseen_verification"]["observed_gain"])
+            self.assertEqual(len(set(mentor_models_called)), 2)
+            # Promoted into COMMON_PROJECT & synced for cross-agent transfer
+            self.assertIsNotNone(MemoryStore(w.memory_root).get(COMMON_PROJECT, res_ok["promoted_memory_id"]))
+            self.assertGreaterEqual(res_ok["cross_agent_sync"]["total_shared_verified_entries"], 1)
+            # Skill updated with rollback backup!
+            self.assertTrue(res_ok["skill_updated"])
+            self.assertTrue(Path(res_ok["skill_backup_path"]).is_file())
+            self.assertIn("Méthode locale vérifiée", (sec_skill_dir / "SKILL.md").read_text(encoding="utf-8"))
+
+            # 4) Regression on unseen oracle MUST be rejected (never pollutes MemoryStore or Skill!)
+            def stub_unseen_regression(case, role, model_call, *, phase="", method_context="", trajectory_dir=None):
+                ok = not bool(method_context.strip())
+                return {
+                    "id": case["id"], "family": case["family"], "phase": phase, "role": role,
+                    "model": "qwen4:35b-a3b-q4_K_M", "ok": ok,
+                    "status": "VERIFIED" if ok else "FAILED_VERIFICATION",
+                    "failed_checks": [] if ok else ["regression"],
+                    "seconds": 0.02, "response_sha256": "c" * 64, "request_settings_sha256": "d" * 64,
+                }
+
+            with patch.object(ie, "run_case", side_effect=stub_unseen_regression):
+                res_reg = w.run_local_mentor_distillation_step(
+                    role="tel99-dev", family="transfer", model_call=fake_mentor_call,
+                )
+            self.assertFalse(res_reg["ok"])
+            self.assertFalse(res_reg["promoted"])
+            self.assertTrue(res_reg["unseen_verification"]["regression"])
+            self.assertIsNone(res_reg["promoted_memory_id"])
+            self.assertEqual(w._load_challenger_methods(), [])
+
+            # 5) Worker distillation step on unseen gain registers a CANDIDATE Challenger!
+            with patch.object(ie, "run_case", side_effect=stub_unseen_gain):
+                res_chal = w.run_local_mentor_distillation_step(
+                    role="tel99-dev", family="transfer", model_call=fake_mentor_call,
+                )
+            self.assertTrue(res_chal["promoted"])
+            chals = w._load_challenger_methods()
+            self.assertEqual(len(chals), 1)
+            self.assertEqual(chals[0]["source"], "local_mentor_curriculum")
+            self.assertEqual(chals[0]["status"], "CANDIDATE")
+
 
 if __name__ == "__main__":
     unittest.main()

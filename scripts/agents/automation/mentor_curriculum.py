@@ -534,5 +534,431 @@ def build_two_layer_generalist_context(
     }
 
 
+# ---------------------------------------------------------------------------
+# Local 7-Family Measured-Competency Mentorship (Zero Cloud / Zero LoRA)
+# ---------------------------------------------------------------------------
+
+LOCAL_MENTOR_FAMILIES: tuple[str, ...] = (
+    "qwen4",
+    "gemma4",
+    "qwen35",
+    "inkling2",
+    "bonsai",
+    "nemotron",
+    "qwen38",
+)
+
+_ROLE_TO_MENTOR_STRENGTHS: dict[str, tuple[str, ...]] = {
+    "development": ("coding", "planning", "tools", "transfer"),
+    "quant": ("reasoning", "analysis", "coding", "planning"),
+    "quality": ("critique", "coding", "tools", "transfer"),
+    "coordination": ("planning", "reasoning", "long_memory", "tools"),
+    "cloud": ("planning", "security", "tools", "coding"),
+    "security": ("security", "critique", "reasoning", "coding"),
+    "mobile": ("coding", "documentation", "transfer", "tools"),
+    "documentation": ("documentation", "critique", "analysis", "planning"),
+    "evaluation": ("critique", "reasoning", "analysis", "transfer"),
+    "market_data": ("market_data", "analysis", "research", "coding"),
+    "monitoring": ("analysis", "planning", "tools", "reasoning"),
+    "release": ("planning", "security", "critique", "tools"),
+}
+
+_ROLE_DEFAULT_EVAL_FAMILY: dict[str, str] = {
+    "development": "transfer",
+    "quant": "plan",
+    "quality": "test_repair",
+    "coordination": "plan",
+    "cloud": "audit",
+    "security": "audit",
+    "mobile": "transfer",
+    "documentation": "evidence",
+    "evaluation": "evidence",
+    "market_data": "transfer",
+    "monitoring": "audit",
+    "release": "plan",
+}
+
+
+def load_local_mentor_competencies(
+    *,
+    state_root: Path | None = None,
+    include_experimental_magnitude: bool = False,
+) -> list[dict[str, Any]]:
+    """Load verified local model competencies across all 7 local families (never fabricates measurements)."""
+    import os
+    from scripts.agents.intelligence import catalog
+
+    champ_path = ROOT / "memory" / "station_rtx_championship_quality.json"
+    champ_models: dict[str, dict[str, Any]] = {}
+    if champ_path.is_file():
+        try:
+            payload = json.loads(champ_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("models"), dict):
+                champ_models = payload["models"]
+        except (OSError, ValueError):
+            champ_models = {}
+
+    live_rates = provider_router.load_linux_championship_quality()
+    mag_opt_in = bool(include_experimental_magnitude or os.environ.get("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL") == "1")
+
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for mid, info in champ_models.items():
+        if not isinstance(info, dict):
+            continue
+        served = str(info.get("served_model") or "")
+        fam = str(info.get("family") or provider_router.model_family_for(served or mid))
+        rate = live_rates.get(mid, info.get("success_rate"))
+        measured_tps = ollama_native.get_measured_tok_per_sec(served, state_root=state_root) if served else None
+        if measured_tps is None and isinstance(info.get("measured_tok_per_sec"), (int, float)):
+            measured_tps = float(info["measured_tok_per_sec"])
+        rows.append({
+            "id": mid,
+            "served_model": served,
+            "family": fam,
+            "engine": str(info.get("engine") or "ollama"),
+            "measured": bool(info.get("complete") is True and isinstance(rate, (int, float))),
+            "success_rate": float(rate) if isinstance(rate, (int, float)) else None,
+            "quality_prior": float(rate) if isinstance(rate, (int, float)) else 0.5,
+            "measured_tok_per_sec": round(float(measured_tps), 2) if measured_tps is not None else None,
+            "peak_vram_mib": info.get("peak_vram_mib"),
+            "strengths": tuple(str(s) for s in (info.get("strengths") or ())),
+            "experimental": False,
+            "eligible_for_routing": True,
+        })
+        seen_ids.add(mid)
+
+    # Include the 7th local family (Qwen3.8 176B via Magnitude) honestly as experimental opt-in (unmeasured until benchmarked)
+    q38 = catalog.by_id("local/station-qwen38-176b-magnitude")
+    if q38 is not None and q38.id not in seen_ids:
+        rows.append({
+            "id": q38.id,
+            "served_model": q38.served_ids[0],
+            "family": "qwen38",
+            "engine": "magnitude",
+            "measured": False,
+            "success_rate": None,
+            "quality_prior": float(q38.quality_prior),
+            "measured_tok_per_sec": None,
+            "peak_vram_mib": q38.memory_mib,
+            "strengths": ("reasoning", "strategy", "research", "architecture", "planning"),
+            "experimental": True,
+            "eligible_for_routing": mag_opt_in,
+        })
+    return rows
+
+
+def select_local_mentors_for_role(
+    role: str,
+    *,
+    family: str | None = None,
+    include_experimental_magnitude: bool = False,
+    state_root: Path | None = None,
+) -> dict[str, Any]:
+    """Select 3 cross-family local mentor models for ``role`` strictly from measured competencies + speed efficiency."""
+    norm_role = normalize_skill_role(role)
+    role_strengths = set(_ROLE_TO_MENTOR_STRENGTHS.get(norm_role, ("coding", "planning", "reasoning")))
+    if family in ("audit", "plan", "evidence"):
+        role_strengths |= {"reasoning", "planning", "critique"}
+    elif family in ("transfer", "test_repair"):
+        role_strengths |= {"coding", "transfer", "tools"}
+
+    inventory = load_local_mentor_competencies(
+        state_root=state_root,
+        include_experimental_magnitude=include_experimental_magnitude,
+    )
+    eligible = [m for m in inventory if m.get("eligible_for_routing")]
+
+    def _rank_for(slot_tags: set[str], *, used_families: set[str]) -> dict[str, Any] | None:
+        pool = [m for m in eligible if m["family"] not in used_families] or list(eligible)
+        if not pool:
+            return None
+
+        def _score(m: dict[str, Any]) -> tuple[float, float, float, str]:
+            # Prefer genuinely measured models over unmeasured priors; score quality + strength overlap + speed bonus
+            is_measured = 1.0 if m.get("measured") else 0.0
+            qual = float(m["success_rate"]) if m.get("success_rate") is not None else float(m.get("quality_prior") or 0.5)
+            m_tags = set(m.get("strengths") or ())
+            slot_overlap = len(m_tags & slot_tags) / max(1, len(slot_tags))
+            role_overlap = len(m_tags & role_strengths) / max(1, len(role_strengths))
+            tps = float(m.get("measured_tok_per_sec") or 20.0)
+            # Speed tie-breaker (bounded <= 0.05) optimizes throughput without sacrificing quality
+            speed_bonus = min(0.05, (tps / 100.0) * 0.04)
+            # Prefer Ollama engine slightly over llama.cpp on near-tie to avoid cold-launch overhead during live loops
+            engine_bonus = 0.015 if m.get("engine") == "ollama" else 0.0
+            composite = qual + 0.14 * slot_overlap + 0.24 * role_overlap + speed_bonus + engine_bonus
+            return (is_measured, round(composite, 4), tps, str(m["id"]))
+
+        pool.sort(key=_score, reverse=True)
+        return pool[0]
+
+    used_fams: set[str] = set()
+    strategist = _rank_for({"reasoning", "planning", "analysis", "strategy"}, used_families=used_fams)
+    if strategist:
+        used_fams.add(strategist["family"])
+    exemplar = _rank_for({"coding", "transfer", "tools"}, used_families=used_fams)
+    if exemplar:
+        used_fams.add(exemplar["family"])
+    critic_distiller = _rank_for({"critique", "security", "documentation", "analysis"}, used_families=used_fams)
+    if critic_distiller:
+        used_fams.add(critic_distiller["family"])
+
+    # Speed-without-quality-loss inference budget preview for the primary strategist mentor
+    rec_params: dict[str, Any] = {}
+    if strategist and strategist.get("served_model"):
+        rec_params = ollama_native.compute_adaptive_budget(
+            strategist["served_model"],
+            task_profile="module",
+            estimated_lines=60,
+            state_root=state_root,
+            measured_tok_per_sec=strategist.get("measured_tok_per_sec"),
+        )
+
+    return {
+        "role": role,
+        "normalized_role": norm_role,
+        "eval_family": family or _ROLE_DEFAULT_EVAL_FAMILY.get(norm_role, "evidence"),
+        "available_families": sorted({m["family"] for m in inventory}),
+        "eligible_families": sorted({m["family"] for m in eligible}),
+        "mentors": {
+            "strategist": strategist,
+            "exemplar": exemplar,
+            "critic_distiller": critic_distiller,
+        },
+        "distinct_mentor_families": sorted(used_fams),
+        "cross_family_diversity": len(used_fams) >= 2,
+        "recommended_inference_params": rec_params,
+    }
+
+
+def distill_role_with_local_mentors(
+    role: str,
+    *,
+    model_call,
+    unseen_verify_call=None,
+    eval_family: str | None = None,
+    skills_dir: Path = SKILLS_DIR,
+    memory_dir: Path = MEM_DIR,
+    artifacts_dir: Path = ART_DIR,
+    state_root: Path | None = None,
+    include_experimental_magnitude: bool = False,
+    update_skill_file: bool = False,
+    eval_seed: int = 20261209,
+) -> dict[str, Any]:
+    """Run local multi-family mentorship strictly on train+dev, then gate promotion on an unseen A/B oracle.
+
+    Zero cloud calls, zero LoRA/weight updates, strict held-out firewall:
+    1) Selects 3 distinct local model families by measured competency (`select_local_mentors_for_role`).
+    2) Extracts generalizable reasoning steps + preventive rules (never raw answers).
+    3) Verifies the candidate method on an unseen `intellectual_evaluation` case (Arm A zero-hint vs Arm B assisted).
+    4) Capitalizes ONLY unseen-verified methods into `MemoryStore` + cross-agent sync (+ gated Skill update if opted in).
+    5) Records failed/regressing methods in `rejected_strategies.json` (never pollutes MemoryStore or Skills).
+    """
+    import hashlib
+    from scripts.agents.automation import (
+        competency_matrix,
+        context_engine,
+        evolution_lab,
+        intellectual_evaluation as ie,
+        metacognition,
+    )
+    from scripts.agents.intelligence.memory import COMMON_PROJECT
+
+    norm_role = normalize_skill_role(role)
+    target_family = eval_family or _ROLE_DEFAULT_EVAL_FAMILY.get(norm_role, "evidence")
+    panel = select_local_mentors_for_role(
+        norm_role,
+        family=target_family,
+        include_experimental_magnitude=include_experimental_magnitude,
+        state_root=state_root,
+    )
+
+    # Held-Out Firewall: strictly train + dev splits ONLY for mentor diagnosis
+    train_tasks = [t for t in benchmark_suite_100.get_split("train") if t["role"] == norm_role]
+    dev_tasks = [t for t in benchmark_suite_100.get_split("dev") if t["role"] == norm_role]
+    ho_ids = {t["id"] for t in benchmark_suite_100.get_split("held_out_final")}
+    assert not ({t["id"] for t in train_tasks + dev_tasks} & ho_ids), "HELD_OUT_FIREWALL_VIOLATION"
+
+    strat_mentor = (panel["mentors"].get("strategist") or {}).get("served_model") or "qwen4:35b-a3b-q4_K_M"
+    critic_mentor = (panel["mentors"].get("critic_distiller") or {}).get("served_model") or "gemma4:26b-a4b-it-qat"
+    train_summaries = "\n".join(f"- [{t['difficulty']}] {t['objective'][:140]}" for t in (train_tasks + dev_tasks)[:6])
+
+    def _invoke_mentor(mentor_model: str, mentor_role: str, prompt: str) -> str:
+        try:
+            return str(model_call(mentor_role, prompt, model=mentor_model) or "")
+        except TypeError:
+            return str(model_call(mentor_role, prompt) or "")
+
+    # 1. Strategist mentor extracts generalizable method (NEVER raw answers)
+    m1_prompt = (
+        f"Rôle cible : tel99-{norm_role} (famille cognitive : {target_family}).\n"
+        f"Faiblesses observées : {ROLE_FAILURE_PROFILES.get(norm_role, 'erreurs de contrat et cas limites')}\n"
+        f"Tâches représentatives train/dev (NE DONNE AUCUNE SOLUTION DE CAS PARTICULIER) :\n{train_summaries}\n\n"
+        "Réponds STRICTEMENT en JSON valide :\n"
+        '{"general_method": str, "edge_case_guards": [str, str], "self_check": [str, str]}\n'
+        "Uniquement des principes généraux vérifiables et transférables (<= 400 caractères pour general_method)."
+    )
+    m1_raw = _invoke_mentor(strat_mentor, f"tel99-{norm_role}", m1_prompt)
+    try:
+        diag = json.loads(local_deterministic_tools.extract_clean_json(m1_raw))
+        if not isinstance(diag, dict):
+            diag = {}
+    except ValueError:
+        diag = {}
+
+    raw_method = str(diag.get("general_method") or "").strip()
+    guards = [str(g).strip() for g in (diag.get("edge_case_guards") or []) if isinstance(g, str) and g.strip()][:2]
+    checks = [str(c).strip() for c in (diag.get("self_check") or []) if isinstance(c, str) and c.strip()][:2]
+    if not raw_method:
+        raw_method = (
+            "Vérifier le contrat exact, rejeter bool avant int/float, contrôler les bornes et "
+            "valider un contre-exemple concret avant sortie."
+        )
+
+    # 2. Cross-family Critic/Distiller mentor refines into a compact, leak-free transferable rule
+    m3_prompt = (
+        f"Tu es un mentor critique indépendant ({critic_mentor}) distinct du stratège ({strat_mentor}).\n"
+        f"Rôle cible : tel99-{norm_role}, famille : {target_family}.\n"
+        f"Méthode proposée : {raw_method}\n"
+        f"Gardes : {guards}\n"
+        "Distille en UNE règle générale compacte et actionnable (<= 420 caractères, texte brut, "
+        "zéro secret, zéro réponse à un cas précis, zéro champ JSON superflu)."
+    )
+    m3_raw = _invoke_mentor(critic_mentor, "tel99-evaluation", m3_prompt).strip()
+    cand_raw = m3_raw if (20 <= len(m3_raw) <= 600) else " ".join([raw_method, *guards, *checks]).strip()
+    cand_clean, flagged = context_engine.sanitize_untrusted_text(
+        str(metacognition.scrub_secrets(cand_raw)), max_chars=480
+    )
+    sec_safe = local_deterministic_tools.detect_secret_leak(cand_clean).get("safe", False)
+    if flagged or not sec_safe or len(cand_clean) < 16:
+        return {
+            "ok": False,
+            "role": norm_role,
+            "family": target_family,
+            "promoted": False,
+            "reason": "mentor_method_rejected_by_security_sanitizer",
+            "mentor_panel": panel,
+        }
+
+    method_sha = hashlib.sha256(cand_clean.encode("utf-8")).hexdigest()
+
+    # 3. Unseen Verification Gate (paired Arm A zero-hint vs Arm B distilled method on fresh unseen seed)
+    verify_fn = unseen_verify_call or model_call
+    case = ie.build_cases(int(eval_seed), level=1)[target_family]
+    agent_label = f"tel99-{norm_role.replace('_', '-')}"
+    rec_a = ie.run_case(case, agent_label, verify_fn, phase="local_mentor_control", method_context="")
+    rec_b = ie.run_case(case, agent_label, verify_fn, phase="local_mentor_assisted", method_context=cand_clean)
+    comparable = (
+        rec_a.get("status") in {"VERIFIED", "FAILED_VERIFICATION"}
+        and rec_b.get("status") in {"VERIFIED", "FAILED_VERIFICATION"}
+    )
+    a_ok = bool(comparable and rec_a.get("ok"))
+    b_ok = bool(comparable and rec_b.get("ok"))
+    observed_gain = bool(comparable and (not a_ok) and b_ok)
+    already_competent = bool(comparable and a_ok and b_ok)
+    regression = bool(comparable and a_ok and (not b_ok))
+    unseen_verified = bool(comparable and b_ok and (not regression))
+
+    promoted_memory_id: str | None = None
+    cross_agent_sync: dict[str, Any] | None = None
+    skill_candidate_path: str | None = None
+    skill_updated = False
+    skill_backup_path: str | None = None
+
+    if unseen_verified:
+        ms = MemoryStore(memory_dir)
+        promoted_memory_id = f"local-mentor-{norm_role}-{target_family}-{method_sha[:10]}"
+        mentor_tags = tuple(f"mentor-family:{f}" for f in panel["distinct_mentor_families"])
+        for ns in (COMMON_PROJECT, "tel99-academy"):
+            ms.record(
+                Entry(
+                    id=promoted_memory_id,
+                    project=ns,
+                    kind="procedure",
+                    title=f"[{norm_role}/{target_family}] Méthode locale vérifiée (multi-familles)",
+                    body=cand_clean,
+                    tags=(norm_role, target_family, "local-mentor", "unseen-verified", *mentor_tags),
+                    source=f"local-mentor:{strat_mentor}+{critic_mentor}",
+                    author="tel99-local-mentorship",
+                    verified=True,
+                    verified_by=f"local-mentor-unseen-oracle:{case['id']}",
+                    confidence=0.95 if observed_gain else 0.88,
+                ),
+                actor="local-mentor-curriculum",
+            )
+        cross_agent_sync = competency_matrix.sync_cross_agent_shared_knowledge(memory_dir)
+
+        # Save auditable Skill candidate in artifacts; update live SKILL.md ONLY when explicitly opted in + observed gain
+        skill_name = f"tel99-role-{norm_role.replace('_', '-')}"
+        cand_dir = Path(artifacts_dir) / "local_mentor_skills"
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        cand_file = cand_dir / f"{skill_name}.{target_family}.{method_sha[:8]}.md"
+        cand_file.write_text(
+            f"# Candidat Skill vérifié ({skill_name} · {target_family})\n"
+            f"- Mentors locaux : `{strat_mentor}` + `{critic_mentor}`\n"
+            f"- Oracle inédit : `{case['id']}` (gain={observed_gain}, already_competent={already_competent})\n\n"
+            f"## Méthode générale vérifiée\n- {cand_clean}\n",
+            encoding="utf-8",
+        )
+        skill_candidate_path = str(cand_file)
+
+        live_skill = Path(skills_dir) / skill_name / "SKILL.md"
+        if update_skill_file and observed_gain and live_skill.is_file():
+            existing_txt = live_skill.read_text(encoding="utf-8", errors="replace")
+            if cand_clean not in existing_txt:
+                bak = live_skill.with_suffix(".md.bak")
+                bak.write_text(existing_txt, encoding="utf-8")
+                skill_backup_path = str(bak)
+                live_skill.write_text(
+                    existing_txt.rstrip() + f"\n\n## Méthode locale vérifiée ({target_family}, {method_sha[:8]})\n- {cand_clean}\n",
+                    encoding="utf-8",
+                )
+                skill_updated = True
+    else:
+        rej_root = Path(state_root) / "learning" if state_root is not None else Path(artifacts_dir)
+        evolution_lab.record_rejected_strategy(
+            rej_root,
+            kind="local_mentor_curriculum",
+            target=f"{norm_role}:{target_family}",
+            candidate_id=f"mentor-{target_family}-{method_sha[:10]}",
+            fingerprint=method_sha,
+            reason="regression_on_unseen_oracle" if regression else "failed_unseen_oracle",
+            metrics={"control_ok": a_ok, "assisted_ok": b_ok, "comparable": comparable},
+        )
+
+    report = {
+        "schema_version": 1,
+        "generated_at": _now_iso(),
+        "ok": unseen_verified,
+        "cloud_calls": 0,
+        "weights_modified": False,
+        "held_out_firewall_verified": True,
+        "role": norm_role,
+        "family": target_family,
+        "mentor_panel": panel,
+        "distilled_method": cand_clean,
+        "method_sha256": method_sha,
+        "unseen_verification": {
+            "case_id": case["id"],
+            "seed": int(eval_seed),
+            "comparable": comparable,
+            "control_ok": a_ok,
+            "assisted_ok": b_ok,
+            "observed_gain": observed_gain,
+            "already_competent": already_competent,
+            "regression": regression,
+            "unseen_verified": unseen_verified,
+        },
+        "promoted": unseen_verified,
+        "promoted_memory_id": promoted_memory_id,
+        "cross_agent_sync": cross_agent_sync,
+        "skill_candidate_path": skill_candidate_path,
+        "skill_updated": skill_updated,
+        "skill_backup_path": skill_backup_path,
+    }
+    _write_atomic(Path(artifacts_dir) / f"local_mentor_{norm_role}_{target_family}.json", report)
+    return report
+
+
 if __name__ == "__main__":
     distill_all_12_roles()
