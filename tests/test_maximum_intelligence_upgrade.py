@@ -1094,5 +1094,323 @@ class ClosedEvolutionWiringAndLlamaCppTests(unittest.TestCase):
             self.assertIsInstance(adapter, provider_router.LlamaCppAdapter)
 
 
+class FairRotationSkillsOrchestrationAndMagnitudeTests(unittest.TestCase):
+    """Verify fair 12-role adaptive_schedule, Skills/Memories/Codex wiring, Academy V3 40/30/15/10/5 & Magnitude Qwen3.8 176B."""
+
+    def test_adaptive_schedule_fair_12_role_rotation_and_anti_starvation(self) -> None:
+        # 1) Cold start across 12 rounds MUST visit all 12 distinct roles (zero alphabetical analyst bias!)
+        seen_roles = [ie.adaptive_schedule([], round_number=r)["role"] for r in range(12)]
+        self.assertEqual(len(set(seen_roles)), 12, f"Expected all 12 distinct roles, got {seen_roles}")
+
+        # 2) Chronic failure on tel99-analyst:test_repair MUST NOT starve the other 11 unexplored roles
+        receipts = [
+            {"comparable_pair": True, "role": "tel99-analyst", "family": "test_repair", "difficulty_level": 1,
+             "control": {"ok": False}, "regression": False, "at": "2026-12-07T02:00:00Z"},
+        ]
+        nxt = ie.adaptive_schedule(receipts, round_number=1)
+        self.assertNotEqual(nxt["role"], "tel99-analyst")
+        self.assertEqual(nxt["role_attempts"], 0)
+
+        # 3) Once all 12 roles have 1 attempt, tel99-analyst's weak baseline immediately rises back to #1!
+        all_roles = [entry["name"] for entry in __import__("scripts.agents.automation.agent_academy", fromlist=["audit_12_roles_curriculum"]).audit_12_roles_curriculum()["curriculum"]]
+        balanced_receipts = list(receipts)
+        for role in all_roles:
+            if role == "tel99-analyst":
+                continue
+            balanced_receipts.append({
+                "comparable_pair": True, "role": role, "family": "transfer", "difficulty_level": 1,
+                "control": {"ok": True}, "regression": False, "at": "2026-12-07T02:05:00Z",
+            })
+        remediate = ie.adaptive_schedule(balanced_receipts, round_number=12)
+        self.assertEqual((remediate["role"], remediate["family"]), ("tel99-analyst", "test_repair"))
+        self.assertTrue(remediate["reason"].startswith("weak_baseline_"))
+
+        # 4) Unknown target_role falls back cleanly instead of IndexError
+        safe_pick = ie.adaptive_schedule([], target_role="nonexistent-role")
+        self.assertIn(safe_pick["role"], all_roles)
+
+    def test_skills_memories_and_codex_contract_replay_exploitation(self) -> None:
+        from scripts.agents.automation import mentor_curriculum
+
+        # Every tel99-* role alias MUST resolve to its specialized tel99-role-* skill
+        self.assertEqual(mentor_curriculum.normalize_skill_role("tel99-dev"), "development")
+        self.assertEqual(mentor_curriculum.normalize_skill_role("tel99-analyst"), "quant")
+        self.assertEqual(mentor_curriculum.normalize_skill_role("tel99-verifier"), "quality")
+        self.assertEqual(mentor_curriculum.normalize_skill_role("tel99-market-data"), "market_data")
+        for role_name in ("tel99-dev", "tel99-analyst", "tel99-verifier", "tel99-security", "tel99-market-data", "tel99-coordination"):
+            card = mentor_curriculum.load_role_skill_card(role_name)
+            self.assertTrue(card, f"Missing specialized skill card for {role_name}")
+            self.assertNotIn("tel99-local-precision", card[:80].lower())
+
+        # Transversal Codex skill is installed in .agents/skills/ and loaded in generalist context
+        trans = mentor_curriculum.load_transversal_skill_card("tel99-raisonnement-par-contrats")
+        self.assertIn("Raisonnement par contrats", trans)
+        ctx = mentor_curriculum.build_two_layer_generalist_context(
+            agent_role="tel99-dev",
+            target_domain="tel99-security",
+            objective="Vérifier l'ordre des transitions et le contrat de rollback",
+        )
+        self.assertIn("tel99-role-security", ctx["skills_loaded"])
+        self.assertIn("tel99-raisonnement-par-contrats", ctx["skills_loaded"])
+
+        # Production independent plan verifier runs Codex contract_replay planner on mission DAG
+        good_plan = {
+            "contracts": [
+                {"id": "m1", "target_file": "app/core.py", "dependencies": [], "max_attempts": 2},
+                {"id": "m2", "target_file": "tests/test_core.py", "dependencies": ["m1"], "max_attempts": 2},
+            ],
+            "mission_meta": {"m1": {"required_symbols": []}, "m2": {"required_symbols": []}},
+        }
+        ver_ok = runner.verify_plan_independent(good_plan, {"requirements": []})
+        self.assertTrue(ver_ok["ok"], ver_ok)
+        self.assertIn(ver_ok["contract_replay_verification"]["status"], ("optimal", "plan_found", "feasible"))
+        self.assertEqual(ver_ok["contract_replay_verification"]["witness_order"], ["m1", "m2"])
+
+        cyclic_plan = {
+            "contracts": [
+                {"id": "m1", "target_file": "app/a.py", "dependencies": ["m2"], "max_attempts": 2},
+                {"id": "m2", "target_file": "tests/test_a.py", "dependencies": ["m1"], "max_attempts": 2},
+            ],
+            "mission_meta": {"m1": {"required_symbols": []}, "m2": {"required_symbols": []}},
+        }
+        ver_bad = runner.verify_plan_independent(cyclic_plan, {"requirements": []})
+        self.assertFalse(ver_bad["ok"])
+        self.assertFalse(ver_bad["contract_replay_verification"]["ok"])
+
+        # Practice step in pedagogical cycle injects specialized Skill + transversal Skill + Memory + Failure pitfalls
+        # while keeping reserved Arm A completely untouched!
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            MemoryStore(w.memory_root).record(Entry(
+                id="academy-plan-v3",
+                project=COMMON_PROJECT,
+                kind="procedure",
+                title="Méthode vérifiée plan",
+                body="Toujours soustraire la réserve avant de comparer les coûts de routes exclusives.",
+                tags=("method", "plan", "academy-verified"),
+                author="tel99-coordination",
+                verified=True,
+                verified_by="independent-reserved-oracle:plan-1",
+            ), actor="test")
+            metacognition.FailureLibrary(w.learning_dir, memory_root=w.memory_root).record_failure(
+                project="tel99-academy",
+                mission_id="pedagogical-plan-tel99-security",
+                category="VERIFICATION_ERROR",
+                context_summary="Practice diagnostic (plan/L1/tel99-security)",
+                cause="forgot reserve subtraction",
+                cause_confirmed=False,
+                evidence="practice_independent_critique",
+                preventive_measure="Soustraire la réserve obligatoire avant sélection.",
+                role="tel99-security",
+                verified_by_oracle=False,
+                promote_to_memory=False,
+            )
+            practice_prompts: list[str] = []
+
+            def fake_model(role: str, prompt: str, **_kw):
+                practice_prompts.append(prompt)
+                if "JSON RFC 8259 valide" in prompt:
+                    return worker._OllamaReply(json.dumps({
+                        "verdict": "PASS", "causal_axis": "none",
+                        "defect_evidence": "", "blind_spot_evidence": "Vérifie la borne stricte de réserve.",
+                        "preventive_rule": "Calculer le budget utilisable net avant arbitrage.",
+                    }), "gemma4:26b-a4b-it-qat")
+                return worker._OllamaReply("1) contrat 2) étapes 3) angle mort 4) contre-exemple", "qwen4:35b-a3b-q4_K_M")
+
+            fake_transfer = {
+                "ok": True, "case_id": "plan-s1", "seed": 42, "role": "tel99-security", "family": "plan",
+                "difficulty_level": 1, "comparable_pair": True, "control_ok": False, "assisted_ok": True,
+                "already_competent": False, "observed_gain": True, "regression": False, "both_failed": False,
+                "transport_errors": 0, "paired_model": True,
+            }
+            with patch.object(w, "run_reserved_intellectual_slot", return_value=fake_transfer):
+                cyc = w.run_pedagogical_learning_cycle(
+                    model_call=fake_model, role="tel99-security", family="plan", adaptive=False,
+                )
+            cog = cyc["pedagogical_cycle"]["cognitive_context_used"]
+            self.assertEqual(cog["role_skill"], "tel99-role-security")
+            self.assertEqual(cog["transversal_skill"], "tel99-raisonnement-par-contrats")
+            self.assertGreaterEqual(cog["memory_hits"], 1)
+            self.assertGreaterEqual(cog["failure_pitfalls"], 1)
+            self.assertIn("[Skill spécialisé tel99-role-security]", practice_prompts[0])
+            self.assertIn("[Méthode transversale tel99-raisonnement-par-contrats]", practice_prompts[0])
+
+    def test_academy_v3_wired_into_40_30_15_10_5_orchestration(self) -> None:
+        self.assertEqual(
+            worker.ORCHESTRATION_CATEGORY_TARGETS,
+            {"learning": 0.40, "production": 0.30, "research": 0.15, "verification": 0.10, "strategy": 0.05},
+        )
+        self.assertAlmostEqual(sum(worker.ORCHESTRATION_CATEGORY_TARGETS.values()), 1.0, places=6)
+        alloc = worker.compute_orchestration_allocation({"learning": 10.0, "production": 70.0, "research": 10.0, "verification": 10.0, "strategy": 0.0})
+        self.assertEqual(alloc["priority_order"][0], "learning")
+        self.assertAlmostEqual(alloc["deficits"]["learning"], 0.30, places=4)
+        self.assertAlmostEqual(alloc["deficits"]["strategy"], 0.05, places=4)
+
+        # Verify run_autonomous_session invokes Academy V3 with adaptive=True and diverse critic_model_call!
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.ContinuousLearningWorker(tmp)
+            st = w.load_state()
+            st["g6_chain_proven"] = True
+            st["transfer_verified"] = True
+            w.save_state(st)
+            seen_calls: list[dict] = []
+
+            def fake_ped(**kwargs):
+                seen_calls.append(kwargs)
+                return {
+                    "ok": True, "role": "tel99-dev", "family": "plan", "case_id": "plan-1",
+                    "paired_model": True, "comparable_pair": True, "transport_errors": 0,
+                    "observed_gain": True, "already_competent": False, "regression": False,
+                    "acquisition_verified": True, "retention_scheduled": [{"horizon": "J+1"}],
+                    "pedagogical_cycle": {
+                        "difficulty_level": 2, "selection_reason": "escalated_level_L2",
+                        "model_diversity_achieved": kwargs.get("critic_model_call") is not None,
+                        "cognitive_context_used": {"role_skill": "tel99-role-development"},
+                    },
+                }
+
+            def fake_evo(**_kw):
+                return {"ok": True, "smoke_ok": True, "learning_verified": False, "real_learning_verified": {}}
+
+            def fake_pinned(role, prompt, *, exclude_models=(), exclude_families=(), state_root=None):
+                return worker._OllamaReply("ok", "gemma4:26b-a4b-it-qat" if "qwen4" in exclude_families else "qwen4:35b-a3b-q4_K_M")
+
+            with patch.object(w, "can_run_background", return_value=(True, "ok")), \
+                 patch.object(w, "_run_due_retention_check", return_value=None), \
+                 patch.object(w, "run_pedagogical_learning_cycle", side_effect=fake_ped), \
+                 patch.object(w, "run_evolution_cycle", side_effect=fake_evo):
+                summ = w.run_autonomous_session(
+                    authorized_snapshot={"suppress_beyond_tel99_opportunities": True},
+                    max_minutes=10,
+                    max_initiatives=2,
+                    model_call=lambda r, p: worker._OllamaReply("ok", "qwen4:35b-a3b-q4_K_M"),
+                    pinned_model_call=fake_pinned,
+                    probe_engines=False,
+                    build_queued_projects=False,
+                )
+            self.assertGreaterEqual(len(seen_calls), 1)
+            self.assertTrue(seen_calls[0]["adaptive"])
+            self.assertIsNotNone(seen_calls[0]["critic_model_call"])
+            learn_acts = [a for a in summ["actions"] if a.get("mode") == "learning_reserved_eval"]
+            self.assertGreaterEqual(len(learn_acts), 1)
+            self.assertTrue(learn_acts[0]["academy_v3"])
+            self.assertTrue(learn_acts[0]["model_diversity_achieved"])
+            self.assertEqual(learn_acts[0]["difficulty_level"], 2)
+
+    def test_magnitude_qwen38_176b_experimental_router_budgets_and_exclusive_gpu_lease(self) -> None:
+        from scripts.agents.automation import ide_coordination
+
+        # 1) Fail-closed without explicit experimental opt-in
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL", None)
+            with self.assertRaises(ollama_native.ProviderError):
+                ollama_native.MagnitudeNativeProvider(model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0")
+            with self.assertRaises(PermissionError):
+                provider_router.build_adapter({"provider": "magnitude", "served_model": "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0"})
+
+        # 2) Hard bounded budget enforcement (reject > 2048 tokens or > 600s timeout)
+        with self.assertRaises(ollama_native.ProviderError):
+            ollama_native.MagnitudeNativeProvider(
+                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", max_tokens=4096, experimental_opt_in=True,
+            )
+        with self.assertRaises(ollama_native.ProviderError):
+            ollama_native.MagnitudeNativeProvider(
+                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0", timeout=900, experimental_opt_in=True,
+            )
+
+        # 3) Router selection: blocked on medium tasks, selectable on hard tasks ONLY with experimental opt-in
+        fake_inv = {
+            "providers": {
+                "ollama": {
+                    "billing_class": provider_router.BILLING_LOCAL_FREE,
+                    "available": True,
+                    "models": [{
+                        "id": "local/station-qwen4", "served_model": "qwen4:35b-a3b-q4_K_M",
+                        "quality_prior": 0.88, "latency_tier": "fast", "role_tier": "executor", "effort_tier": "medium",
+                    }],
+                },
+                "magnitude": {
+                    "billing_class": provider_router.BILLING_LOCAL_FREE,
+                    "experimental": True,
+                    "available": True,
+                    "models": [{
+                        "id": "local/station-qwen38-176b-magnitude", "served_model": "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0",
+                        "quality_prior": 0.91, "latency_tier": "slow", "role_tier": "hard_only", "effort_tier": "high",
+                    }],
+                },
+            }
+        }
+        sel_med = provider_router.select_executor(
+            task_kind="strategy", difficulty="medium", confidential=True,
+            allow_experimental_magnitude=True, inventory=fake_inv,
+        )
+        self.assertTrue(sel_med["ok"], sel_med)
+        self.assertEqual(sel_med["chosen"]["provider"], "ollama")
+        sel_hard = provider_router.select_executor(
+            task_kind="strategy", difficulty="hard", confidential=True,
+            allow_experimental_magnitude=True, preferred_provider="magnitude", inventory=fake_inv,
+        )
+        self.assertTrue(sel_hard["ok"], sel_hard)
+        self.assertEqual(sel_hard["chosen"]["provider"], "magnitude")
+        self.assertEqual(sel_hard["chosen"]["served_model"], "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0")
+        self.assertEqual(provider_router.model_family_for("Qwen3.8-Flash-Next-GSQ-RCO-Q2_0"), "qwen38")
+
+        # 4) Exclusive GPU CAS lease + loopback API + Ollama unload coordination
+        class _Resp:
+            status = 200
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+            def read(self, _n: int = -1) -> bytes:
+                return self._raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        class _Opener:
+            def __init__(self):
+                self.urls: list[str] = []
+            def open(self, req, timeout=None):
+                self.urls.append(req.full_url)
+                return _Resp({
+                    "choices": [{"finish_reason": "stop", "message": {"content": '{"strategy": "ok"}'}}],
+                    "usage": {"completion_tokens": 48},
+                })
+
+        opener = _Opener()
+        unloaded_models: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {"TEL99_DISABLE_THERMAL_PACING": "1", "TEL99_DISABLE_INFERENCE_LEASE": "0"}), \
+             patch.object(ollama_native, "build_opener", return_value=opener), \
+             patch.object(ide_coordination, "probe_local_engines", return_value={
+                 "available_memory_mib": 16384,
+                 "ollama": {"reachable": True, "loaded_models": ["qwen4:35b-a3b-q4_K_M"]},
+                 "llama_server": {"alive": False, "processing": False},
+             }), \
+             patch.object(ide_coordination, "unload_ollama_models", side_effect=lambda ms, **_k: (unloaded_models.append(list(ms)), list(ms))[1]):
+            prov = ollama_native.MagnitudeNativeProvider(
+                model="Qwen3.8-Flash-Next-GSQ-RCO-Q2_0",
+                port=10100,
+                max_tokens=512,
+                timeout=120,
+                experimental_opt_in=True,
+                coordination_state_root=Path(tmp),
+            )
+            out = prov.complete(system="Strategist", prompt="Audit", response_format="json")
+            self.assertEqual(out, '{"strategy": "ok"}')
+            self.assertEqual(opener.urls[0], "http://127.0.0.1:10100/inference/v1/chat/completions")
+            self.assertEqual(len(prov.last_request_settings_sha256 or ""), 64)
+            self.assertEqual(prov.last_metadata["engine"], "magnitude")
+            self.assertTrue(prov.last_metadata["experimental"])
+            # Confirmed competing Ollama model was unloaded under the exclusive CAS lease!
+            self.assertEqual(unloaded_models, [["qwen4:35b-a3b-q4_K_M"]])
+
+        adapter = provider_router.build_adapter(
+            {"provider": "magnitude", "served_model": "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0"},
+            allow_experimental_magnitude=True,
+        )
+        self.assertIsInstance(adapter, provider_router.MagnitudeAdapter)
+
+
 if __name__ == "__main__":
     unittest.main()

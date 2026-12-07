@@ -74,6 +74,7 @@ def run_session(
     default_model: str = "qwen4:35b-a3b-q4_K_M",
     adaptive: bool = True,
     run_due_retention: bool = True,
+    orchestrated: bool = False,
     dry_run: bool = False,
 ) -> dict:
     os.environ.setdefault("TEL99_STATION_RTX", "1")
@@ -113,6 +114,8 @@ def run_session(
             "diverse_panel_preview": panel,
             "adaptive": adaptive,
             "run_due_retention": run_due_retention,
+            "orchestrated": orchestrated,
+            "orchestration_targets": dict(clw.ORCHESTRATION_CATEGORY_TARGETS),
         }
 
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -228,6 +231,36 @@ def run_session(
         )
         return _invoke(critic_role, prompt, model=routed or default_model)
 
+    if orchestrated:
+        from scripts.agents.automation import publish_status_report as psr
+        try:
+            snap = psr.build_status_report(state_root=state_dir, probe_live=False)
+        except Exception:
+            snap = {}
+        try:
+            res = worker.run_autonomous_session(
+                authorized_snapshot=snap,
+                max_minutes=max(1.0, float(remaining_seconds) / 60.0),
+                max_initiatives=max(1, min(12, int(max_cycles))),
+                trigger="academy_v3_orchestrated",
+                model_call=producer_call,
+                pinned_model_call=producer_call,
+                critic_model_call=critic_call,
+                academy_v3_adaptive=adaptive,
+                probe_engines=True,
+                build_queued_projects=True,
+                stop_at=deadline,
+            )
+            log("orchestrated_session.json", res)
+            return {
+                "orchestrated": True,
+                "report_dir": str(report_dir),
+                "orchestration_targets": dict(clw.ORCHESTRATION_CATEGORY_TARGETS),
+                **res,
+            }
+        finally:
+            stop_event.set()
+
     cycles = gains = competences = regressions = errors = diverse_critiques = 0
     try:
         while time.monotonic() < deadline and cycles < int(max_cycles):
@@ -308,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="qwen4:35b-a3b-q4_K_M")
     parser.add_argument("--no-adaptive", action="store_true")
     parser.add_argument("--no-retention", action="store_true")
+    parser.add_argument("--orchestrated", action="store_true", help="Run via ContinuousLearningWorker 40/30/15/10/5 orchestration with Academy V3 callbacks")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     rep = args.report_dir or (Path.home() / "station-ia" / "rapports" / ("academy-nuit-v3-" + datetime.now().strftime("%Y%m%d-%H%M%S")))
@@ -319,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         default_model=args.model,
         adaptive=not args.no_adaptive,
         run_due_retention=not args.no_retention,
+        orchestrated=args.orchestrated,
         dry_run=args.dry_run,
     )
     print(json.dumps(out, indent=2, ensure_ascii=False))

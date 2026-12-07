@@ -1067,6 +1067,66 @@ def validate_and_normalize_plan(
     return plan
 
 
+def _verify_plan_with_contract_replay(contracts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Formally verify mission DAG admissibility & dependency ordering using Codex's contract_replay planner."""
+    if not contracts:
+        return {"ok": False, "status": "empty_plan", "issues": ["plan has zero contracts"]}
+    ids = [str(c.get("id") or "") for c in contracts]
+    id_set = set(ids)
+    events: list[dict[str, Any]] = []
+    goals: list[str] = []
+    issues: list[str] = []
+    for c in contracts:
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            issues.append("contract missing id")
+            continue
+        deps = [str(d) for d in (c.get("dependencies") or []) if str(d).strip()]
+        missing = [d for d in deps if d not in id_set]
+        if missing:
+            issues.append(f"contract {cid} references unknown dependencies: {missing}")
+            continue
+        done_fact = f"done:{cid}"
+        goals.append(done_fact)
+        events.append({
+            "id": cid,
+            "after": deps,
+            "requires": [f"done:{d}" for d in deps],
+            "forbids": [],
+            "add": [done_fact],
+            "remove": [],
+            "cost": max(1, int(c.get("max_attempts") or 1)),
+        })
+    if issues:
+        return {"ok": False, "status": "invalid_dependencies", "issues": issues, "engine": "contract_replay"}
+    try:
+        res = local_deterministic_tools.evaluate_contract_replay(
+            {"initial": [], "events": events, "goals": goals},
+            mode="plan",
+            strategy="heuristic",
+            budget=max(64, min(2048, len(events) * 64)),
+        )
+    except Exception as exc:
+        return {"ok": False, "status": "engine_error", "issues": [f"contract_replay error: {type(exc).__name__}: {exc}"], "engine": "contract_replay"}
+    status = str(res.get("status") or "")
+    if status not in ("optimal", "plan_found", "feasible"):
+        return {
+            "ok": False,
+            "status": status or "unreachable",
+            "issues": [f"contract_replay plan verification failed: {status or 'unreachable'}"],
+            "engine": "contract_replay",
+            "details": res,
+        }
+    return {
+        "ok": True,
+        "status": status,
+        "engine": "contract_replay",
+        "witness_order": list(res.get("plan") or res.get("witness") or []),
+        "total_cost": res.get("cost"),
+        "explored": res.get("explored"),
+    }
+
+
 def verify_plan_independent(plan: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
     """Independent deterministic plan verifier executed BEFORE sealing/running contracts."""
     issues: list[str] = []
@@ -1134,10 +1194,15 @@ def verify_plan_independent(plan: dict[str, Any], manifest: dict[str, Any]) -> d
         if not py_non_test:
             issues.append("HTML UI planned without any Python server_entry")
 
+    contract_replay_ver = _verify_plan_with_contract_replay(contracts)
+    if not contract_replay_ver.get("ok"):
+        issues.extend(contract_replay_ver.get("issues") or ["contract_replay plan check failed"])
+
     return {
         "ok": not issues,
         "issues": list(dict.fromkeys(issues)),
         "requirement_mapping": req_mapping,
+        "contract_replay_verification": contract_replay_ver,
     }
 
 
@@ -3086,6 +3151,8 @@ def run_autonomous_project(
                 has_verified_memory=bool(ctx.get("lessons_count", 0) > 0 or shared_lessons),
             )
             missions_report.setdefault(mid, {})["confidence_estimate"] = conf_est
+            missions_report.setdefault(mid, {})["skills_loaded"] = list(ctx.get("skills_loaded") or [])
+            missions_report.setdefault(mid, {})["memory_lessons_injected"] = int(ctx.get("lessons_count") or 0) + len(shared_lessons)
             dep_ctx = _build_dependency_context(kit.root, m.get("dependencies") or [], meta_by_id)
 
             # Backup existing valid file into staging before attempting modifications

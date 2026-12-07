@@ -184,6 +184,27 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         served_ids=('Nemotron-Bolt-74B.gguf',),
     ),
 
+    ModelSpec(
+        id="local/station-qwen38-176b-magnitude",
+        provider="magnitude",
+        location=LOCAL,
+        cost_tier=COST_FREE,
+        supports_tools=False,
+        context_tokens=16384,
+        latency_tier="slow",
+        quality_prior=0.91,
+        evidence="Experimental opt-in Station RTX 5060 Ti + RAM streaming via local Magnitude loopback API (Qwen3.8-Flash-Next-GSQ-RCO-Q2_0 shards on disk); runtime loopback probe & exclusive GPU lease required.",
+        verified=False,
+        tags=("free", "local", "magnitude", "experimental", "station-rtx", "family:qwen38", "reasoning", "strategy", "research", "architecture"),
+        endpoint="http://127.0.0.1:10100/inference/v1/chat/completions",
+        memory_mib=66000,
+        served_ids=(
+            "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0",
+            "qwen3.8-176b-magnitude",
+            "qwen38-180b",
+        ),
+    ),
+
     # TEL99 Linux local catalogue 2026-11-30
     ModelSpec(
         id='local/ollama-mimo-v2.6-9b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,

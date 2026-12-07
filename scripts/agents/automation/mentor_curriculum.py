@@ -349,6 +349,72 @@ def is_code_objective(objective: str, target_domain: str = "") -> bool:
     return bool(has_code or (dom in ("development", "mobile") and not has_deliverable))
 
 
+_ROLE_SKILL_ALIASES: dict[str, str] = {
+    "dev": "development",
+    "tel99-dev": "development",
+    "analyst": "quant",
+    "tel99-analyst": "quant",
+    "verifier": "quality",
+    "tel99-verifier": "quality",
+    "business": "coordination",
+    "strategy": "coordination",
+    "research": "evaluation",
+}
+
+_CONTRACT_REASONING_DOMAINS = {
+    "coordination", "release", "security", "evaluation", "quality",
+    "quant", "market_data", "cloud", "monitoring", "strategy", "business",
+}
+_CONTRACT_REASONING_TOKENS = (
+    "contrat", "contract", "ordre", "order", "séquence", "sequence", "dépendan",
+    "dependenc", "plan", "planning", "audit", "preuve", "evidence", "arbitrage",
+    "rollback", "reprise", "recovery", "checkpoint", "invalidation", "risque", "budget",
+)
+
+
+def normalize_skill_role(role: str) -> str:
+    """Normalize any TEL99 role name (including tel99-dev/tel99-analyst/tel99-market-data) to its canonical skill domain."""
+    raw = str(role or "").strip().lower()
+    if raw in _ROLE_SKILL_ALIASES:
+        return _ROLE_SKILL_ALIASES[raw]
+    if raw.startswith("tel99-role-"):
+        raw = raw[11:]
+    elif raw.startswith("tel99-"):
+        raw = raw[6:]
+    raw = raw.replace("-", "_")
+    return _ROLE_SKILL_ALIASES.get(raw, raw or "development")
+
+
+def _strip_skill_frontmatter(text: str) -> str:
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) == 3:
+            return parts[2].strip()
+    return text.strip()
+
+
+def load_transversal_skill_card(
+    skill_name: str,
+    *,
+    skills_dir: Path = SKILLS_DIR,
+    max_chars: int = 480,
+) -> str:
+    """Load a compact transversal Skill card (e.g. tel99-raisonnement-par-contrats, tel99-local-precision)."""
+    clean = str(skill_name or "").strip()
+    if not clean:
+        return ""
+    candidates = [
+        Path(skills_dir) / clean / "SKILL.md",
+        ROOT / ".agents" / "skills" / clean / "SKILL.md",
+        ROOT / "docs" / "agents" / "verification" / "intellectual_evolution" / "skills" / clean / "SKILL.md",
+    ]
+    for p in candidates:
+        if p.is_file():
+            text = _strip_skill_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+            return text[:max_chars].strip()
+    return ""
+
+
 def load_role_skill_card(
     role: str,
     *,
@@ -356,19 +422,15 @@ def load_role_skill_card(
     max_chars: int = 700,
     strip_code_examples: bool = False,
 ) -> str:
-    """Load the compact specialized Skill card for a specific agent role (fallback to tel99-local-precision)."""
-    skill_name = f"tel99-role-{role.replace('_', '-')}"
-    p = skills_dir / skill_name / "SKILL.md"
+    """Load the compact specialized Skill card for any of the 12 TEL99 agent roles (fallback to tel99-local-precision)."""
+    norm = normalize_skill_role(role)
+    skill_name = f"tel99-role-{norm.replace('_', '-')}"
+    p = Path(skills_dir) / skill_name / "SKILL.md"
     if not p.is_file():
-        p = skills_dir / "tel99-local-precision" / "SKILL.md"
+        p = Path(skills_dir) / "tel99-local-precision" / "SKILL.md"
     if not p.is_file():
         return ""
-    text = p.read_text(encoding="utf-8")
-    # Strip YAML frontmatter for compact injection into local 8k context
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) == 3:
-            text = parts[2].strip()
+    text = _strip_skill_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
     if strip_code_examples and "## Exemple vérifié" in text:
         text = text.split("## Exemple vérifié", 1)[0].strip()
     return text[:max_chars]
@@ -384,33 +446,62 @@ def build_two_layer_generalist_context(
     max_total_chars: int = 1150,
     task_mode: str = "auto",
 ) -> dict[str, Any]:
-    """Bounded 2-layer context so ANY agent can solve ANY domain without overloading 8k context.
+    """Bounded 2-layer context so ANY agent can solve ANY domain without overloading local context.
 
     Layer 1: Universal Shared Generalist Core (~320 chars) or Deliverable Core for non-code missions.
-    Layer 2: Target domain's specialized Skill (~550 chars) + top verified cross-agent lesson (~220 chars).
+    Layer 2: Target domain's specialized Skill + Codex transversal reasoning skill when relevant + top verified cross-agent lessons.
     """
+    import os
     from scripts.agents.automation import context_engine
 
+    norm_agent = normalize_skill_role(agent_role)
+    raw_domain = str(target_domain or "").strip().lower()
+    norm_domain = normalize_skill_role(raw_domain)
+    eff_max_chars = (
+        max(max_total_chars, 1800)
+        if (max_total_chars == 1150 and os.environ.get("TEL99_STATION_RTX") == "1")
+        else max_total_chars
+    )
+
     if task_mode == "auto":
-        resolved_mode = "code" if is_code_objective(objective, target_domain) else "deliverable"
+        resolved_mode = "code" if is_code_objective(objective, norm_domain) else "deliverable"
     else:
         resolved_mode = "deliverable" if task_mode == "deliverable" else "code"
 
+    skills_loaded: list[str] = []
     domain_card = (
         ""
-        if resolved_mode == "deliverable" and target_domain in ("business", "strategy", "documentation", "research")
+        if resolved_mode == "deliverable" and raw_domain in ("business", "strategy", "documentation", "research")
         else load_role_skill_card(
-            target_domain,
+            norm_domain,
             skills_dir=skills_dir,
-            max_chars=420,
+            max_chars=520 if eff_max_chars >= 1600 else 420,
             strip_code_examples=(resolved_mode == "deliverable"),
         )
     )
+    if domain_card:
+        skills_loaded.append(f"tel99-role-{norm_domain.replace('_', '-')}")
+
+    low_obj = str(objective or "").lower()
+    needs_contract_skill = (
+        norm_domain in _CONTRACT_REASONING_DOMAINS
+        or any(tok in low_obj for tok in _CONTRACT_REASONING_TOKENS)
+    )
+    transversal_card = ""
+    if needs_contract_skill:
+        transversal_card = load_transversal_skill_card(
+            "tel99-raisonnement-par-contrats",
+            skills_dir=skills_dir,
+            max_chars=360 if eff_max_chars >= 1600 else 220,
+        )
+        if transversal_card:
+            skills_loaded.append("tel99-raisonnement-par-contrats")
+
     shared_lessons: list[str] = []
     if memory_dir is not None and Path(memory_dir).is_dir():
         idx = context_engine.HybridMemoryIndex(memory_dir)
-        for ns in ("common", "tel99", "tel99-bench", "tel99-academy", "ai-radar", "tel99-gen-check", f"tel99-{target_domain}"):
-            hits = idx.search(ns, f"{target_domain} {objective[:180]}", limit=2, verified_only=True)
+        for ns in ("common", "tel99", "tel99-bench", "tel99-academy", "ai-radar", "tel99-gen-check", f"tel99-{norm_domain}"):
+            hits = idx.search(ns, f"{norm_domain} {objective[:180]}", limit=2, verified_only=True)
             for h in hits:
                 line = f"{h['title']}: {h['body']}"[:180]
                 if line not in shared_lessons:
@@ -420,19 +511,23 @@ def build_two_layer_generalist_context(
             if len(shared_lessons) >= 2:
                 break
 
-    cross_domain = agent_role != target_domain
+    cross_domain = norm_agent != norm_domain
     core = SHARED_DELIVERABLE_CORE_RULES if resolved_mode == "deliverable" else SHARED_GENERALIST_CORE_RULES
     parts = [core]
     if domain_card:
-        parts.append(f"SKILL DOMAINE CIBLE (tel99-role-{target_domain.replace('_', '-')}):\n{domain_card}")
+        parts.append(f"SKILL DOMAINE CIBLE (tel99-role-{norm_domain.replace('_', '-')}):\n{domain_card}")
+    if transversal_card:
+        parts.append(f"MÉTHODE TRANSVERSALE (tel99-raisonnement-par-contrats):\n{transversal_card}")
     if shared_lessons:
         parts.append("LEÇONS PARTAGÉES VÉRIFIÉES:\n- " + "\n- ".join(shared_lessons[:2]))
-    combined = "\n\n".join(parts)[:max_total_chars]
+    combined = "\n\n".join(parts)[:eff_max_chars]
     return {
         "agent_role": agent_role,
         "target_domain": target_domain,
+        "normalized_domain": norm_domain,
         "task_mode": resolved_mode,
         "cross_domain_transfer": cross_domain,
+        "skills_loaded": skills_loaded,
         "context_chars": len(combined),
         "lessons_count": len(shared_lessons[:2]),
         "context_text": combined,

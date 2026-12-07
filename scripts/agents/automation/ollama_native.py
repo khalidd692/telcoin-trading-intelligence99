@@ -1288,3 +1288,282 @@ class LlamaCppNativeProvider:
         if self.last_tokens_per_second is not None and self.coordination_state_root is not None:
             record_model_throughput(self.model, self.last_tokens_per_second, state_root=self.coordination_state_root)
         return answer
+
+
+MAGNITUDE_DEFAULT_PORT = 10100
+MAGNITUDE_EXPERIMENTAL_LIMITS: dict[str, int] = {
+    "max_tokens_cap": 2048,
+    "default_max_tokens": 1024,
+    "num_ctx_cap": 16384,
+    "default_num_ctx": 8192,
+    "timeout_cap": 600,
+    "default_timeout": 300,
+    "min_free_ram_mib": 4096,
+}
+
+
+def discover_local_magnitude_engine(
+    *,
+    probe_http: bool = False,
+    port: int = MAGNITUDE_DEFAULT_PORT,
+    timeout: float = 1.5,
+) -> dict[str, Any]:
+    """Read-only inventory of local Magnitude CLI, local Qwen3.8 176B GGUF shards & optional loopback API (zero downloads)."""
+    import shutil
+
+    station_root = Path(os.environ.get("TEL99_STATION_ROOT") or (Path.home() / "station-ia"))
+    cli_path = shutil.which("magnitude")
+    if not cli_path:
+        fallback_cli = Path.home() / ".magnitude" / "bin" / "magnitude"
+        if fallback_cli.is_file() and os.access(fallback_cli, os.X_OK):
+            cli_path = str(fallback_cli)
+
+    model_dirs = [
+        station_root / "models" / "qwen38-180b",
+        station_root / "modeles",
+        Path.home() / ".magnitude" / "models",
+    ]
+    local_shards: list[str] = []
+    seen_shards: set[str] = set()
+    for mdir in model_dirs:
+        if not mdir.is_dir():
+            continue
+        for p in sorted(mdir.glob("**/*.gguf")):
+            if p.is_file() and "qwen3.8" in p.name.lower():
+                sp = str(p)
+                if sp not in seen_shards:
+                    seen_shards.add(sp)
+                    local_shards.append(sp)
+
+    service_reachable = False
+    served_models: list[str] = []
+    probe_error: str | None = None
+    if probe_http and (1024 <= int(port) <= 65535):
+        client = build_opener(ProxyHandler({}), _NoRedirect())
+        try:
+            req = Request(f"http://127.0.0.1:{int(port)}/inference/v1/models", method="GET")
+            with client.open(req, timeout=max(0.2, float(timeout))) as resp:
+                if resp.status == 200:
+                    service_reachable = True
+                    raw = resp.read(262_144)
+                    data = json.loads(raw)
+                    for row in (data.get("data") or []):
+                        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip():
+                            served_models.append(row["id"].strip())
+        except Exception as exc:
+            probe_error = f"{type(exc).__name__}:{str(exc)[:100]}"
+
+    return {
+        "cli_available": bool(cli_path),
+        "cli_path": cli_path,
+        "local_qwen38_shards": local_shards,
+        "local_qwen38_shards_count": len(local_shards),
+        "endpoint_base": f"http://127.0.0.1:{int(port)}/inference/v1",
+        "service_reachable": service_reachable,
+        "served_models": served_models,
+        "probe_error": probe_error,
+        "experimental_opt_in_env": os.environ.get("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL") == "1",
+        "budgets": dict(MAGNITUDE_EXPERIMENTAL_LIMITS),
+    }
+
+
+class MagnitudeNativeProvider:
+    """Experimental, fail-closed, loopback-only local Magnitude provider (Qwen3.8 176B) under exclusive GPU CAS lease.
+
+    Guarantees:
+    - Opt-in only (requires experimental_opt_in=True or TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL=1).
+    - Zero downloads, zero cloud calls, strictly loopback 127.0.0.1:{port}/inference/v1/chat/completions.
+    - Hard bounded budgets (max_tokens <= 2048, num_ctx <= 16384, timeout <= 600s).
+    - Host-wide exclusive GPU/RAM CAS lease via ``ide_coordination.local_inference_lease("magnitude", ...)``,
+      which automatically unloads idle Ollama models and stops idle llama-server before running.
+    """
+
+    name = "magnitude-local-experimental"
+
+    def __init__(
+        self,
+        *,
+        model: str = "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0",
+        timeout: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_timeout"],
+        max_tokens: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_max_tokens"],
+        num_ctx: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_num_ctx"],
+        port: int = MAGNITUDE_DEFAULT_PORT,
+        experimental_opt_in: bool = False,
+        coordination_state_root: Path | str | None = None,
+        use_coordination_lease: bool = True,
+        lease_wait_timeout: float = 120.0,
+        priority: str = "background",
+    ):
+        if not (experimental_opt_in or os.environ.get("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL") == "1"):
+            raise ProviderError(
+                "Magnitude Qwen3.8 176B is experimental opt-in; set experimental_opt_in=True or TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL=1"
+            )
+        approved = [
+            spec for spec in catalog.MODEL_CATALOG
+            if spec.provider == "magnitude" and spec.is_local and spec.is_free
+            and model in spec.served_ids
+        ]
+        if len(approved) != 1:
+            raise ProviderError(f"unapproved local Magnitude model: {model!r}")
+        if not (1 <= int(max_tokens) <= MAGNITUDE_EXPERIMENTAL_LIMITS["max_tokens_cap"]):
+            raise ProviderError(
+                f"Magnitude max_tokens must be in [1, {MAGNITUDE_EXPERIMENTAL_LIMITS['max_tokens_cap']}]"
+            )
+        if not (1 <= int(timeout) <= MAGNITUDE_EXPERIMENTAL_LIMITS["timeout_cap"]):
+            raise ProviderError(
+                f"Magnitude timeout must be in [1, {MAGNITUDE_EXPERIMENTAL_LIMITS['timeout_cap']}]"
+            )
+        if not (1024 <= int(port) <= 65535):
+            raise ProviderError("invalid loopback port for Magnitude")
+
+        self.spec = approved[0]
+        self.model = model
+        self.timeout = int(timeout)
+        self.max_tokens = int(max_tokens)
+        self.num_ctx = max(2048, min(MAGNITUDE_EXPERIMENTAL_LIMITS["num_ctx_cap"], int(num_ctx)))
+        self.port = int(port)
+        self.coordination_state_root = coordination_state_root
+        self.use_coordination_lease = bool(use_coordination_lease) and os.environ.get("TEL99_DISABLE_INFERENCE_LEASE", "") != "1"
+        self.lease_wait_timeout = float(lease_wait_timeout)
+        self.priority = str(priority or "background")
+        self.max_response_bytes = min(MAX_RESPONSE_BYTES_CAP, max(65_536, self.max_tokens * 32))
+        self.last_metadata: dict[str, Any] = {}
+        self.last_request_params: dict[str, Any] = {}
+        self.last_request_settings_sha256: str | None = None
+        self.last_tokens_per_second: float | None = None
+
+    def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
+        from contextlib import nullcontext
+
+        self.last_metadata = {}
+        self.last_request_params = {}
+        self.last_request_settings_sha256 = None
+        self.last_tokens_per_second = None
+        if self.priority == "background":
+            _wait_for_thermal_headroom(max_wait_s=120.0)
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": self.max_tokens,
+            "temperature": 0,
+            "seed": 42,
+            "stream": False,
+        }
+        if response_format == "json":
+            payload["response_format"] = {"type": "json_object"}
+        elif isinstance(response_format, dict):
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "tel99_schema", "strict": True, "schema": response_format},
+            }
+        elif response_format is not None:
+            raise ProviderError("invalid Magnitude response_format; expected 'json' or JSON schema dict")
+
+        self.last_request_params = {
+            "model": self.model,
+            "engine": "magnitude",
+            "experimental": True,
+            "num_predict": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "temperature": 0,
+            "timeout": self.timeout,
+            "port": self.port,
+            "has_format": "response_format" in payload,
+        }
+        settings = {
+            "engine": "magnitude",
+            "model": self.model,
+            "system": system,
+            "max_tokens": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "temperature": 0,
+            "seed": 42,
+            "response_format": payload.get("response_format"),
+            "timeout_limit": self.timeout,
+        }
+        settings_sha = hashlib.sha256(
+            json.dumps(settings, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        lease_cm = (
+            ide_coordination.local_inference_lease(
+                "magnitude",
+                state_root=self.coordination_state_root,
+                model=self.model,
+                required_free_mib=MAGNITUDE_EXPERIMENTAL_LIMITS["min_free_ram_mib"],
+                wait_timeout=local_deterministic_tools.bounded_timeout(self.lease_wait_timeout),
+                ttl_seconds=max(240, self.timeout + 180),
+                auto_reclaim_idle=True,
+                priority=self.priority,
+            )
+            if self.use_coordination_lease
+            else nullcontext(None)
+        )
+        client = build_opener(ProxyHandler({}), _NoRedirect())
+        req_t0 = time.monotonic()
+        try:
+            with lease_cm:
+                req = Request(
+                    f"http://127.0.0.1:{self.port}/inference/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                timeout = local_deterministic_tools.bounded_timeout(self.timeout)
+                with client.open(req, timeout=timeout) as resp:
+                    if resp.status != 200:
+                        raise ProviderError(f"Magnitude returned HTTP {resp.status}")
+                    raw = resp.read(self.max_response_bytes + 1)
+                req_s = round(time.monotonic() - req_t0, 3)
+        except ide_coordination.LeaseConflict as exc:
+            raise ResourceUnavailableError(f"Local GPU/RAM lease busy: {exc}") from exc
+        except ide_coordination.ResourceBusyError as exc:
+            raise ResourceUnavailableError(f"Local GPU/RAM unavailable for Magnitude: {exc}") from exc
+        except TimeoutError as exc:
+            raise ResourceUnavailableError("Magnitude request timed out") from exc
+        except OSError as exc:
+            if isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower():
+                raise ResourceUnavailableError("Magnitude request timed out") from exc
+            raise ResourceUnavailableError(
+                f"Magnitude loopback API unavailable on 127.0.0.1:{self.port} ({type(exc).__name__}: {str(exc)[:100]})"
+            ) from exc
+
+        if len(raw) > self.max_response_bytes:
+            raise ProviderError("Magnitude response exceeds limit")
+        try:
+            result = json.loads(raw)
+            choice = (result.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            raw_content = str(msg.get("content") or "")
+        except (ValueError, UnicodeDecodeError, IndexError, TypeError) as exc:
+            raise ProviderError("Magnitude response is not valid JSON") from exc
+
+        cleaned, think_info = parse_and_validate_thinking(raw_content)
+        finish = choice.get("finish_reason")
+        done_reason = "stop" if finish == "stop" else ("length" if finish == "length" else "unknown")
+        if think_info.get("thinking_incomplete") or (not cleaned.strip() and raw_content.strip()):
+            done_reason = "incomplete_think"
+        answer = cleaned or raw_content
+        usage = result.get("usage") or {}
+        eval_count = usage.get("completion_tokens")
+        if isinstance(eval_count, int) and eval_count > 0 and req_s > 0.1:
+            self.last_tokens_per_second = round(eval_count / req_s, 2)
+        self.last_request_settings_sha256 = settings_sha
+        self.last_metadata = {
+            "engine": "magnitude",
+            "experimental": True,
+            "model": self.model,
+            "done_reason": done_reason,
+            "eval_count": eval_count if isinstance(eval_count, int) else None,
+            "thinking_present": bool(msg.get("reasoning_content") or think_info.get("thinking_present")),
+            "eval_duration_seconds": req_s,
+            "num_predict": self.max_tokens,
+            "num_ctx": self.num_ctx,
+            "timeout": self.timeout,
+            **({"tokens_per_second": self.last_tokens_per_second} if self.last_tokens_per_second is not None else {}),
+        }
+        return answer

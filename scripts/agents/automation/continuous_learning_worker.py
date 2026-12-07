@@ -53,6 +53,77 @@ TRAINING_PROJECT = "tel99"
 PROACTIVE_STATUSES = ("DONE", "PARTIAL", "PROPOSAL", "NO_USEFUL_TASK")
 FEEDBACK_VALUES = ("accept", "reject", "useful", "not_useful")
 
+ORCHESTRATION_CATEGORY_TARGETS: dict[str, float] = {
+    "learning": 0.40,
+    "production": 0.30,
+    "research": 0.15,
+    "verification": 0.10,
+    "strategy": 0.05,
+}
+
+
+def compute_orchestration_allocation(
+    daily_category_seconds: dict[str, float],
+    *,
+    targets: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Compute current daily time shares, target deficits (40/30/15/10/5), and ordered priority categories."""
+    tgt = dict(targets or ORCHESTRATION_CATEGORY_TARGETS)
+    clean_sec = {
+        k: round(max(0.0, float(daily_category_seconds.get(k) or 0.0)), 2)
+        for k in tgt
+    }
+    total = sum(clean_sec.values())
+    shares = {k: (round(clean_sec[k] / total, 4) if total > 0.0 else 0.0) for k in tgt}
+    deficits = {k: round(tgt[k] - shares[k], 4) for k in tgt}
+    ordered = sorted(tgt.keys(), key=lambda k: (-deficits[k], -tgt[k], k))
+    return {
+        "targets": tgt,
+        "seconds": clean_sec,
+        "total_seconds": round(total, 2),
+        "shares": shares,
+        "deficits": deficits,
+        "priority_order": ordered,
+    }
+
+
+def _make_diverse_critic_call(
+    base_call: Callable[..., str] | None,
+    *,
+    state_root: Path | None = None,
+) -> Callable[..., str] | None:
+    """Wrap a model_call/pinned_model_call so Academy V3 critics automatically exclude the producer's model family."""
+    if base_call is None:
+        return None
+    import inspect
+    from scripts.agents.automation import provider_router
+
+    try:
+        sig = inspect.signature(base_call)
+        params = sig.parameters
+        supports_excl_fam = "exclude_families" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        supports_excl_mod = "exclude_models" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        supports_state = "state_root" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        return None
+    if not (supports_excl_fam or supports_excl_mod):
+        return None
+
+    def _critic(critic_role: str, prompt: str, *, exclude_model: str | None = None) -> str:
+        kwargs: dict[str, Any] = {}
+        if exclude_model:
+            if supports_excl_mod:
+                kwargs["exclude_models"] = (exclude_model,)
+            if supports_excl_fam:
+                fam = provider_router.model_family_for(exclude_model)
+                if fam:
+                    kwargs["exclude_families"] = (fam,)
+        if state_root is not None and supports_state:
+            kwargs["state_root"] = state_root
+        return base_call(critic_role, prompt, **kwargs)
+
+    return _critic
+
 _PERSONAL_PATH_RE = re.compile(
     r"(?:[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s\"']+|[\\/]Users[\\/][^\\/\s\"']+|[\\/]home[\\/][^\\/\s\"']+)",
     re.IGNORECASE,
@@ -1415,8 +1486,18 @@ class ContinuousLearningWorker:
         council_contributions: dict[str, str] = {}
         real_llm_council = model_call is not None
         if real_llm_council:
+            def _council_role_hint(c_role: str) -> str:
+                ctx_block, _ = self._build_cognitive_context_for_practice(
+                    role=c_role,
+                    family="plan" if chosen["domain"] in ("strategy", "governance", "business") else "audit",
+                    objective=f"{chosen['title']} — {chosen['hypothesis']}",
+                    max_chars=420,
+                )
+                return f"\n{ctx_block}\n" if ctx_block else ""
+
             p_analyst = (
-                f"Rôle : {analyst_role} (Analyste).\n"
+                f"Rôle : {analyst_role} (Analyste)."
+                f"{_council_role_hint(analyst_role)}\n"
                 f"Initiative sélectionnée : {chosen['title']}\n"
                 f"Observation autorisée : {chosen['observation']}\n"
                 f"Question de curiosité : {chosen['curiosity_question']}\n"
@@ -1434,7 +1515,8 @@ class ContinuousLearningWorker:
             council_contributions[analyst_role] = analyst_out
 
             p_challenger = (
-                f"Rôle : {challenger_role} (Contradicteur indépendant).\n"
+                f"Rôle : {challenger_role} (Contradicteur indépendant)."
+                f"{_council_role_hint(challenger_role)}\n"
                 f"Analyse reçue de {analyst_role} :\n{analyst_out}\n\n"
                 f"Contre-factuel initial : {chosen['counterfactual']}\n"
                 "Critique cette proposition sans complaisance en français (max 160 mots) : "
@@ -1457,7 +1539,8 @@ class ContinuousLearningWorker:
             council_contributions[challenger_role] = challenger_out
 
             p_coord = (
-                f"Rôle : {coordinator_role} (Coordinateur — Arbitrage & Synthèse).\n"
+                f"Rôle : {coordinator_role} (Coordinateur — Arbitrage & Synthèse)."
+                f"{_council_role_hint(coordinator_role)}\n"
                 f"Proposition ({analyst_role}) :\n{analyst_out}\n\n"
                 f"Critique ({challenger_role}) :\n{challenger_out}\n\n"
                 "Synthétise un plan d'action exécutable en français (max 180 mots) en conservant "
@@ -1828,7 +1911,11 @@ class ContinuousLearningWorker:
         selection_reason = "round_robin"
         if adaptive and (override_role is None or override_family is None or difficulty_level is None):
             hist = self._load_comparable_reserved_receipts()
-            adapt = ie.adaptive_schedule(hist, round_number=round_num + slot_idx)
+            adapt = ie.adaptive_schedule(
+                hist,
+                round_number=round_num + slot_idx,
+                target_role=override_role,
+            )
             if override_role is None:
                 sched_role = adapt["role"]
             if override_family is None:
@@ -2040,6 +2127,93 @@ class ContinuousLearningWorker:
             "deliverable_rel_path": "learning/reserved_eval_receipts.jsonl",
         }
 
+    def _build_cognitive_context_for_practice(
+        self,
+        *,
+        role: str,
+        family: str,
+        objective: str,
+        max_chars: int = 950,
+    ) -> tuple[str, dict[str, Any]]:
+        """Assemble bounded specialized Skill + transversal Codex Skill + verified MemoryStore + FailureLibrary pitfalls.
+
+        Strictly used for NON-RESERVED practice & council phases (NEVER injected into reserved Arm A control!).
+        """
+        from scripts.agents.automation import context_engine, mentor_curriculum
+
+        norm_role = mentor_curriculum.normalize_skill_role(role)
+        role_skill_name = f"tel99-role-{norm_role.replace('_', '-')}"
+        transversal_name = (
+            "tel99-raisonnement-par-contrats"
+            if family in ("audit", "plan", "evidence")
+            else "tel99-local-precision"
+        )
+        parts: list[str] = []
+        meta: dict[str, Any] = {
+            "role_skill": None,
+            "transversal_skill": None,
+            "memory_hits": 0,
+            "failure_pitfalls": 0,
+        }
+        try:
+            r_card = mentor_curriculum.load_role_skill_card(
+                role, max_chars=min(360, max_chars // 2), strip_code_examples=True
+            )
+            if r_card:
+                parts.append(f"[Skill spécialisé {role_skill_name}]\n{r_card}")
+                meta["role_skill"] = role_skill_name
+        except Exception:
+            pass
+        try:
+            t_card = mentor_curriculum.load_transversal_skill_card(
+                transversal_name, max_chars=min(260, max_chars // 3)
+            )
+            if t_card:
+                parts.append(f"[Méthode transversale {transversal_name}]\n{t_card}")
+                meta["transversal_skill"] = transversal_name
+        except Exception:
+            pass
+        if self.memory_root.is_dir():
+            try:
+                idx = context_engine.HybridMemoryIndex(self.memory_root)
+                hits = idx.search(COMMON_PROJECT, f"{family} {norm_role} {objective[:180]}", limit=2, verified_only=True, include_common=True)
+                snips = []
+                for h in hits:
+                    clean_b, flagged = context_engine.sanitize_untrusted_text(f"{h.get('title', '')}: {h.get('body', '')}", max_chars=140)
+                    if not flagged and clean_b:
+                        snips.append(f"- {clean_b}")
+                if snips:
+                    parts.append("[Mémoire vérifiée pertinente]\n" + "\n".join(snips))
+                    meta["memory_hits"] = len(snips)
+            except Exception:
+                pass
+        try:
+            flib = metacognition.FailureLibrary(self.learning_dir, memory_root=self.memory_root)
+            pitfalls: list[str] = []
+            matched_failures = flib.query(
+                None,
+                f"{family} {norm_role} {objective[:140]}",
+                limit=6,
+                include_global=True,
+            ) or flib.query(None, "", limit=6, include_global=True)
+            for f in matched_failures:
+                if not isinstance(f, dict):
+                    continue
+                if f.get("role") == role or family in str(f.get("mission_id") or "") or family in str(f.get("context_summary") or ""):
+                    raw_p = str(f.get("preventive_measure") or f.get("cause") or "").strip()
+                    clean_p, flagged = context_engine.sanitize_untrusted_text(raw_p, max_chars=120)
+                    if not flagged and clean_p and clean_p not in pitfalls:
+                        pitfalls.append(clean_p)
+                if len(pitfalls) >= 2:
+                    break
+            if pitfalls:
+                parts.append("[Pièges récents à éviter]\n- " + "\n- ".join(pitfalls))
+                meta["failure_pitfalls"] = len(pitfalls)
+        except Exception:
+            pass
+        block = "\n\n".join(parts)[:max_chars].strip()
+        return block, meta
+
     def run_pedagogical_learning_cycle(
         self,
         *,
@@ -2072,7 +2246,11 @@ class ContinuousLearningWorker:
         selection_reason = "round_robin"
         if adaptive and (role is None or family is None or difficulty_level is None):
             hist = self._load_comparable_reserved_receipts()
-            adapt = ie.adaptive_schedule(hist, round_number=round_num + slot_idx)
+            adapt = ie.adaptive_schedule(
+                hist,
+                round_number=round_num + slot_idx,
+                target_role=role,
+            )
             if role is None:
                 sched_role = adapt["role"]
             if family is None:
@@ -2089,14 +2267,22 @@ class ContinuousLearningWorker:
         practice_prompt = practice_items[(round_num + slot_idx) % len(practice_items)]
 
         # 1. Distinct practice exercise (NEVER touches reserved cases or answers!)
+        # Actively exploits specialized Skill, transversal Codex Skill, verified MemoryStore & FailureLibrary pitfalls.
+        cognitive_block, cognitive_meta = self._build_cognitive_context_for_practice(
+            role=target_role,
+            family=target_family,
+            objective=practice_prompt,
+            max_chars=1100 if os.environ.get("TEL99_STATION_RTX") == "1" else 650,
+        )
         practice_produced = False
         practice_cause = "none"
         practice_model = None
         practice_reply = ""
         try:
+            cog_prefix = f"{cognitive_block}\n\n" if cognitive_block else ""
             raw_prac = model_call(
                 target_role,
-                f"Exercice d'entraînement ({target_family}, niveau L{eff_level}, distinct de toute évaluation réservée) : {practice_prompt}\n"
+                f"{cog_prefix}Exercice d'entraînement ({target_family}, niveau L{eff_level}, distinct de toute évaluation réservée) : {practice_prompt}\n"
                 "Réponds de façon concise et rigoureuse (max 12 lignes) en couvrant 4 points : "
                 "1) contrat et bornes exactes, 2) étapes générales vérifiables, "
                 "3) un angle mort ou risque silencieux non explicitement demandé, "
@@ -2281,6 +2467,7 @@ class ContinuousLearningWorker:
             "family": target_family,
             "difficulty_level": eff_level,
             "selection_reason": selection_reason,
+            "cognitive_context_used": cognitive_meta,
             "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
             "practice_ok": practice_ok,
             "critique_structured": critique_structured,
@@ -3245,6 +3432,8 @@ class ContinuousLearningWorker:
         trigger: str = "autonomous_session",
         model_call: Callable[[str, str], str] | None = None,
         pinned_model_call: Callable[..., str] | None = None,
+        critic_model_call: Callable[..., str] | None = None,
+        academy_v3_adaptive: bool = True,
         probe_engines: bool = True,
         build_queued_projects: bool = True,
         radar_source: Path | None = None,
@@ -3261,7 +3450,8 @@ class ContinuousLearningWorker:
                     max_initiatives=max_initiatives, trigger=trigger, model_call=model_call,
                     probe_engines=probe_engines, build_queued_projects=build_queued_projects,
                     radar_source=radar_source, radar_collector=radar_collector, stop_at=stop_at,
-                    pinned_model_call=pinned_model_call,
+                    pinned_model_call=pinned_model_call, critic_model_call=critic_model_call,
+                    academy_v3_adaptive=academy_v3_adaptive,
                 )
         except Blocked:
             return {"ok": False, "stop_reason": "autonomous_session_lock_busy"}
@@ -3269,18 +3459,17 @@ class ContinuousLearningWorker:
     def _run_autonomous_session(
         self, *, authorized_snapshot, max_minutes, max_initiatives,
         trigger, model_call, probe_engines, build_queued_projects, radar_source, radar_collector, stop_at,
-        pinned_model_call=None,
+        pinned_model_call=None, critic_model_call=None, academy_v3_adaptive: bool = True,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         started_iso = _now_iso()
         today_key = datetime.now(timezone.utc).date().isoformat()
-        daily_targets = {
-            "learning": 0.40,
-            "production": 0.30,
-            "research": 0.15,
-            "verification": 0.10,
-            "strategy": 0.05,
-        }
+        daily_targets = dict(ORCHESTRATION_CATEGORY_TARGETS)
+        effective_critic_call = (
+            critic_model_call
+            if critic_model_call is not None
+            else _make_diverse_critic_call(pinned_model_call, state_root=self.state_root)
+        )
 
         def _classify_category(mode: str, item: dict[str, Any] | None = None) -> str:
             if mode in ("learning_evolution", "learning_reserved_eval", "learning_g6"):
@@ -3295,10 +3484,10 @@ class ContinuousLearningWorker:
                     return "production"
                 if dom == "learning_evolution":
                     return "learning"
-                if dom in ("strategy", "governance"):
+                if dom in ("strategy", "governance", "business", "entrepreneurship"):
                     return "strategy"
                 txt = f"{item.get('title') or ''} {item.get('objective') or ''}".lower()
-                if any(tok in txt for tok in ("stratég", "offre de services", "décision collective", "gouvernance", "priorit", "rentabilité")):
+                if any(tok in txt for tok in ("stratég", "offre de services", "décision collective", "gouvernance", "priorit", "rentabilité", "business", "entrepreneur")):
                     return "strategy"
             return "research"
 
@@ -3815,24 +4004,28 @@ class ContinuousLearningWorker:
                     eligible = [x for x in eligible if x.get("source") == "owner"]
                 resume_id = (resume_pending or {}).get("id")
 
-                # Interleave bounded unseen reserved learning (12-role rotation) & evolution with real model_call
-                # in multi-action sessions so long projects never starve learning/verification across the day.
+                # Interleave Academy V3 (adaptive L1->L4, fair 12-role rotation, cross-family critic, 4D retention)
+                # honoring the 40% learning target so long projects never starve cognitive progression across the day.
                 rem_budget_s = max(0.0, stop_at - time.monotonic())
                 has_pending_known_learning = any(x["id"] in learning_missions.MISSION_IDS for x in eligible)
+                learning_interleave_cap = max(1, int(round(cap_init * daily_targets["learning"])))
                 if (
                     cap_init >= 2
                     and model_call is not None
                     and not resume_id
-                    and reserved_eval_slots_done < 1
+                    and reserved_eval_slots_done < learning_interleave_cap
                     and rem_budget_s >= 120.0
                     and (not has_pending_known_learning or _category_deficit("learning") > 0.15)
-                    and (len(actions_log) >= 1 or not eligible or _category_deficit("learning") >= 0.25)
+                    and (
+                        (reserved_eval_slots_done == 0 and (len(actions_log) >= 1 or not eligible or _category_deficit("learning") >= 0.25))
+                        or (reserved_eval_slots_done > 0 and _category_deficit("learning") >= 0.15 and not owner_ready)
+                    )
                 ):
                     reserved_eval_slots_done += 1
                     _begin_action("learning_reserved_eval")
                     _update_live_status(
-                        self.state_root, active=True, status="RUNNING", agent="tel99-academy/12-roles",
-                        role="evaluation", model="router-auto", mission="Épreuve réservée inédite (rotation 12 rôles)",
+                        self.state_root, active=True, status="RUNNING", agent="tel99-academy-v3/12-roles",
+                        role="evaluation", model="router-auto", mission="Academy V3 adaptatif (rotation 12 rôles + critique multi-familles)",
                         started_at=started_iso, started_monotonic=t0,
                         deliverables=files_produced, lessons_learned=lessons_learned,
                     )
@@ -3842,7 +4035,11 @@ class ContinuousLearningWorker:
                         )
                         if res_eval is None:
                             res_eval = self.run_pedagogical_learning_cycle(
-                                model_call=model_call, pinned_model_call=pinned_model_call,
+                                model_call=model_call,
+                                pinned_model_call=pinned_model_call,
+                                critic_model_call=effective_critic_call,
+                                adaptive=academy_v3_adaptive,
+                                run_due_retention=False,
                             )
                     except Exception as exc:
                         if _is_critical_session_error(exc):
@@ -3854,6 +4051,7 @@ class ContinuousLearningWorker:
                         )
                         _record_action({
                             "mode": "learning_reserved_eval",
+                            "academy_v3": bool(academy_v3_adaptive),
                             "ok": False,
                             "comparable_pair": False,
                             "transport_errors": 1,
@@ -3863,16 +4061,23 @@ class ContinuousLearningWorker:
                         did_work = True
                         continue
                     is_comp = bool(res_eval.get("comparable_pair"))
+                    ped_row = res_eval.get("pedagogical_cycle") if isinstance(res_eval.get("pedagogical_cycle"), dict) else {}
                     _record_action({
                         "mode": "learning_reserved_eval",
+                        "academy_v3": bool(academy_v3_adaptive),
                         "ok": bool(res_eval.get("ok")),
                         "role": res_eval.get("role") if is_comp else None,
                         "attempted_role": res_eval.get("role"),
                         "family": res_eval.get("family"),
+                        "difficulty_level": ped_row.get("difficulty_level") or res_eval.get("difficulty_level"),
+                        "selection_reason": ped_row.get("selection_reason") or res_eval.get("selection_reason"),
+                        "model_diversity_achieved": bool(ped_row.get("model_diversity_achieved")),
+                        "cognitive_context_used": ped_row.get("cognitive_context_used"),
                         "case_id": res_eval.get("case_id"),
                         "paired_model": bool(res_eval.get("paired_model")),
                         "comparable_pair": is_comp,
                         "transport_errors": int(res_eval.get("transport_errors") or 0),
+                        "already_competent": bool(res_eval.get("already_competent")),
                         "observed_gain": bool(res_eval.get("observed_gain")),
                         "regression": bool(res_eval.get("regression")),
                         "acquisition_verified": bool(res_eval.get("acquisition_verified")),
@@ -4263,30 +4468,43 @@ class ContinuousLearningWorker:
                             )
                             if res_extra is None:
                                 res_extra = self.run_pedagogical_learning_cycle(
-                                    model_call=model_call, pinned_model_call=pinned_model_call,
+                                    model_call=model_call,
+                                    pinned_model_call=pinned_model_call,
+                                    critic_model_call=effective_critic_call,
+                                    adaptive=academy_v3_adaptive,
+                                    run_due_retention=False,
                                 )
                         except Exception as exc:
                             if _is_critical_session_error(exc):
                                 raise
                             err_txt = f"{type(exc).__name__}: {str(exc)[:180]}"
                             _record_action({
-                                "mode": "learning_reserved_eval", "ok": False,
+                                "mode": "learning_reserved_eval",
+                                "academy_v3": bool(academy_v3_adaptive),
+                                "ok": False,
                                 "comparable_pair": False, "transport_errors": 1, "error": err_txt,
                             })
                             consecutive_failures += 1
                             did_work = True
                             continue
                         is_comp_ex = bool(res_extra.get("comparable_pair"))
+                        ped_ex = res_extra.get("pedagogical_cycle") if isinstance(res_extra.get("pedagogical_cycle"), dict) else {}
                         _record_action({
                             "mode": "learning_reserved_eval",
+                            "academy_v3": bool(academy_v3_adaptive),
                             "ok": bool(res_extra.get("ok")),
                             "role": res_extra.get("role") if is_comp_ex else None,
                             "attempted_role": res_extra.get("role"),
                             "family": res_extra.get("family"),
+                            "difficulty_level": ped_ex.get("difficulty_level") or res_extra.get("difficulty_level"),
+                            "selection_reason": ped_ex.get("selection_reason") or res_extra.get("selection_reason"),
+                            "model_diversity_achieved": bool(ped_ex.get("model_diversity_achieved")),
+                            "cognitive_context_used": ped_ex.get("cognitive_context_used"),
                             "case_id": res_extra.get("case_id"),
                             "paired_model": bool(res_extra.get("paired_model")),
                             "comparable_pair": is_comp_ex,
                             "transport_errors": int(res_extra.get("transport_errors") or 0),
+                            "already_competent": bool(res_extra.get("already_competent")),
                             "observed_gain": bool(res_extra.get("observed_gain")),
                             "regression": bool(res_extra.get("regression")),
                             "acquisition_verified": bool(res_extra.get("acquisition_verified")),
@@ -4759,6 +4977,10 @@ def main(argv: list[str] | None = None) -> int:
         except local_deterministic_tools.SessionDeadlineReached:
             print(json.dumps({"ok": True, "stop_reason": "time_budget_exhausted_during_preflight"}))
             return 0
+        def _cli_pinned_call(role: str, prompt: str, **kw: Any) -> str:
+            kw.setdefault("state_root", args.state_root)
+            return _ollama_model_call(role, prompt, **kw)
+
         res = worker.run_autonomous_session(
             authorized_snapshot=snap,
             max_minutes=args.minutes,
@@ -4767,8 +4989,9 @@ def main(argv: list[str] | None = None) -> int:
             radar_collector=None if args.no_llm else technology_watch.collect_release_batch,
             stop_at=deadline,
             trigger=args.trigger,
-            model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model)),
-            pinned_model_call=None if args.no_llm else _ollama_model_call,
+            model_call=None if args.no_llm else (lambda role, prompt: _ollama_model_call(role, prompt, model=args.model, state_root=args.state_root)),
+            pinned_model_call=None if args.no_llm else _cli_pinned_call,
+            academy_v3_adaptive=True,
             probe_engines=not args.no_llm,
             build_queued_projects=not args.no_llm,
         )

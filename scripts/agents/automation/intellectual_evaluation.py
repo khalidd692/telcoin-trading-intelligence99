@@ -940,6 +940,7 @@ def adaptive_schedule(
     competency_gaps: dict[str, list[str]] | None = None,
     max_level: int = 4,
     round_number: int = 0,
+    target_role: str | None = None,
 ) -> dict:
     """Select the highest-leverage (role, family, difficulty_level) slot instead of repeating mastered L1 tasks.
 
@@ -963,10 +964,14 @@ def adaptive_schedule(
         for r in roles
         for f in FAMILIES
     }
+    role_attempts: dict[str, int] = {r: 0 for r in roles}
+    last_role: str | None = None
     for row in receipts:
         if not isinstance(row, dict) or not row.get("comparable_pair"):
             continue
-        key = (str(row.get("role") or ""), str(row.get("family") or ""))
+        role_name = str(row.get("role") or "")
+        fam_name = str(row.get("family") or "")
+        key = (role_name, fam_name)
         if key not in stats:
             continue
         st = stats[key]
@@ -974,6 +979,8 @@ def adaptive_schedule(
         ctrl_ok = bool((row.get("control") or {}).get("ok"))
         reg = bool(row.get("regression"))
         st["attempts"] += 1
+        role_attempts[role_name] += 1
+        last_role = role_name
         st["last_at"] = str(row.get("at") or "")
         if ctrl_ok:
             st["baseline_passes"] += 1
@@ -992,9 +999,21 @@ def adaptive_schedule(
             st["consec_unassisted_at_level"] = 1 if (ctrl_ok and not reg) else 0
 
     gap_map = competency_gaps or {}
-    scored: list[tuple[float, int, str, str, int, str]] = []
+    effective_target_role = target_role if (target_role is not None and target_role in role_attempts) else None
+    min_role_attempts = min(role_attempts.values()) if role_attempts else 0
+    n_roles = max(1, len(roles))
+    n_fams = max(1, len(FAMILIES))
+    role_offset = int(round_number) % n_roles
+    fam_offset = (int(round_number) // n_roles) % n_fams
+
+    scored: list[tuple[float, int, str, str, int, str, int, int]] = []
     for r_idx, role in enumerate(roles):
+        if effective_target_role is not None and role != effective_target_role:
+            continue
         role_gaps = {str(g).lower() for g in (gap_map.get(role) or [])}
+        r_att = role_attempts[role]
+        excess = max(0, r_att - min_role_attempts)
+        role_rot = (r_idx - role_offset) % n_roles
         for f_idx, fam in enumerate(FAMILIES):
             st = stats[(role, fam)]
             attempts = st["attempts"]
@@ -1024,11 +1043,21 @@ def adaptive_schedule(
                 reason = "frontier_L4_maintenance"
             if fam in role_gaps:
                 priority += 1.0
-            # Light deterministic rotation tie-breaker so all 12 roles get fair turns
-            tie = (r_idx * 7 + f_idx * 3 + round_number) % 60
-            scored.append((priority, -attempts, role, fam, lvl, reason if tie >= 0 else reason))
+            # Anti-starvation fairness across all 12 roles while preserving immediate regression remediation
+            if effective_target_role is None and excess > 0:
+                if reason == "recent_regression_remediation":
+                    if excess >= 2:
+                        priority -= min(2.0, 0.65 * (excess - 1))
+                else:
+                    priority -= min(1.5, 0.75 * excess)
+                    if role == last_role:
+                        priority -= 0.35
+            # Exact uniform 12-role x 5-family deterministic rotation tie-breaker (zero alphabetical bias)
+            fam_rot = (f_idx - fam_offset) % n_fams
+            tie = role_rot * n_fams + fam_rot
+            scored.append((priority, attempts, role, fam, lvl, reason, tie, r_att))
 
-    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+    scored.sort(key=lambda item: (-round(item[0], 4), item[7], item[1], item[6], item[2], item[3]))
     top = scored[0]
     return {
         "role": top[2],
@@ -1036,6 +1065,9 @@ def adaptive_schedule(
         "difficulty_level": top[4],
         "priority": round(top[0], 3),
         "reason": top[5],
+        "rotation_tie": top[6],
+        "role_attempts": top[7],
+        "min_role_attempts": min_role_attempts,
         "mastery_summary": {
             f"{r}:{f}": {"level": s["level"], "attempts": s["attempts"], "baseline_passes": s["baseline_passes"], "regressions": s["regressions"]}
             for (r, f), s in stats.items()

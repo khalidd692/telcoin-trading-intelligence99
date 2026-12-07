@@ -894,8 +894,22 @@ def local_inference_lease(
                         reclaimed_actions.append(f"unloaded_ollama:{','.join(unloaded)}")
                         snap = probe_local_engines(state_root=root, ollama_port=ollama_port, llama_port=llama_port)
                         avail_mib = snap.get("available_memory_mib")
-            elif clean_engine in ("llama-server", "llama-cpp"):
-                model_is_resident = bool(llama_info.get("alive"))
+            elif clean_engine in ("llama-server", "llama-cpp", "llama.cpp", "magnitude"):
+                model_is_resident = bool(clean_engine != "magnitude" and llama_info.get("alive"))
+                if clean_engine == "magnitude":
+                    while llama_info.get("alive") and llama_info.get("processing"):
+                        if time.monotonic() >= deadline:
+                            raise ResourceBusyError("llama-server is actively processing on port 8080")
+                        time.sleep(min(max(poll_interval, 2.0), max(0.1, deadline - time.monotonic())))
+                        snap = probe_local_engines(state_root=root, ollama_port=ollama_port, llama_port=llama_port)
+                        avail_mib = snap.get("available_memory_mib")
+                        llama_info = snap.get("llama_server") or {}
+                    if llama_info.get("alive") and not llama_info.get("processing") and auto_reclaim_idle:
+                        stopped = stop_idle_llama_server(state_root=root, llama_port=llama_port)
+                        if stopped.get("stopped"):
+                            reclaimed_actions.append(f"stopped_idle_llama_server:pid={stopped.get('pid')}")
+                            snap = probe_local_engines(state_root=root, ollama_port=ollama_port, llama_port=llama_port)
+                            avail_mib = snap.get("available_memory_mib")
                 if ollama_loaded and auto_reclaim_idle:
                     unloaded = unload_ollama_models(ollama_loaded, ollama_port=ollama_port)
                     if unloaded:

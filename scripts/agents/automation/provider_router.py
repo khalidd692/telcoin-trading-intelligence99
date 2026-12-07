@@ -31,8 +31,12 @@ from scripts.agents.automation.antigravity_sdk_backend import (
 )
 from scripts.agents.automation.ollama_native import (
     LlamaCppNativeProvider,
+    MAGNITUDE_DEFAULT_PORT,
+    MAGNITUDE_EXPERIMENTAL_LIMITS,
+    MagnitudeNativeProvider,
     OllamaNativeProvider,
     discover_local_llamacpp_engine,
+    discover_local_magnitude_engine,
 )
 from scripts.agents.intelligence import catalog
 from scripts.agents.native.provider import ProviderError
@@ -594,8 +598,10 @@ def model_family_for(model_id_or_served: str | None) -> str:
                 return tag.split(":", 1)[1]
         return spec.id.split("/")[-1].split("-")[0].lower()
     low = raw.lower()
-    for fam in ("qwen4", "qwen3.6", "qwen35", "gemma4", "inkling", "bonsai", "nemotron", "ministral", "deepseek", "mimo"):
+    for fam in ("qwen3.8", "qwen38", "qwen4", "qwen3.6", "qwen35", "gemma4", "inkling", "bonsai", "nemotron", "ministral", "deepseek", "mimo"):
         if fam in low:
+            if fam in ("qwen3.8", "qwen38"):
+                return "qwen38"
             return "qwen35" if fam == "qwen3.6" else fam
     return low.split(":")[0]
 
@@ -1243,10 +1249,66 @@ def _probe_openrouter(*, budget_ledger: CloudBudgetLedger | None = None) -> dict
         }
 
 
+def _probe_magnitude(*, port: int = MAGNITUDE_DEFAULT_PORT, probe_http: bool = True) -> dict:
+    """Read-only probe of local Magnitude experimental provider (Qwen3.8 176B, zero downloads, opt-in only)."""
+    inv = discover_local_magnitude_engine(probe_http=probe_http, port=port, timeout=1.0)
+    opt_in = bool(inv.get("experimental_opt_in_env"))
+    served_live = set(inv.get("served_models") or [])
+    models: list[dict] = []
+    for spec in catalog.MODEL_CATALOG:
+        if spec.provider != "magnitude" or not (spec.is_local and spec.is_free):
+            continue
+        matched_served = next((sid for sid in spec.served_ids if sid in served_live), None)
+        if matched_served is None and served_live:
+            matched_served = next((m for m in inv.get("served_models") or [] if "qwen3.8" in m.lower() or "qwen38" in m.lower()), None)
+        if matched_served is not None:
+            models.append({
+                "id": spec.id,
+                "served_model": matched_served,
+                "provider": "magnitude",
+                "billing_class": BILLING_LOCAL_FREE,
+                "role_tier": "hard_only",
+                "effort_tier": "high",
+                "quality_prior": spec.quality_prior,
+                "latency_tier": spec.latency_tier,
+                "context_tokens": spec.context_tokens,
+                "supports_tools": spec.supports_tools,
+                "experimental": True,
+                "budgets": dict(MAGNITUDE_EXPERIMENTAL_LIMITS),
+            })
+    available = bool(opt_in and inv.get("service_reachable") and models)
+    if not inv.get("cli_available") and inv.get("local_qwen38_shards_count", 0) == 0:
+        reason = "magnitude CLI and local Qwen3.8 shards not found"
+    elif not opt_in:
+        reason = "experimental opt-in disabled (set TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL=1 to enable routing)"
+    elif not inv.get("service_reachable"):
+        reason = f"magnitude loopback service not running on 127.0.0.1:{int(port)}"
+    elif not models:
+        reason = "magnitude service reachable but no approved Qwen3.8 176B model loaded"
+    else:
+        reason = "ready (experimental opt-in, exclusive GPU lease enforced)"
+    return {
+        "provider": "magnitude",
+        "billing_class": BILLING_LOCAL_FREE,
+        "experimental": True,
+        "enabled": opt_in,
+        "available": available,
+        "quota_status": "local_free_bounded_experimental" if available else "experimental_inactive",
+        "reason": reason,
+        "cli_available": bool(inv.get("cli_available")),
+        "local_qwen38_shards_count": int(inv.get("local_qwen38_shards_count") or 0),
+        "service_reachable": bool(inv.get("service_reachable")),
+        "endpoint_base": inv.get("endpoint_base"),
+        "budgets": dict(MAGNITUDE_EXPERIMENTAL_LIMITS),
+        "models": models,
+    }
+
+
 def probe_all_providers(*, probes: dict | None = None) -> dict:
     """Inspect all configured model/CLI providers in read-only mode."""
     p = probes or {}
     ollama = p["ollama"]() if "ollama" in p else _probe_ollama()
+    magnitude = p["magnitude"]() if "magnitude" in p else _probe_magnitude()
     groq = p["groq"]() if "groq" in p else _probe_groq()
     openrouter = p["openrouter"]() if "openrouter" in p else _probe_openrouter()
     codex = p["codex"]() if "codex" in p else _probe_codex()
@@ -1266,6 +1328,7 @@ def probe_all_providers(*, probes: dict | None = None) -> dict:
         "sdk_backend": probe_sdk_backend(),
         "providers": {
             "ollama": ollama,
+            "magnitude": magnitude,
             "groq": groq,
             "openrouter": openrouter,
             "codex": codex,
@@ -1292,7 +1355,8 @@ def _quality_score(model: dict, measured_quality: dict[str, float] | None) -> fl
 
 def select_executor(task_kind: str = "code", *, difficulty: str = "medium",
                     confidential: bool = True, allow_subscription_cli: bool = False,
-                    allow_free_cloud: bool = False, is_repair: bool = False,
+                    allow_free_cloud: bool = False, allow_experimental_magnitude: bool = False,
+                    is_repair: bool = False,
                     measured_quality: dict | None = None,
                     preferred_provider: str | None = None,
                     exclude: tuple[str, ...] | list[str] = (),
@@ -1303,11 +1367,19 @@ def select_executor(task_kind: str = "code", *, difficulty: str = "medium",
     excluded = set(exclude)
     candidates: list[dict] = []
     rejected: list[dict] = []
+    mag_allowed = bool(allow_experimental_magnitude or os.environ.get("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL") == "1")
 
     min_quality = {"easy": 0.30, "medium": 0.50, "hard": 0.65}.get(difficulty, 0.50)
 
     for pname, pinfo in providers.items():
         bclass = pinfo.get("billing_class")
+        if pname == "magnitude":
+            if not mag_allowed:
+                rejected.append({"provider": pname, "reason": "experimental Magnitude requires allow_experimental_magnitude=True or TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL=1"})
+                continue
+            if difficulty != "hard" and preferred_provider != "magnitude":
+                rejected.append({"provider": pname, "reason": "experimental Qwen3.8 176B reserved for difficulty=hard or explicit preferred_provider='magnitude'"})
+                continue
         if not pinfo.get("available"):
             rejected.append({"provider": pname, "reason": pinfo.get("reason") or pinfo.get("quota_status")})
             continue
@@ -1365,6 +1437,7 @@ def select_executor(task_kind: str = "code", *, difficulty: str = "medium",
                 role_bonus = 0.18
             score = round(3.0 * q + local_bonus + cloud_bonus + latency_bonus + pref_bonus + role_bonus, 4)
             candidates.append({
+                "provider": pname,
                 **model,
                 "billing_class": bclass,
                 "effective_quality": q,
@@ -1404,6 +1477,41 @@ class LlamaCppAdapter:
         self.model = model
         self._provider = LlamaCppNativeProvider(
             model=model, timeout=timeout, max_tokens=max_tokens, num_ctx=num_ctx,
+        )
+
+    @property
+    def last_metadata(self) -> dict:
+        return dict(self._provider.last_metadata)
+
+    def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
+        return self._provider.complete(system=system, prompt=prompt, response_format=response_format)
+
+
+class MagnitudeAdapter:
+    """Experimental opt-in adapter for local Magnitude Qwen3.8 176B under bounded budgets & exclusive GPU CAS lease."""
+
+    def __init__(
+        self,
+        model: str = "Qwen3.8-Flash-Next-GSQ-RCO-Q2_0",
+        *,
+        timeout: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_timeout"],
+        max_tokens: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_max_tokens"],
+        num_ctx: int = MAGNITUDE_EXPERIMENTAL_LIMITS["default_num_ctx"],
+        port: int = MAGNITUDE_DEFAULT_PORT,
+        experimental_opt_in: bool = False,
+        coordination_state_root: Path | str | None = None,
+        priority: str = "background",
+    ):
+        self.model = model
+        self._provider = MagnitudeNativeProvider(
+            model=model,
+            timeout=timeout,
+            max_tokens=max_tokens,
+            num_ctx=num_ctx,
+            port=port,
+            experimental_opt_in=experimental_opt_in,
+            coordination_state_root=coordination_state_root,
+            priority=priority,
         )
 
     @property
@@ -1760,7 +1868,8 @@ class OpenAICompatFreeCloudAdapter:
 
 
 def build_adapter(selection: dict, *, allow_subscription_cli: bool = False,
-                  allow_free_cloud: bool = False, confidential: bool = True,
+                  allow_free_cloud: bool = False, allow_experimental_magnitude: bool = False,
+                  confidential: bool = True,
                   use_sdk_backend: bool = False, fallback_ollama_model: str | None = "gemma4:e4b-tel99-8k"):
     """Instantiate an authorized adapter from a router selection."""
     if not isinstance(selection, dict) or not selection.get("provider"):
@@ -1773,6 +1882,13 @@ def build_adapter(selection: dict, *, allow_subscription_cli: bool = False,
         return OllamaAdapter(model=model)
     if provider == "llama.cpp":
         return LlamaCppAdapter(model=model)
+    if provider == "magnitude":
+        opt_in = bool(allow_experimental_magnitude or os.environ.get("TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL") == "1")
+        if not opt_in:
+            raise PermissionError(
+                "experimental Magnitude provider requires allow_experimental_magnitude=True or TEL99_ENABLE_MAGNITUDE_EXPERIMENTAL=1"
+            )
+        return MagnitudeAdapter(model=model, experimental_opt_in=True)
     if provider in ("groq", "openrouter"):
         if not allow_free_cloud or confidential:
             raise PermissionError(f"free cloud provider {provider!r} requires allow_free_cloud=True and confidential=False")
