@@ -5,6 +5,7 @@ from collections import Counter
 import graphlib
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -122,7 +123,8 @@ def _comparison(state_root: Path, project: tuple[str, str, str, str], test_code:
 def _safe_code(text: str) -> str:
     code = ollama_native.extract_code_block(text)
     result = tools.static_security_and_syntax_precheck(code, kind="python")
-    if not result["ok"] or len(code) > 8000 or not tools.detect_secret_leak(code)["safe"]:
+    max_code_chars = 32000 if os.environ.get("TEL99_STATION_RTX") == "1" else 16000
+    if not result["ok"] or len(code) > max_code_chars or not tools.detect_secret_leak(code)["safe"]:
         return ""
     return result["cleaned"]
 

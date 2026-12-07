@@ -95,8 +95,8 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                 req_a = opener.requests[idx]
                 req_b = opener.requests[idx + 1]
                 self.assertEqual(req_a["url"], "http://127.0.0.1:11434/api/generate")
-                # Must NEVER fall back to agent_text / 4096 (and must scale L1 to 8192 rather than flat 12288!)
-                self.assertEqual(req_a["body"]["options"]["num_predict"], 8192)
+                # Must NEVER fall back to agent_text / 4096 (L1 calibrated to 9216 on RTX, L2..L4 -> 12288)
+                self.assertEqual(req_a["body"]["options"]["num_predict"], 9216)
                 self.assertEqual(req_a["body"]["options"]["num_ctx"], 16384)
                 self.assertEqual(req_a["body"]["think"], "medium")
                 # Strict A/B comparability: Arm A and Arm B transmit identical engine budgets
@@ -114,9 +114,9 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
                 self.assertLessEqual(plan["max_tokens"], 12288)
             self.assertEqual(
                 [tr_budgets[l]["max_tokens"] for l in (1, 2, 3, 4)],
-                [8192, 9216, 10752, 12288],
+                [9216, 12288, 12288, 12288],
             )
-            self.assertEqual([tr_budgets[l]["num_ctx"] for l in (1, 2, 3, 4)], [16384, 16384, 32768, 32768])
+            self.assertEqual([tr_budgets[l]["num_ctx"] for l in (1, 2, 3, 4)], [16384, 32768, 32768, 32768])
             self.assertEqual([tr_budgets[l]["think"] for l in (1, 2, 3, 4)], ["medium", "medium", "high", "high"])
 
             # Verify L4 transmits 12288 & 32768 & think='high' directly to Ollama HTTP payload + last_metadata
@@ -169,8 +169,8 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
             c_plan = academy_night_rtx.classify_academy_prompt(critique_p, model=model)
             j1_plan = academy_night_rtx.classify_academy_prompt(ev_l1_prompt, model=model)
             j4_plan = academy_night_rtx.classify_academy_prompt(ev_l4_prompt, model=model)
-            self.assertEqual((p_plan["task_profile"], p_plan["max_tokens"], p_plan["num_ctx"], p_plan["think"]), ("agent_text", 1024, 8192, False))
-            self.assertEqual((c_plan["task_profile"], c_plan["max_tokens"], c_plan["num_ctx"], c_plan["think"]), ("agent_text", 1024, 8192, False))
+            self.assertEqual((p_plan["task_profile"], p_plan["max_tokens"], p_plan["num_ctx"], p_plan["think"]), ("agent_text", 1536, 8192, False))
+            self.assertEqual((c_plan["task_profile"], c_plan["max_tokens"], c_plan["num_ctx"], c_plan["think"]), ("agent_text", 1536, 8192, False))
             self.assertIsInstance(c_plan["response_format"], dict)
             self.assertEqual((j1_plan["task_profile"], j1_plan["max_tokens"], j1_plan["num_ctx"], j1_plan["think"]), ("agent_text", 1536, 8192, "low"))
             self.assertEqual((j4_plan["task_profile"], j4_plan["max_tokens"], j4_plan["num_ctx"], j4_plan["think"]), ("agent_text", 4096, 16384, "high"))
@@ -181,10 +181,14 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
             ctr_plan = ollama_native.plan_academy_inference_budget(codex_tr, model=model)
             cnum_plan = ollama_native.plan_academy_inference_budget(codex_num, model=model)
             self.assertEqual(ctr_plan["task_profile"], "academy_test_repair")
-            self.assertEqual(ctr_plan["max_tokens"], 9216)
+            self.assertEqual(ctr_plan["max_tokens"], 12288)
             self.assertEqual(cnum_plan["task_profile"], "agent_text")
             self.assertTrue(cnum_plan["coding"])
-            self.assertEqual(cnum_plan["max_tokens"], 3840)
+            self.assertEqual(cnum_plan["max_tokens"], 4096)
+            self.assertEqual(cnum_plan["think"], "low")
+            # Gemma4 full-thinking JSON L2 gets 4096 headroom so plan/a never truncates at 2560
+            gemma_plan = ollama_native.plan_academy_inference_budget(frozen_cases.prompt("plan/a"), model="gemma4:26b-a4b-it-qat")
+            self.assertEqual(gemma_plan["max_tokens"], 4096)
 
             # 5. Persisted measured tok/s dynamically tunes timeout (slower model -> longer timeout)
             slow_dir = Path(tmp) / "slow"
@@ -263,13 +267,18 @@ class LiveNocturnalBugReplayTests(unittest.TestCase):
 
             self.assertEqual(len(e2e_opener.requests), 4)
             prac_b, crit_b, arm1_b, arm2_b = [r["body"] for r in e2e_opener.requests]
-            # Practice & Critique stay tightly bounded (1024 / 8192 / think=False)
-            self.assertEqual((prac_b["options"]["num_predict"], prac_b["options"]["num_ctx"], prac_b["think"]), (1024, 8192, False))
-            self.assertEqual((crit_b["options"]["num_predict"], crit_b["options"]["num_ctx"], crit_b["think"]), (1024, 8192, False))
+            # Practice & Critique stay tightly bounded (1536 / 8192 / think=False)
+            self.assertEqual((prac_b["options"]["num_predict"], prac_b["options"]["num_ctx"], prac_b["think"]), (1536, 8192, False))
+            self.assertEqual((crit_b["options"]["num_predict"], crit_b["options"]["num_ctx"], crit_b["think"]), (1536, 8192, False))
             self.assertIsInstance(crit_b.get("format"), dict)
-            # Both Arm A and Arm B get exact L1 academy_test_repair budget (8192 / 16384 / think='medium') with A/B parity
-            self.assertEqual((arm1_b["options"]["num_predict"], arm1_b["options"]["num_ctx"], arm1_b["think"]), (8192, 16384, "medium"))
-            self.assertEqual((arm2_b["options"]["num_predict"], arm2_b["options"]["num_ctx"], arm2_b["think"]), (8192, 16384, "medium"))
+            # Both Arm A and Arm B get exact L1 academy_test_repair budget (9216 / 16384 / think='medium') with A/B parity
+            self.assertEqual((arm1_b["options"]["num_predict"], arm1_b["options"]["num_ctx"], arm1_b["think"]), (9216, 16384, "medium"))
+            self.assertEqual((arm2_b["options"]["num_predict"], arm2_b["options"]["num_ctx"], arm2_b["think"]), (9216, 16384, "medium"))
+            # Intra-pair throughput EMA freeze guarantees request_parity == "matched" even when Arm A persists new tok/s!
+            rec_lines = (w.learning_dir / "reserved_eval_receipts.jsonl").read_text(encoding="utf-8").splitlines()
+            last_rec = json.loads(rec_lines[-1])
+            self.assertEqual(last_rec["request_parity"], "matched")
+            self.assertTrue(last_rec["comparable_pair"])
 
     def test_long_practice_reply_not_truncated_and_unverified_critiques_never_poison_memory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

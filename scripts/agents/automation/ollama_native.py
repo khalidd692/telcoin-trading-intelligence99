@@ -6,6 +6,7 @@ completion; the separate Docker verifier decides whether to accept it.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -44,6 +45,12 @@ if os.environ.get("TEL99_STATION_RTX") == "1":
     TASK_PROFILE_LIMITS["academy_test_repair"] = (12288, 420)
 
 MAX_RESPONSE_BYTES_CAP = 512 * 1024
+
+# Per-pair throughput snapshot ContextVar so Arm A updating model_throughput.json
+# NEVER shifts Arm B's computed timeout and breaks cryptographic A/B request parity!
+RESERVED_PAIR_THROUGHPUT_CACHE: ContextVar[dict[str, float | None] | None] = ContextVar(
+    "tel99_reserved_pair_throughput_cache", default=None
+)
 
 _RTX_DEFAULT_TOK_PER_SEC: dict[str, float] = {
     "qwen4": 55.0,
@@ -270,9 +277,9 @@ def compute_adaptive_budget(
         if diff_tier is None:
             chosen_tokens = max_cap
         else:
-            # Difficulty-scaled test_repair budgets strictly inside the 12288 RTX cap:
-            # L1 (8192) clears the 4096 truncation wall with 2x margin; L2..L4 scale up to 12288.
-            tier_tokens = {1: 8192, 2: 9216, 3: 10752, 4: 12288}[diff_tier]
+            # Empirically calibrated on RTX 5060 Ti (Codex test-repair/a=8006, transfer=8655, b>9216):
+            # L1 (9216) gives wide margin; L2..L4 use the approved 12288 RTX cap (zero global cap hike).
+            tier_tokens = {1: 9216, 2: 12288, 3: 12288, 4: 12288}[diff_tier]
             chosen_tokens = min(max_cap, max(tier_tokens, est_tokens))
     elif effective_profile == "agent_text" and diff_tier is not None:
         kind_norm = str(task_kind or "").strip().lower()
@@ -282,21 +289,34 @@ def compute_adaptive_budget(
             elif kind_norm == "general_text":
                 base_tok = {1: 1536, 2: 1792, 3: 2048, 4: 2048}[diff_tier] if station else 900
             else:
-                # Empirical live practice/critique max was 548 tokens -> 1024..1536 gives 2x headroom.
-                base_tok = {1: 1024, 2: 1024, 3: 1280, 4: 1536}[diff_tier]
+                # Live RTX observation: practice on test_repair occasionally exceeded 1024 -> 1536..2048 clears it cleanly.
+                base_tok = {1: 1536, 2: 1536, 3: 1792, 4: 2048}[diff_tier]
             chosen_tokens = min(max_cap, base_tok)
         elif kind_norm in ("transfer", "coding"):
-            # Empirical live L1 transfer peaked at 3708 tokens with thinking -> 3840 (L1) .. 4096 (L2-L4).
-            base_tok = {1: 3840, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
+            # Live RTX observation: transfer L1/L2 peaked near 4096 -> full 4096 inside agent_text cap.
+            base_tok = {1: 4096, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
             chosen_tokens = min(max_cap, max(base_tok, est_tokens))
         else:
-            # Structured JSON reasoning (evidence/audit/plan): empirical L1 max 845 -> 1536..4096.
-            base_tok = {1: 1536, 2: 2560, 3: 3072, 4: 4096}[diff_tier]
+            # Structured JSON reasoning: Qwen4 supports low/medium effort throttling, whereas Gemma4/Qwen3.6
+            # run full thinking whenever think=True (e.g. Gemma4 hit 2560 on plan/a -> 4096 on L2-L4).
+            if station and "qwen4" not in model.lower():
+                base_tok = {1: 2048, 2: 4096, 3: 4096, 4: 4096}[diff_tier]
+            else:
+                base_tok = {1: 1536, 2: 2560, 3: 3072, 4: 4096}[diff_tier]
             chosen_tokens = min(max_cap, max(base_tok, est_tokens))
     else:
         chosen_tokens = min(max_cap, max(2048, 4096 if estimated_lines >= 120 else est_tokens))
 
-    persisted_tok_s = get_measured_tok_per_sec(model, state_root=state_root) if measured_tok_per_sec is None else None
+    pair_cache = RESERVED_PAIR_THROUGHPUT_CACHE.get()
+    if measured_tok_per_sec is None:
+        if pair_cache is not None:
+            if model not in pair_cache:
+                pair_cache[model] = get_measured_tok_per_sec(model, state_root=state_root)
+            persisted_tok_s = pair_cache[model]
+        else:
+            persisted_tok_s = get_measured_tok_per_sec(model, state_root=state_root)
+    else:
+        persisted_tok_s = None
     eff_measured = measured_tok_per_sec if (measured_tok_per_sec and measured_tok_per_sec > 0.5) else persisted_tok_s
     if eff_measured and eff_measured > 0.5:
         tok_s = float(eff_measured)
@@ -440,6 +460,8 @@ def _infer_academy_difficulty(
         return 2 if len(core_prompt) > 700 else 1
 
     if prompt_kind in ("reserved_json", "json_generic"):
+        if "baseline_code" in low and "regression_test_code" in low:
+            return 3
         if any(tok in low for tok in ("degraded_margin", "stratégie résiliente", "supported_claim_ids", "decision_valid", "contradictory_claim_ids")):
             return 4
         if any(tok in low for tok in ("chaîne de traçabilité", "parent_digest", "critical_path", "root_cause_verified", "false_claim_detected", "dépendances")):
@@ -559,7 +581,10 @@ def plan_academy_inference_budget(
             if prompt_kind == "test_repair":
                 think_val = "medium" if diff_level <= 2 else "high"
             elif prompt_kind == "transfer":
-                think_val = "medium" if diff_level <= 2 else "high"
+                # Live RTX: transfer L1/L2 truncated at 4096 under think='medium'; low clears 4096 cleanly while preserving accuracy.
+                think_val = "low" if diff_level <= 2 else ("medium" if diff_level == 3 else "high")
+            elif prompt_kind == "json_generic" and "baseline_code" in core_low and "regression_test_code" in core_low:
+                think_val = "low"
             else:
                 # Reserved JSON (evidence/audit/plan): low on L1, medium on L2, high on L3-L4
                 think_val = "low" if diff_level <= 1 else ("medium" if diff_level == 2 else "high")
