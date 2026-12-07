@@ -193,9 +193,94 @@ Plafonds `TASK_PROFILE_LIMITS` **strictement inchangés** (`patch <= 1024`, `mod
 ### B. Mise à jour prête pour la Passation Notion (`42335b7d66528192a704d0c53528d557`)
 
 ```markdown
-## Point de passation — 2026-12-06 (Antigravity — Mandat MAXIMUM INTELLIGENCE)
-- **Statut** : Code livré et vérifié sur worktree isolé `~/station-ia/tel99-max-intel` (`agents/max-intelligence-20261206`, rollback `ecc37f9`). Session nocturne `tel99-academy-nuit-v2` et clone `~/station-ia/tel99` strictement préservés.
-- **Preuves acquises** : 289/289 tests PASS (Bubblewrap réel), 100 % scellements Codex-20 intacts, 0 chevauchement 8-mots L1–L4 vs Codex-20, panel multi-modèles RTX 3 familles (`qwen4` / `gemma4` / `qwen3.6`) vérifié en dry-run live.
-- **Principaux verrous levés** : crash `test_repair` 4096→12288, pollution mémoire `tel99-academy.json` (39/39), troncature `[:1100]` (48,7 % faux échecs), `SYSTEM_ERROR` silencieux (6 sites), contamination bras contrôle A, SkillOpt lexical → comportemental, HALO démo → échecs réels + mutation-kill, rétention 4 dimensions, `has_linux_local_models()` RTX, `_confirm_ollama_unloaded`, 6 faux positifs AST, double comptage planification.
-- **Prochaine action (après 07h06 CET)** : exécuter `run_rtx_live_ab_reception.py` (20 cas gelés Codex + L2 adaptatif + `test_repair` 12 288), transmettre le rapport à ChatGPT pour réception indépendante, purger après sauvegarde les 39 entrées polluées de `academy-candidat-rtx`, puis basculer la nuit suivante sur `academy_night_rtx.py`.
+## Point de passation — 2026-12-06 / 2026-12-07 (Antigravity — Mandat MAXIMUM INTELLIGENCE)
+- **Statut** : Code livré, vérifié (273/273 tests Bubblewrap + Codex v2) **ET réceptionné en direct sur la RTX 5060 Ti** après fin de session nocturne (`tel99-academy-nuit-v2` achevée le 06/12 à 05h10 CET sur 106 cycles : 1 gain vs 21 régressions, 25 erreurs 4096 tok). Worktree isolé `~/station-ia/tel99-max-intel` (`agents/max-intelligence-20261206`, rollback `ecc37f9`). Clone `~/station-ia/tel99`, `~/station-ia/academy-candidat-rtx`, `~/station-ia/academy-nuit.py` et `main` strictement préservés.
+- **Preuves live RTX 5060 Ti (0 oracle modifié, 20/20 scellements Codex SHA-256 intacts, CPU/GPU max 58 °C)** :
+  - **Codex 20 gelés inédits (`qwen4:35b-a3b-q4_K_M`, 1er essai local, zéro indice)** : **19/20 (95,0 %)** (`numeric` 4/4, `evidence` 4/4, `audit` 4/4, `plan` 4/4, `test-repair` 3/4 ; seul `test-repair/b` boucle en thinking à 12 288 tok).
+  - **Transfert cross-famille (`gemma4:26b-a4b-it-qat`, 5 domaines)** : **4/5 (80,0 %)** à **94,0 tok/s** (`test-repair/a` réussi en 54,4 s / 4 121 tok, 2,7× plus rapide que Qwen4 ; seul `plan/a` boucle en thinking à 4 096 tok).
+  - **Moteur `llama.cpp` (`LlamaCppNativeProvider` sur `Inkling-2-Mini-UD-IQ3_XXS.gguf`)** : **PASS** au 1er essai sur Codex `audit/a` à **68,46 tok/s** sous bail CAS exclusif + garde thermique + `request_settings_sha256`.
+  - **Remédiation Academy live (`f878bdd`, parité cryptographique A/B figée)** : **3/3 `request_parity=matched`**, **3/3 diversité multi-modèles (`qwen4` / `gemma4`)**, **0 erreur transport**, `test_repair` L1 (`tel99-security`) **A=VERIFIED** (vs 0/25 en nuit !), `transfer` L2 (`tel99-dev`) **A=VERIFIED** (vs troncatures 4096), `plan` L1 (`tel99-coordination`) **A=VERIFIED & B=VERIFIED** (0 régression `extra_answer_fields` vs 50 % en nuit), et rejet automatique des 2 challengers régressifs dans `rejected_strategies.json`.
+  - **HALO live réel (0 démo codée en dur)** : `synthesize_and_verify_halo_from_failure` sur incident `FailureLibrary` réel -> **`ok=True`, `baseline_red=True`, `bwrap_pass`, 4/6 mutants AST tués (66,7 %, dont `If->False` et `Or->And`)**.
+  - **Rétention 4D live** : **`PASSED_AUTONOMOUS`** (`autonomous_retention_ok=True`, `memory_retrieval_hit=True`, `memory_assisted_ok=True`, `zero_hint_generalization_ok=True` sur cas structurel L2 `intel-v2-l2-20280911-plan`).
+  - **Intégration Codex v2** : moteur déterministe `scripts/agents/research/contract_replay.py` (`search --strategy projected`, `clarify`, `plan --strategy heuristic` A*+`h_max`) + pont `local_deterministic_tools.evaluate_contract_replay` + pilote live (`pilot-optimal-cost-plan` optimal=5 en 4 expansions, `pilot-temporal-ambiguity` formalisation LLM à durcir).
+- **Prochaine action** : revue indépendante ChatGPT des rapports `~/station-ia/rapports/reception-max-intel-live-20261207/{reception_report.json,proof_of_fix_f878bdd.json,live_halo_verified.json}`, sauvegarde puis purge des 89 entrées polluées de `academy-candidat-rtx`, bascule sur `academy_night_rtx.py`, puis mesures J+1 / J+7 réelles après échéances calendaires.
+```
+
+---
+
+## 9. Addendum Post-Frontière — Intégration Codex v2, Corrections de Boucle Fermée & Preuves Live RTX 5060 Ti (2026-12-07)
+
+### 9.1 Bilan complet de la session nocturne terminée (`academy-nuit-20261206-022801`, 05h10 CET)
+Avant toute exécution live, audit complet des **122 cycles cumulés** (`106` sur la seconde session nocturne) de `~/station-ia/academy-candidat-rtx/learning/` :
+- **`bilan.json` final** : `106` cycles, **1 gain observé**, **53 `already_competent` (50,0 %)**, **21 régressions**, **25 erreurs transport** (toutes `done_reason="length", eval_count=4096`).
+- **Répartition cumulée (122 cycles)** : `plan` 12 `already_competent` / **12 régressions (`extra_answer_fields`)** ; `evidence` 15 / **6 régressions (`evidence_digest_match`)** / 3 `both_failed` ; `audit` 15 / 6 régressions / 2 `both_failed` / 1 gain ; `transfer` 19 / 1 gain / **5 `transport_err` (4096 tok)** ; `test_repair` **24 `transport_err` (4096 tok)** / 1 `both_failed` (`code_precheck`).
+- **Mémoire polluée cumulée** : **89/89 entrées** `memory/projects/tel99-academy.json` auto-promues `verified: true` sans oracle ; **96 items** `retention_schedule.json` tous `SCHEDULED` (`0` exécuté).
+
+### 9.2 Défauts additionnels découverts par audit critique & tests live (et corrigés)
+1. **Intégration Codex v2 (`02c7fa2`)** :
+   - Intégration de `scripts/agents/research/contract_{model,search,plan,replay}.py`, du skill `tel99-raisonnement-par-contrats`, du pont `local_deterministic_tools.evaluate_contract_replay()` et des 3 suites `test_contract_replay`, `test_contract_planning`, `test_reserved_request_isolation`.
+   - Intégration de `RESERVED_FAMILY` (`ContextVar`) + `request_settings_sha256` par bras + `request_parity == "matched"` (éliminant la contamination résiduelle de `_recall_verified_methods` sur `transfer`/`test_repair` bras A et hors RTX).
+2. **Fermeture réelle des boucles HALO, SkillOpt, AlphaEvolve, Rétention 4D, Champion-Challenger & `llama.cpp` (`dc23c10`)** :
+   - **HALO** : suppression complète de la démo statique `parse_positive_int` dans `run_evolution_cycle()` → `evolution_lab.synthesize_and_verify_halo_from_failure()` piloté par les artefacts projets / `FailureLibrary` réels + Bubblewrap + mutation-kill élargi (`If->False`, `Or<->And`, `Is<->IsNot`, `In<->NotIn`).
+   - **SkillOpt** : suppression du bug qui écrasait `skill_workspace/.../SKILL.md` à chaque cycle ; évaluation sur 3 graines inédites au niveau actif + journal `skill_promotions.json`.
+   - **AlphaEvolve** : branchement en production de `alpha_evolve_search` via `run_method_alpha_evolve()` dans `run_evolution_cycle()` (enregistrement automatique des gagnants Pareto dans `challenger_methods.json`).
+   - **Champion-Challenger** : injection du champ `"methods"` dans `challenger_profile` afin que toute promotion approuvée (`PROMOTE_CHALLENGER`) soit réellement chargée par `_load_reserved_method_meta()` depuis `learning/profiles/active_profile.json`.
+   - **Rétention 4D stricte** : `retained = retained_autonomously` uniquement (`PASSED_AUTONOMOUS` vs `PASSED_MEMORY_ASSISTED` vs `FAILED`, un succès assisté ne vaut jamais rétention autonome) + sonde dédiée `zero_hint_generalization_ok` sur niveau structurel `L+1`.
+   - **`llama.cpp` exécutable** : ajout de `LlamaCppNativeProvider` (loopback-only, liste blanche `MODEL_CATALOG`, bail GPU CAS exclusif partagé avec Ollama, garde thermique, persistance `tok/s`, `request_settings_sha256`) + `LlamaCppAdapter` dans `provider_router.build_adapter()`.
+3. **5 défauts terrain démasqués en exécution live RTX (`f878bdd` + correctif HALO Bubblewrap)** :
+   - **Dérive EMA `tok/s` intra-paire** : le bras A mettait à jour `model_throughput.json` avant le bras B, décalant `timeout` de 1–2 s et cassant `request_parity` (`0/7` → **3/3 `matched`** après gel via `RESERVED_PAIR_THROUGHPUT_CACHE`).
+   - **Plafond 8 Ko obsolète de `learning_missions._safe_code()`** : rejetait silencieusement une suite unittest complète valide de 10 589 car. (`precheck_ok=True`, `secret_safe=True`) comme `code_precheck` ; relevé à 32 Ko sur RTX sans assouplir aucun contrôle AST/sécurité/mutation.
+   - **Calibrage budgets RTX dans les plafonds existants** : `academy_test_repair` `{9216, 12288, 12288, 12288}`, `transfer` L1–L2 `think="low"` + `4096` (résout les troncatures 4096), `practice`/`critique` `1536..2048`, modèles full-thinking (`gemma4`/`qwen3.6`) JSON L2–L4 `4096`, synthèse HALO JSON `3072`/`think="low"`.
+   - **Découpe propre des règles préventives** à frontière de mot (plus de troncature `"...les f"`).
+   - **Miroir de chemin de module + package dans le bac à sable Bubblewrap HALO** (`target_mod.py`, `scripts/utils/<mod>.py`, `<mod>.py`) + consigne `stdlib uniquement (JAMAIS pytest)`.
+
+### 9.3 Tableau consolidé Avant / Après mesuré en direct sur RTX 5060 Ti
+
+| Épreuve / Indicateur | Avant (Baseline nocturne 122 cycles ou pré-fix `6b92f27`) | Après (`agents/max-intelligence-20261206` final, live RTX 5060 Ti) | Artefact de preuve indépendant |
+|---|---|---|---|
+| **Codex 20 gelés inédits (`qwen4:35b`, 1er essai local, 0 indice)** | Non mesuré | **19/20 (95,0 %)** — `numeric` 4/4, `evidence` 4/4, `audit` 4/4, `plan` 4/4, `test-repair` 3/4 (seul `test-repair/b` boucle à 12 288 tok) | `reception-max-intel-live-20261207/reception_report.json` + `proof_of_fix_f878bdd.json` |
+| **Transfert cross-famille (`gemma4:26b`, 5 domaines)** | Non mesuré | **4/5 (80,0 %)** à **94,0 tok/s** (`test-repair/a` en 54,4 s / 4 121 tok = 2,7× plus rapide que Qwen4 ; seul `plan/a` boucle à 4 096 tok) | `reception_report.json` + `proof_of_fix_f878bdd.json` |
+| **Exécution `llama.cpp` (`Inkling-2-Mini-UD-IQ3_XXS.gguf`)** | `PermissionError` dans `build_adapter` | **PASS 1er essai** Codex `audit/a`, **68,46 tok/s**, 27,34 s (charge + arrêt propre), bail CAS + `request_settings_sha256` | `reception_report.json` (`llamacpp_live_proof`) |
+| **Parité cryptographique A/B live (`request_parity`)** | `0/7` (`mismatched` par dérive EMA intra-paire) | **3/3 = 100 % `matched`** (`comparable_pair=True`) | `proof_of_fix_f878bdd.json` + `proof_of_fix_state/learning/reserved_eval_receipts.jsonl` |
+| **`test_repair` L1 (`tel99-security`)** | **0/25 (0 %)** en nuit (24 crashes 4096 + 1 precheck) | **A=VERIFIED** (0 erreur transport, 5/5 mutants CSV tués en Bubblewrap ; challenger régressif rejeté dans `rejected_strategies.json`) | `proof_of_fix_f878bdd.json` |
+| **`transfer` L2 structurel (`tel99-dev`)** | **5 troncatures 4096** en L1 ; 100 % crash L2 avant `think="low"` | **A=VERIFIED** (0 erreur transport, oracle Bubblewrap L2 passé ; challenger régressif rejeté) | `proof_of_fix_f878bdd.json` |
+| **`plan` L1/L2 & `evidence` L1 & `audit` L3** | `plan` 50 % régressions (`extra_answer_fields`), `evidence` 25 % régressions (`evidence_digest_match`) | **8/8 bras VERIFIED** (`plan` L1, `evidence` L1, `plan` L2, `audit` L3) + rejeu parité `plan` L1 **A=True, B=True, 0 régression** | `reception_report.json` + `proof_of_fix_f878bdd.json` |
+| **Diversité multi-modèles live (critique indépendante)** | `0 %` (monoculture `qwen4`) | **100 % (`3/3`)** sur `f878bdd` (`qwen4:35b` producteur + `gemma4:26b` critique indépendant) | `proof_of_fix_f878bdd.json` |
+| **HALO réel (Bubblewrap + mutation-kill, 0 démo statique)** | Démo statique codée en dur | **`ok=True`, `baseline_red=True`, `bwrap_pass`, 4/6 mutants AST tués (66,7 %)** synthétisé en direct depuis `FailureLibrary` | `live_halo_verified.json` |
+| **Rétention 4D live + généralisation L2 sans indice** | `0/96` exécutée, succès assisté confondu | **`PASSED_AUTONOMOUS`** : `autonomous=True`, `memory_retrieval_hit=True`, `memory_assisted=True`, **`zero_hint_generalization_ok=True` (L2)** | `proof_of_fix_f878bdd.json` |
+| **Pilote `contract_replay` v2 (Codex)** | Absent du runtime | `pilot-optimal-cost-plan` **PASS** (optimal=5 en 4 expansions) ; `pilot-temporal-ambiguity` direct PASS / formalisation JSON LLM à durcir (`solver_status=invalid`) | `reception_report.json` (`contract_replay_pilot`) |
+| **Sécurité, thermiques & suite de non-régression** | 158 tests baseline | **273/273 PASS** (27 modules Bubblewrap + RTX), `render_agents.py --check` 13/13 OK, 20/20 scellements Codex intacts, **CPU ≤ 58,1 °C / GPU ≤ 58,2 °C** | Exécution vérifiée sur worktree isolé |
+
+### 9.4 Limites honnêtes restantes (constatées, non masquées)
+1. **Boucles de thinking résiduelles sur 2 cas extrêmes** : `qwen4` boucle à 12 288 tok sur Codex `test-repair/b` et `gemma4` boucle à 4 096 tok sur Codex `plan/a`. En exploitation, le routage par spécialité (`qwen4` sur `plan`/raisonnement, `gemma4` en repli/critique rapide sur `test_repair`) et le garde-fou anti-boucle compensent déjà en grande partie, mais la limite intrinsèque de chaque modèle reste documentée.
+2. **Qualité des challengers auto-synthétisés depuis la critique** : sur `test_repair` L1 et `transfer` L2, le mécanisme a correctement détecté et rejeté dans `rejected_strategies.json` deux challengers trop prescriptifs qui causaient une régression. Un filtrage supplémentaire (ne pas injecter un challenger générique issu d'une critique `PASS` sur un slot déjà réussi) améliorera le rendement net des prochaines nuits.
+3. **Fidélité de formalisation LLM → `contract_replay`** : sur `pilot-temporal-ambiguity`, `qwen4` a donné le bon verdict direct (`ambiguous`) mais émis un JSON de contrat invalide pour le parseur strict (`solver_status=invalid`). La formalisation assistée par schéma JSON strict + contre-exemple de validation (prochaine itération légère) est une piste directe.
+4. **Rétention J+1 et J+7 calendaires réelles** : la tuyauterie 4D a été validée en direct sur état isolé, mais la rétention réelle J+1 (≥ 2026-12-08) et J+7 (≥ 2026-12-14) sur mémoire propre après session nocturne v3 devra être mesurée aux échéances effectives.
+5. **Publication GitHub & Notion** : aucun jeton d'écriture (`gh`, `GITHUB_TOKEN`, API Notion) n'est présent dans cet environnement ; les blocs prêts à publier ci-dessus et ci-dessous permettent une mise à jour immédiate sans contournement d'authentification.
+
+### 9.5 Bloc GitHub mis à jour (prêt pour `#214` et résumé `#94`)
+
+```markdown
+## Mandat MAXIMUM INTELLIGENCE — Réception Live RTX 5060 Ti Complète (2026-12-07)
+
+- **Worktree / Branche** : `~/station-ia/tel99-max-intel` · `agents/max-intelligence-20261206` (**non fusionnée dans `main`**)
+- **Ancre rollback exacte** : `rollback/pre-max-intelligence-rtx-baseline` (`ecc37f9`)
+- **Préservation stricte** : `~/station-ia/tel99` (9 fichiers locaux), `~/station-ia/academy-candidat-rtx` (session nuit achevée à 05h10), `~/station-ia/academy-nuit.py` et `main` strictement intacts.
+- **Rapports indépendants** : `~/station-ia/rapports/reception-max-intel-live-20261207/{reception_report.json,proof_of_fix_f878bdd.json,live_halo_verified.json}`
+
+### Résultats mesurés en direct sur RTX 5060 Ti (0 oracle modifié, 20/20 scellements Codex SHA-256 intacts, CPU/GPU ≤ 58,2 °C)
+- **Codex 20 gelés inédits (`qwen4:35b-a3b-q4_K_M`, 100 % local, 1er essai, 0 indice)** : **19/20 (95,0 %)** (`numeric` 4/4, `evidence` 4/4, `audit` 4/4, `plan` 4/4, `test-repair` 3/4 ; seul `test-repair/b` boucle à 12 288 tok).
+- **Transfert cross-famille (`gemma4:26b-a4b-it-qat`, 5 domaines)** : **4/5 (80,0 %)** à **94,0 tok/s** (`test-repair/a` PASS en 54,4 s / 4 121 tok = 2,7× plus rapide que Qwen4 ; seul `plan/a` boucle à 4 096 tok).
+- **Exécution `llama.cpp` (`LlamaCppNativeProvider` / `Inkling-2-Mini-UD-IQ3_XXS.gguf`)** : **PASS 1er essai** sur Codex `audit/a` à **68,46 tok/s** sous bail CAS GPU exclusif + `request_settings_sha256`.
+- **Remédiation Academy live (`f878bdd` vs 122 cycles nuit)** :
+  - Parité cryptographique A/B (`RESERVED_FAMILY` + gel EMA intra-paire) : **3/3 `request_parity=matched` (100 %)**.
+  - Diversité multi-modèles critique (`qwen4` producteur / `gemma4` critique) : **3/3 (100 %)**.
+  - `test_repair` L1 (`tel99-security`) : **0/25 (0 %)** → **A=VERIFIED** (0 erreur transport, 5/5 mutants CSV tués en Bubblewrap).
+  - `transfer` L2 (`tel99-dev`) : **A=VERIFIED** (0 erreur transport sous `think="low"`, oracle Bubblewrap L2 passé).
+  - `plan` L1/L2, `evidence` L1, `audit` L3 : **0 régression `extra_answer_fields` / `evidence_digest_match`** (vs 50 % et 25 % en nuit) ; challengers régressifs automatiquement rejetés dans `rejected_strategies.json`.
+- **HALO live réel (0 démo codée en dur)** : `synthesize_and_verify_halo_from_failure` sur `FailureLibrary` réel → **`ok=True`, `baseline_red=True`, `bwrap_pass`, 4/6 mutants AST tués (66,7 %)**.
+- **Rétention 4D live** : **`PASSED_AUTONOMOUS`** (`autonomous=True`, `memory_retrieval_hit=True`, `memory_assisted=True`, **`zero_hint_generalization_ok=True` sur cas L2**).
+- **Intégration Codex v2 (`contract_replay`)** : moteur déterministe `search --strategy projected` / `clarify` / `plan --strategy heuristic` A*+`h_max` intégré + pont `evaluate_contract_replay` (`pilot-optimal-cost-plan` optimal=5 en 4 expansions ; fidélité de formalisation LLM sur `pilot-temporal-ambiguity` à durcir).
+- **Suite complète de non-régression** : **273/273 PASS** (27 modules Bubblewrap + RTX), `render_agents.py --check` 13/13 OK.
+- **Décision** : **READY FOR CHATGPT INDEPENDENT RECEPTION & SIGN-OFF (HOLD MERGE TO `main`; J+1/J+7 CALENDRIER À SUIVRE APRÈS BASCULE NUIT V3)**.
 ```

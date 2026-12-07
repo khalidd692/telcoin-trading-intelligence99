@@ -949,6 +949,7 @@ class ClosedEvolutionWiringAndLlamaCppTests(unittest.TestCase):
                         "    return s.strip().split()[0]\n"
                     ),
                     "regression_test_code": (
+                        "from scripts.utils.token_splitter import first_token\n"
                         "assert first_token('  alpha beta ') == 'alpha'\n"
                         "for bad in ('', '   ', 123):\n"
                         "    try:\n"

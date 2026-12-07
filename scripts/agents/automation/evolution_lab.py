@@ -1193,6 +1193,21 @@ def halo_from_real_failure(
                     with tempfile.TemporaryDirectory(prefix="tel99_halo_") as td:
                         tp = Path(td)
                         (tp / "target_mod.py").write_text(code_str.rstrip() + "\n", encoding="utf-8")
+                        # Also mirror code at its declared relative package path (e.g. scripts/utils/foo.py)
+                        # so regression tests importing from target_path work inside isolated Bubblewrap.
+                        rel_parts = [p for p in Path(norm_target).parts if p not in ("", ".", "..") and ":" not in p]
+                        if rel_parts and rel_parts[-1].endswith(".py"):
+                            pkg_file = tp.joinpath(*rel_parts)
+                            pkg_file.parent.mkdir(parents=True, exist_ok=True)
+                            cur = tp
+                            for part in rel_parts[:-1]:
+                                cur = cur / part
+                                init_py = cur / "__init__.py"
+                                if not init_py.exists():
+                                    init_py.write_text("", encoding="utf-8")
+                            pkg_file.write_text(code_str.rstrip() + "\n", encoding="utf-8")
+                            if rel_parts[-1] not in ("target_mod.py", "run_reg.py"):
+                                (tp / rel_parts[-1]).write_text(code_str.rstrip() + "\n", encoding="utf-8")
                         (tp / "run_reg.py").write_text("from target_mod import *\n" + test_str.rstrip() + "\n", encoding="utf-8")
                         res = runner.run_python_in_bwrap_sandbox(tp, ["run_reg.py"], timeout=15)
                         if res.get("returncode") == 0:
@@ -1279,7 +1294,7 @@ def synthesize_and_verify_halo_from_failure(
             "Tâche HALO : à partir de cette erreur réelle enregistrée dans FailureLibrary, produis :\n"
             "1) baseline_code : fonction Python minimale reproduisant fidèlement le défaut réel,\n"
             "2) candidate_patch_code : version corrigée stricte (stdlib uniquement, aucune sécurité affaiblie),\n"
-            "3) regression_test_code : assertions discriminantes qui ÉCHOUENT sur baseline_code, PASSENT sur candidate_patch_code, "
+            "3) regression_test_code : assertions Python stdlib uniquement (JAMAIS pytest) qui ÉCHOUENT sur baseline_code, PASSENT sur candidate_patch_code, "
             "et tuent des mutants évidents.\n"
             f"Catégorie : {category}\n"
             f"Cause : {cause[:260]}\n"
