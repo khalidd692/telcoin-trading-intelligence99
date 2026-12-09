@@ -1,9 +1,9 @@
 {
-  "generated_at": 1796820731,
-  "observations": 646,
-  "valid_observations": 587,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1796849758,
+  "observations": 647,
+  "valid_observations": 588,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 428,
-              "mean_pct": 2.11035
+              "count": 429,
+              "mean_pct": 2.12327
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1796643625,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1796644956,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -298,6 +290,14 @@
       "data_valid": false,
       "changed_factors": [],
       "event": null
+    },
+    {
+      "observed_at": 1796849758,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -307,50 +307,50 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 24,
+        "episodes": 25,
         "detected": 2,
         "missed": 2,
-        "unknown": 20,
+        "unknown": 21,
         "detection_fraction_known": 0.5,
         "late_alerts": 6,
         "median_lead_minutes": 42.1,
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 23,
+        "episodes": 24,
         "detected": 1,
         "missed": 3,
-        "unknown": 19,
+        "unknown": 20,
         "detection_fraction_known": 0.25,
         "late_alerts": 9,
         "median_lead_minutes": 12.216666666666667,
         "median_late_minutes": 177.48333333333332
       },
       "5": {
-        "episodes": 19,
+        "episodes": 20,
         "detected": 0,
         "missed": 3,
-        "unknown": 16,
+        "unknown": 17,
         "detection_fraction_known": 0.0,
         "late_alerts": 5,
         "median_lead_minutes": null,
         "median_late_minutes": 560.3333333333334
       },
       "10": {
-        "episodes": 11,
+        "episodes": 12,
         "detected": 0,
         "missed": 1,
-        "unknown": 10,
+        "unknown": 11,
         "detection_fraction_known": 0.0,
-        "late_alerts": 5,
+        "late_alerts": 6,
         "median_lead_minutes": null,
-        "median_late_minutes": 289.68333333333334
+        "median_late_minutes": 269.0416666666667
       }
     },
     "false_positives": {
       "count": 27,
-      "evaluable": 49,
-      "pending": 1,
+      "evaluable": 50,
+      "pending": 0,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
