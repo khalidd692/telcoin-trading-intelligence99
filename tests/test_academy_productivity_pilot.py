@@ -109,5 +109,61 @@ class AcademyBatchTests(unittest.TestCase):
             self.assertFalse(academy._recent_receipt({"at": value}, now))
 
 
+class AcademyPracticeTests(unittest.TestCase):
+    def test_select_least_used_practice_for_same_role_and_family(self):
+        import hashlib
+        import tempfile
+        from scripts.agents.automation.continuous_learning_worker import _select_practice_item
+
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "cycles.jsonl"
+            def receipt(role, family, text):
+                return json.dumps({
+                    "role": role, "family": family,
+                    "practice_prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                })
+            p.write_text("\n".join([
+                receipt("tel99-mobile", "plan", "a"),
+                receipt("tel99-mobile", "plan", "a"),
+                receipt("tel99-dev", "plan", "b"),
+                receipt("tel99-mobile", "audit", "b"),
+                "{bad json",
+            ]), encoding="utf-8")
+            self.assertEqual(_select_practice_item(
+                ["a", "b"], p, role="tel99-mobile", family="plan", offset=0,
+            ), "b")
+            self.assertEqual(_select_practice_item(
+                ["a", "a"], p, role="tel99-mobile", family="plan", offset=10,
+            ), "a")
+
+    def test_missing_history_uses_existing_rotation(self):
+        import tempfile
+        from scripts.agents.automation.continuous_learning_worker import _select_practice_item
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(_select_practice_item(
+                ["a", "b"], Path(folder) / "missing", role="role", family="plan", offset=1,
+            ), "b")
+
+    def test_dashboard_distinguishes_new_reviews_from_legacy_attempts(self):
+        import tempfile
+        from scripts.agents.automation.continuous_learning_worker import ContinuousLearningWorker
+        with tempfile.TemporaryDirectory() as folder:
+            worker = ContinuousLearningWorker(Path(folder))
+            p = worker.learning_dir / "pedagogical_cycles.jsonl"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            rows = [
+                {"practice_ok": False},
+                {"practice_ok": False, "practice_review_status": "invalid_or_missing_review"},
+                {"practice_ok": True, "practice_review_status": "independence_unconfirmed"},
+                {"practice_ok": True, "practice_review_status": "pass", "model_diversity_achieved": True},
+            ]
+            p.write_text("\n".join(json.dumps({"role": "tel99-mobile", **row}) for row in rows), encoding="utf-8")
+            result = academy.dashboard(worker)["roles"]["tel99-mobile"]
+            self.assertEqual(result["practice_attempts"], 4)
+            self.assertEqual(result["practice_independent_passes"], 1)
+            self.assertEqual(result["practice_review_outcomes"]["legacy_unclassified"], 1)
+            self.assertEqual(result["practice_review_outcomes"]["invalid_or_missing_review"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
