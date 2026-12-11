@@ -188,6 +188,82 @@ class NativePairTests(unittest.TestCase):
         self.assertEqual(self._exercise(low_ram=True), ["lease", "load:proof", "first",
                          "unload:proof", "release", "blocked"])
 
+    def test_abandoned_first_arm_releases_owned_model(self):
+        from contextlib import contextmanager
+        events = []
+        p = station.Profile("local/test", "ollama", "test", 32768)
+        c = SimpleNamespace(profile=p, identity="proof")
+
+        @contextmanager
+        def scope(name, value):
+            events.append(name)
+            try:
+                yield value
+            finally:
+                events.append("end:" + name)
+
+        with patch.object(direct.fleet, "_lease", return_value=scope("lease", {})), patch.object(
+            direct.fleet, "activate", return_value=scope("load", replace(p, resident=True))
+        ):
+            pair = direct.PairedNativeSession(Path("/tmp"), lambda: None)
+            try:
+                with pair.reservation() as held:
+                    with pair.activate(c, Path("/tmp"), held):
+                        raise RuntimeError("interrupted")
+            except RuntimeError:
+                pass
+            finally:
+                pair.close()
+            self.assertTrue(pair.closed)
+        self.assertEqual(events, ["lease", "load", "end:load", "end:lease"])
+
+    def test_non_ollama_releases_without_waiting_for_second_arm(self):
+        p = station.Profile("local/test", "llama.cpp", "test", 32768)
+        candidate = SimpleNamespace(profile=p, identity="proof")
+        with patch.object(direct.fleet, "_lease", return_value=nullcontext({})), patch.object(
+            direct.fleet, "activate", return_value=nullcontext(replace(p, resident=True))
+        ):
+            pair = direct.PairedNativeSession(Path("/tmp"), lambda: None)
+            try:
+                with pair.reservation() as held:
+                    with pair.activate(candidate, Path("/tmp"), held):
+                        pass
+                self.assertTrue(pair.closed)
+            finally:
+                pair.close()
+
+    def test_adapter_reuses_only_inside_explicit_pair_scope(self):
+        p = station.Profile("local/test", "ollama", "test", 32768)
+        c = SimpleNamespace(profile=p, identity="proof")
+        root = Path("/tmp")
+        live = replace(p, resident=True)
+        worker = SimpleNamespace(state_root=root)
+        reservation = {"lease": {"lease_id": "id", "actor": "engine:codex-collaboration"}}
+        def dispatch(role, prompt, **kw):
+            with kw.get("activation", direct.fleet.activate)(c, root, kw["reservation"]):
+                return {"status": "completed", "answer": "solution", "profile_proof": "proof",
+                        "direct_settings_sha256": "a" * 64,
+                        "attempt": {"binding": ["ollama", "test", 32768]}}
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1", "TEL99_ACADEMY_PAIR_REUSE": "1"}), patch.object(
+            academy, "_ready"
+        ), patch.object(direct, "dispatch", side_effect=dispatch), patch.object(
+            direct.fleet, "_lease", side_effect=lambda *a, **k: nullcontext(reservation)
+        ) as lease, patch.object(
+            direct.fleet, "activate", side_effect=lambda *a: nullcontext(live)
+        ) as activate, patch.object(direct.fleet, "_ollama_live", return_value=live), patch.object(
+            direct.fleet.local_model_routing, "available_memory_mib", return_value=direct.cas.RESIDENT_MIN_FREE_MIB
+        ), patch.object(direct.cas, "renew_lease"):
+            call = academy._academy_model_call(worker, root, None)
+            with call.pair_scope():
+                first = call("role", "control")
+                second = call("role", "assisted", model=first.model)
+            self.assertEqual(first.request_settings_sha256, second.request_settings_sha256)
+            self.assertEqual(lease.call_count, 1)
+            self.assertEqual(activate.call_count, 1)
+            call("role", "independent")
+            self.assertEqual(lease.call_count, 2)
+            self.assertEqual(activate.call_count, 2)
+
     def test_pair_is_explicit_opt_in(self):
         with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1", "TEL99_ACADEMY_PAIR_REUSE": "0"}):
             self.assertFalse(direct.pair_reuse_enabled())

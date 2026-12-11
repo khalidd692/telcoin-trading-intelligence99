@@ -125,7 +125,7 @@ def _academy_model_call(worker, cwd, flash):
         _ready(worker)
         from scripts.agents.automation.provider_router import model_family_for
         excluded = {known_families.get(exclude_model, model_family_for(exclude_model))} if exclude_model else set()
-        use_pair = pair is not None and (pair.calls == 0 or model is not None)
+        use_pair = pair is not None and not pair.closed and (pair.calls == 0 or model is not None)
         if pair is not None and not use_pair:
             pair.close()
         scope = pair.reservation() if use_pair else codex_fleet._lease(worker.state_root, priority="background")

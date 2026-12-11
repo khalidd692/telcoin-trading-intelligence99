@@ -244,6 +244,10 @@ class PairedNativeSession:
         self._reservation = self._candidate = self._live = None
         self._last = 0.0
 
+    @property
+    def closed(self):
+        return self._closed
+
     def close(self):
         if not self._closed:
             self._closed = True
@@ -268,7 +272,7 @@ class PairedNativeSession:
             self.close()
             raise
         finally:
-            if self.calls == 2:
+            if self.calls == 2 or self._live is None:
                 self.close()
 
     @contextmanager
