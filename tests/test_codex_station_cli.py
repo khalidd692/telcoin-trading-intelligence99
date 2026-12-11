@@ -60,7 +60,8 @@ class CodexResponsesTests(unittest.TestCase):
             worker.start()
             try:
                 profile = station.Profile("local/station-qwen4", "ollama", "tel99-codex-qwen4:32k", 32768)
-                cwd = station.ROOT
+                cwd = root / "codex-private" / "workspaces" / "repo.with dots"
+                cwd.mkdir(parents=True)
                 home = root / "codex-home"
                 home.mkdir()
                 thread = None

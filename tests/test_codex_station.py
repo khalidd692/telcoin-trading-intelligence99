@@ -88,7 +88,7 @@ class StationTests(unittest.TestCase):
         self.assertIn('model_providers.tel99_station.wire_api="responses"', argv)
         self.assertIn("model_auto_compact_token_limit=57344", argv)
         self.assertIn("--ignore-user-config", argv)
-        self.assertIn('projects."/repo".trust_level="untrusted"', argv)
+        self.assertIn('projects={ "/repo" = { trust_level = "untrusted" } }', argv)
         self.assertNotIn("--ignore-rules", argv)
         self.assertEqual(argv[-1], "-")
 

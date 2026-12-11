@@ -217,7 +217,6 @@ def codex_command(profile, cwd, thread=None, *, write=False):
         "sandbox_workspace_write.network_access": False,
         "sandbox_workspace_write.exclude_tmpdir_env_var": True,
         "sandbox_workspace_write.exclude_slash_tmp": True,
-        f"projects.{json.dumps(str(cwd))}.trust_level": "untrusted",
         "developer_instructions": (
             "TEL99 STOP_ECONOMY, DRAFT_ONLY. Write drafts only inside the assigned workspace. "
             "No orders, payments, "
@@ -235,6 +234,9 @@ def codex_command(profile, cwd, thread=None, *, write=False):
     for key, value in settings.items():
         literal = "{}" if value == {} else json.dumps(value, ensure_ascii=False)
         command += ["-c", f"{key}={literal}"]
+    # Codex splits dotted -c keys even when a path component is quoted.
+    path_key = json.dumps(str(cwd), ensure_ascii=False)
+    command += ["-c", 'projects={ ' + path_key + ' = { trust_level = "untrusted" } }']
     if cwd.parent.name == "workspaces" and cwd.parent.parent.name == "codex-private":
         command.append("--skip-git-repo-check")
     if thread:
