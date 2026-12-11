@@ -54,22 +54,40 @@ def capture(root, state, review):
     role, kind, lesson = (payload[key] for key in ("role", "kind", "lesson"))
     if not isinstance(role, str) or not isinstance(kind, str) or kind not in KINDS:
         return None
-    role = mentor_curriculum.normalize_skill_role(role)
-    if role not in benchmark_unseen_v3.ROLES_12 or not eligible_lesson(lesson):
-        return None
     evidence = hashlib.sha256(review.encode("utf-8")).hexdigest()
-    namespace = root / "learning" / "memory"
-    memory = MemoryStore(namespace)
-    entry_id = f"codex-work-{state['id']}"
+    return capture_reviewed_lesson(
+        root / "learning" / "memory", entry_id=f"codex-work-{state['id']}",
+        role=role, kind=kind, lesson=lesson, producer_family=phases[0].get("family"),
+        reviewer_family=reviewer["family"],
+        source=f"codex-collaboration:{state['id']}:sha256:{evidence}",
+        actor="codex-collaboration",
+    )
+
+
+def capture_reviewed_lesson(memory_root, *, entry_id, role, kind, lesson,
+                            producer_family, reviewer_family, source, actor):
+    """Single Academy intake for independently reviewed production.
+
+    A review is candidate evidence, not proof of transferable learning.
+    The existing Academy paired oracle and retention path decide promotion.
+    """
+    if (not isinstance(role, str) or not isinstance(kind, str) or kind not in KINDS
+            or not isinstance(producer_family, str) or not producer_family
+            or not isinstance(reviewer_family, str) or not reviewer_family
+            or producer_family == reviewer_family or not eligible_lesson(lesson)):
+        return None
+    role = mentor_curriculum.normalize_skill_role(role)
+    if role not in benchmark_unseen_v3.ROLES_12:
+        return None
+    memory = MemoryStore(memory_root)
     if memory.get(PROJECT, entry_id) is None:
         memory.record(Entry(
             id=entry_id, project=PROJECT, kind=kind,
-            title=f"Retour de mission Codex · {role}", body=lesson,
-            tags=(CANDIDATE_TAG, role, f"producer-family:{phases[0]['family']}",
-                  f"reviewer-family:{reviewer['family']}"),
-            source=f"codex-collaboration:{state['id']}:sha256:{evidence}",
-            author="codex-independent-review", confidence=0.5,
-        ), actor="codex-collaboration")
+            title=f"Retour de mission · {role}", body=lesson,
+            tags=(CANDIDATE_TAG, role, f"producer-family:{producer_family}",
+                  f"reviewer-family:{reviewer_family}"),
+            source=source, author=actor, confidence=0.5,
+        ), actor=actor)
     return entry_id
 
 

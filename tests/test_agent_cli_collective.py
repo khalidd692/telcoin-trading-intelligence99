@@ -95,10 +95,34 @@ class CollectiveProductionTests(unittest.TestCase):
     def test_approved_work_records_application_and_safe_lesson(self):
         result, provider = self._run([GOOD])
         self.assertTrue(result["ok"])
-        self.assertTrue(result["verified_memory_persisted"])
-        rows = MemoryStore(self.root).all_entries("tel99-academy", include_common=False)
+        from scripts.agents.automation import codex_academy as academy
+        self.assertFalse(result["verified_memory_persisted"])
+        self.assertTrue(result["academy_candidate_persisted"])
+        memory = MemoryStore(self.root)
+        rows = memory.all_entries("tel99-academy", include_common=False)
         self.assertTrue(any("independent-pass" in e.tags for e in rows))
+        candidate = academy._candidate(memory)
+        self.assertEqual(candidate.id, result["academy_candidate_id"])
+        self.assertFalse(candidate.verified)
+        self.assertIsNone(memory.get(COMMON_PROJECT, candidate.id))
+        self.assertNotIn("Prepare a sourced document", candidate.body)
         provider.complete.assert_called_once()
+
+    def test_repeated_review_is_one_candidate(self):
+        first, _ = self._run([GOOD])
+        second, _ = self._run([GOOD])
+        self.assertEqual(first["academy_candidate_id"], second["academy_candidate_id"])
+        memory = MemoryStore(self.root)
+        rows = memory.all_entries("tel99-academy", include_common=False)
+        candidates = [e for e in rows if e.id.startswith("codex-work-cli-")]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].version, 1)
+
+    def test_failed_review_does_not_create_candidate(self):
+        result, _ = self._run([BAD, BAD], correction=dict(self.prod))
+        self.assertFalse(result["academy_candidate_persisted"])
+        rows = MemoryStore(self.root).all_entries("tel99-academy", include_common=False)
+        self.assertFalse(any(e.id.startswith("codex-work-cli-") for e in rows))
 
     def test_repair_requires_fresh_approval(self):
         result, provider = self._run([BAD, BAD], correction=dict(self.prod))

@@ -720,8 +720,8 @@ def run_reviewed_task(
     project_dir: Path | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Run full cross-model loop: recall -> produce -> independent critique -> repair -> validate -> verified memory."""
-    from scripts.agents.intelligence.memory import COMMON_PROJECT, Entry, MemoryStore
+    """Recall, produce, review, repair, and offer a lesson to the Academy oracle."""
+    import hashlib
 
     eff_mem = _resolve_memory_dir(memory_dir, seed=not dry_run)
     t0 = time.monotonic()
@@ -878,7 +878,7 @@ def run_reviewed_task(
             )
     final_ok = bool(final_ok and _review_approved(final_review))
 
-    from scripts.agents.automation.codex_academy import eligible_lesson, record_application
+    from scripts.agents.automation.codex_academy import capture_reviewed_lesson, record_application
     if final_prod and final_prod.get("ok"):
         refs = [ref for ref in final_prod.get("lesson_refs", [])
                 if isinstance(ref, str) and ref.startswith(("local-mentor-", "shared-local-mentor-", "academy-", "curriculum-"))]
@@ -888,36 +888,26 @@ def run_reviewed_task(
             except OSError:
                 pass
 
-    # 4. Persist only an explicit safe lesson from the approved final review.
-    lesson_id = f"reviewed-{prod['target_domain']}-{smart_repair.code_fingerprint(task_text)[:10]}"
-    lesson_persisted = False
+    # 4. Reuse the existing private Academy intake. Model approval is
+    # not an independent transfer oracle and cannot promote shared memory.
+    candidate_id = None
     lesson_text = (final_review or {}).get("reusable_lesson", "").strip()
-    if final_ok and eligible_lesson(lesson_text):
-        eff_mem.mkdir(parents=True, exist_ok=True)
-        ms = MemoryStore(eff_mem)
-        if ms.get(COMMON_PROJECT, lesson_id) is None:
-            ms.record(
-                Entry(
-                    id=lesson_id,
-                    project=COMMON_PROJECT,
-                    kind="fix" if needs_correction else "procedure",
-                    title=f"[{prod['target_domain']}] Reviewed pattern ({producer_model} + {critic_model})",
-                    body=lesson_text[:260],
-                    tags=(prod["target_domain"], prod["role"], eff_critic_role, "cross-model-verified"),
-                    source=f"agent-cli-reviewed/{lesson_id}",
-                    author=prod["agent_name"],
-                    verified=True,
-                    verified_by=f"tel99-{eff_critic_role}+deterministic-gate",
-                    confidence=0.92,
-                ),
-                actor="agent-cli-reviewed",
-            )
-        reloaded = MemoryStore(eff_mem).get(COMMON_PROJECT, lesson_id)
-        lesson_persisted = bool(reloaded and reloaded.verified)
+    if final_ok and lesson_text:
+        evidence = hashlib.sha256(json.dumps(
+            [prod["agent_name"], task_text, final_text, final_review],
+            ensure_ascii=False, sort_keys=True,
+        ).encode("utf-8")).hexdigest()
+        candidate_id = capture_reviewed_lesson(
+            eff_mem, entry_id="codex-work-cli-" + evidence,
+            role=final_prod["role"], kind="fix" if needs_correction else "procedure",
+            lesson=lesson_text, producer_family=final_family if needs_correction else producer_fam,
+            reviewer_family=critic_fam, source="agent-cli-reviewed:sha256:" + evidence,
+            actor="agent-cli-reviewed",
+        )
 
     return {
         "ok": final_ok,
-        "loop_stages": ["recall", "production", "critique", "correction" if needs_correction else "validation_direct", "verified_memory"],
+        "loop_stages": ["recall", "production", "critique", "correction" if needs_correction else "validation_direct", "academy_candidate"],
         "producer_agent": prod["agent_name"],
         "producer_model": producer_model,
         "critic_agent": f"tel99-{eff_critic_role}",
@@ -931,8 +921,10 @@ def run_reviewed_task(
         "final_review": final_review,
         "independent_approval": final_ok,
         "correction_applied": bool(correction_res and correction_res.get("ok")),
-        "verified_memory_id": lesson_id if lesson_persisted else None,
-        "verified_memory_persisted": lesson_persisted,
+        "verified_memory_id": None,
+        "verified_memory_persisted": False,
+        "academy_candidate_id": candidate_id,
+        "academy_candidate_persisted": candidate_id is not None,
         "memory_dir": str(eff_mem),
         "cloud_calls": 0,
         "cost_usd": 0.0,
