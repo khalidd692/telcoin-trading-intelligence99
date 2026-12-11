@@ -125,9 +125,9 @@ def _registry(root):
     return FileStore(team._private(root / "codex-private") / "profiles")
 
 
-def _lease(root):
+def _lease(root, *, priority="owner"):
     return cas.local_inference_lease("codex-collaboration", state_root=root, wait_timeout=0,
-                                     probe_engines=False, auto_reclaim_idle=False, priority="owner")
+                                     probe_engines=False, auto_reclaim_idle=False, priority=priority)
 
 
 @contextmanager
@@ -219,21 +219,27 @@ def qualify(root, flash, names):
     return rows
 
 
-def dispatch(prompt, phase, *, root, cwd, reservation, excluded, flash, write, force_flash=False):
-    team._owner_idle(root)
+def qualified_profiles(root, flash=None):
     registry = _registry(root)
+    for candidate in discover(flash):
+        profile = candidate.profile
+        proof = registry.read("responses/" + candidate.identity)
+        if (proof and proof.get("status") == "qualified"
+                and proof.get("window") in station.WINDOWS):
+            yield replace(profile, window=min(profile.window, proof["window"])), candidate, proof
+
+
+def dispatch(prompt, phase, *, root, cwd, reservation, excluded, flash, write, force_flash=False,
+             model=None, background=False):
+    team._owner_idle(root)
     candidates = {}
     observed = {}
     floor = phase.get("context_min", 0)
-    for candidate in discover(flash):
-        profile = candidate.profile
-        if provider_router.model_family_for(profile.id) in excluded or force_flash and profile.id != station.FLASH_ID:
+    for profile, candidate, proof in qualified_profiles(root, flash):
+        if (provider_router.model_family_for(profile.id) in excluded
+                or force_flash and profile.id != station.FLASH_ID
+                or model and model not in (profile.id, profile.model)):
             continue
-        proof = registry.read("responses/" + candidate.identity)
-        if (not proof or proof.get("status") != "qualified"
-                or proof.get("window") not in station.WINDOWS):
-            continue
-        profile = replace(profile, window=min(profile.window, proof["window"]))
         candidates[profile] = candidate
         observed[profile] = proof["seconds"]
     task = station.task_profile(prompt, minimum=floor)
@@ -248,7 +254,9 @@ def dispatch(prompt, phase, *, root, cwd, reservation, excluded, flash, write, f
             if live.window < chosen.window:
                 raise station.StationBlocked("La fenêtre active a diminué depuis la réception.")
             last = station.run(prompt, cwd=cwd, root=root, reservation=reservation,
-                               pinned_profile=replace(live, window=chosen.window), write=write)
+                               pinned_profile=replace(live, window=chosen.window), write=write,
+                               background=background)
+            last["profile_proof"] = candidate.identity
         if write or last["status"] not in team.RETRYABLE:
             return last
         if last["status"] == "context_exceeded":

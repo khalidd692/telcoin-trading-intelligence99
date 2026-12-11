@@ -36,7 +36,7 @@ case "$mode" in
             : "${TEL99_CODEX_FLASH_ALIAS:?Alias Flash Next local requis}"
             options+=(--flash-first)
         fi
-        result=$("${runner[@]}" "${options[@]}" --write \
+        result=$("${runner[@]}" "${options[@]}" --write --no-learning \
             'Crée uniquement recette.txt dans cet espace de travail. Vérifie que le fichier contient exactement TEL99_RECETTE_OK. La vérification indépendante doit lire ce fichier et rendre son verdict.')
         printf '%s\n' "$result"
         printf '%s\n' "$result" | python3 -c '

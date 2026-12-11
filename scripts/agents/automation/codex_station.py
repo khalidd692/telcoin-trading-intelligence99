@@ -217,7 +217,7 @@ def plan(task, profiles, *, prompt_rates=None, observed_seconds=None):
     return decision, [eligible[spec.id] for spec in ordered]
 
 
-def codex_command(profile, cwd, thread=None, *, write=False):
+def codex_command(profile, cwd, thread=None, *, write=False, background=False):
     provider = "tel99_station"
     settings = {
         "model_provider": provider,
@@ -243,6 +243,9 @@ def codex_command(profile, cwd, thread=None, *, write=False):
             "Preserve project instructions. Read only mission-relevant files and keep tool output focused."
         ),
     }
+    if background:
+        settings["features.shell_tool"] = False
+        settings["features.memories"] = False
     if profile.id == FLASH_ID:
         # A silent Responses stream may still be pre-filling. Do not retry
         # expensive dropped Flash streams at the client transport layer.
@@ -311,7 +314,7 @@ def observe(events, returncode, *, marker=None):
     return "completed", meta, answer
 
 
-def execute(command, mission, cwd, codex_home, root, lease):
+def execute(command, mission, cwd, codex_home, root, lease, *, background=False):
     # The CLI inherits local paths and locale, but no provider tokens or proxies.
     env = {key: value for key, value in os.environ.items()
            if key in {"HOME", "PATH", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR"}}
@@ -328,10 +331,13 @@ def execute(command, mission, cwd, codex_home, root, lease):
         try:
             while True:
                 try:
-                    out, _ = child.communicate(input=pending, timeout=20)
+                    out, _ = child.communicate(input=pending, timeout=2 if background else 20)
                     return child.returncode, out
                 except subprocess.TimeoutExpired:
                     pending = None
+                    if background and coordination.owner_interactive_priority_active(root):
+                        from scripts.agents.automation.local_deterministic_tools import SessionYielded
+                        raise SessionYielded("owner priority")
                     coordination.renew_lease(root, lease["lease_id"], actor=lease["actor"])
         finally:
             if child.poll() is None:
@@ -375,7 +381,7 @@ def _retire_failed_load(profile):
 
 def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
         exclude_families=(), allowed_model=None, write=False, retire=False, minimum_window=0,
-        pinned_profile=None, qualify_marker=None):
+        pinned_profile=None, qualify_marker=None, background=False, owner_wait=0):
     if write and (reservation is None or cwd.parent != root / "codex-private" / "workspaces"
                   or not cwd.is_dir() or cwd.is_symlink() or not re.fullmatch(r"[a-f0-9]{32}", cwd.name)):
         raise StationBlocked("La production exige un espace de collaboration privé et un bail.")
@@ -439,7 +445,7 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
             break
         attempted.add(profile)
         lease_context = (nullcontext(reservation) if reservation else coordination.local_inference_lease(
-            profile.engine, state_root=root, model=profile.model, wait_timeout=0,
+            profile.engine, state_root=root, model=profile.model, wait_timeout=owner_wait,
             probe_engines=False, auto_reclaim_idle=False, priority="owner",
         ))
         with lease_context as held:
@@ -456,13 +462,17 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
             if not store.put_cas(key, updated, state if state["attempts"] else None):
                 raise StationBlocked("Le point de reprise a changé.")
             started = time.monotonic()
+            interruption = None
             try:
-                command = codex_command(profile, cwd, thread, write=write)
+                command = codex_command(profile, cwd, thread, write=write, background=background)
+                options = {"background": True} if background else {}
                 code, events = execute(command, mission, cwd,
-                                       home, root, held["lease"])
+                                       home, root, held["lease"], **options)
                 status, meta, answer = observe(events, code, marker=qualify_marker)
-            except (OSError, KeyboardInterrupt, coordination.LeaseConflict, CASConflict):
+            except (OSError, KeyboardInterrupt, coordination.LeaseConflict, CASConflict) as exc:
                 status, meta, answer = "interrupted", {}, ""
+                if background and isinstance(exc, KeyboardInterrupt):
+                    interruption = exc
             finished = {**attempt, "status": status, "observation": meta,
                         "duration_seconds": round(time.monotonic() - started, 3)}
             if status == "completed":
@@ -471,6 +481,8 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
             state = {**updated, "attempts": [*updated["attempts"][:-1], finished]}
             if not store.put_cas(key, state, updated):
                 raise StationBlocked("Échec du point de contrôle après exécution.")
+            if interruption is not None:
+                raise interruption
             if (retire and status in ("completed", "context_exceeded", "empty_or_one_token")
                     or not thread and not write and status in ("context_exceeded", "empty_or_one_token")):
                 _retire_failed_load(profile)
@@ -514,7 +526,12 @@ def main(argv=None):
                 mission = input("Mission TEL99 > ") if sys.stdin.isatty() else sys.stdin.read()
             if not mission.strip():
                 return 0 if interactive else 2
-            result = run(mission, cwd=cwd, root=root, resume=resume, inspect=args.inspect)
+            if args.inspect:
+                result = run(mission, cwd=cwd, root=root, resume=resume, inspect=True)
+            else:
+                from scripts.agents.automation.codex_collaboration import _owner_request
+                with _owner_request(root, uuid4().hex):
+                    result = run(mission, cwd=cwd, root=root, resume=resume, owner_wait=20)
             status = result["status"]
             if not interactive or status != "completed":
                 print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -2769,6 +2769,10 @@ class ContinuousLearningWorker:
         include_experimental_magnitude: bool = False,
         update_skill_file: bool = False,
         eval_seed: int = 20261209,
+        mission_lesson: str = "",
+        qualified_ids: set[str] | None = None,
+        rotation: int = 0,
+        verification_gate=None,
     ) -> dict[str, Any]:
         """Run a bounded local multi-family mentor distillation step and register verified methods as Challengers."""
         from scripts.agents.automation import mentor_curriculum
@@ -2784,6 +2788,10 @@ class ContinuousLearningWorker:
             include_experimental_magnitude=include_experimental_magnitude,
             update_skill_file=update_skill_file,
             eval_seed=eval_seed,
+            mission_lesson=mission_lesson,
+            qualified_ids=qualified_ids,
+            rotation=rotation,
+            verification_gate=verification_gate,
         )
         if res.get("promoted") and res.get("distilled_method"):
             challengers = self._load_challenger_methods()
@@ -4944,7 +4952,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", type=Path, default=ide_coordination.default_coordination_state_root())
     parser.add_argument(
         "--action",
-        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live", "run-radar"),
+        choices=("status", "pause", "resume", "resume-guarded", "run-academy-live", "academy-dashboard", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live", "run-radar"),
         default="status",
     )
     parser.add_argument("--trigger", default="scheduled_idle")
@@ -4965,6 +4973,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     worker = ContinuousLearningWorker(args.state_root)
+    if args.action in ("resume-guarded", "run-academy-live", "academy-dashboard"):
+        from scripts.agents.automation import codex_academy
+        if args.action == "academy-dashboard":
+            report = codex_academy.dashboard(worker)
+        elif args.action == "resume-guarded":
+            report = codex_academy.resume_guarded(worker)
+        else:
+            if not math.isfinite(args.minutes) or not 0 < args.minutes <= 120:
+                parser.error("--minutes must be within (0, 120]")
+            try:
+                with local_deterministic_tools.session_deadline(
+                    time.monotonic() + args.minutes * 60, enforce_wall_clock=True,
+                ):
+                    report = codex_academy.run_tick(worker)
+            except (local_deterministic_tools.SessionDeadlineReached,
+                    local_deterministic_tools.SessionYielded):
+                report = {"ok": True, "status": "yielded_or_deadline"}
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if report.get("ok") else 1
     if args.action == "queue-add":
         print(json.dumps(worker.enqueue_mission(args.title, domain=args.domain, objective=args.objective), indent=2, ensure_ascii=False))
         return 0

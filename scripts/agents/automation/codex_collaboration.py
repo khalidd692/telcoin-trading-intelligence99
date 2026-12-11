@@ -111,6 +111,10 @@ def managed_llama(argv, profile, root, reservation):
         try:
             deadline = time.monotonic() + 360
             while time.monotonic() < deadline:
+                owner = cas.owner_interactive_priority_active(root)
+                if owner and owner.get("pid") != os.getpid():
+                    from scripts.agents.automation.local_deterministic_tools import SessionYielded
+                    raise SessionYielded("owner priority while loading llama.cpp")
                 if server.poll() is not None:
                     raise station.StationBlocked("Le processus llama.cpp s'est arrêté au démarrage.")
                 if _served(profile):
@@ -161,6 +165,41 @@ def _dispatch(prompt, phase, *, root, cwd, reservation, excluded, flash, write, 
                                 excluded=excluded, flash=flash, write=write, force_flash=force_flash)
 
 
+def _capture_learning(root, state, ledger, key, handoffs):
+    if (state["status"] != "completed" or "academy_candidate" in state
+            or not state["job"].get("write") or not state["job"].get("learn")):
+        return
+    from scripts.agents.automation import codex_academy
+
+    review = handoffs.get(state["id"], state["completed"][-1]["entry"])
+    if review is None:
+        return
+    candidate = codex_academy.capture(root, state, review.body)
+    state["academy_candidate"] = candidate
+    ledger.put(key, state)
+
+
+@contextmanager
+def _owner_request(root, identifier):
+    """Announce production before waiting for a background turn to yield."""
+    job = f"codex-owner:{identifier}"
+    coord_dir = cas._coord_dir(root)
+    coord_dir.mkdir(parents=True, exist_ok=True)
+    with cas._lease_transaction(coord_dir):
+        prior = cas.owner_interactive_priority_active(root)
+        if prior and prior.get("pid") != os.getpid():
+            raise station.StationBlocked("Une autre session propriétaire est active.")
+        owns_marker = prior is None
+        if owns_marker:
+            cas.set_owner_interactive_priority(root, job_id=job, ttl_seconds=300)
+    try:
+        yield
+    finally:
+        if owns_marker:
+            with cas._lease_transaction(coord_dir):
+                cas.clear_owner_interactive_priority(root, job_id=job)
+
+
 def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
     if not root.is_dir():
         raise station.StationBlocked("Registre partagé absent.")
@@ -178,15 +217,17 @@ def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
             raise station.StationBlocked("Mission inconnue ou dernier tour à rapprocher manuellement.")
         job = state["job"]
         if state["status"] in ("completed", "review_failed"):
+            _capture_learning(root, state, ledger, key, memory)
             return state
         cwd = _private(directory / identifier)
         instructions = cwd / "AGENTS.md"
         if not instructions.exists():
             with instructions.open("x", encoding="utf-8") as handle:
                 handle.write((station.ROOT / "AGENTS.md").read_text(encoding="utf-8"))
-        with cas.local_inference_lease("codex-collaboration", state_root=root, wait_timeout=0,
-                                       probe_engines=False, auto_reclaim_idle=False,
-                                       priority="owner") as reservation:
+        with _owner_request(root, identifier), cas.local_inference_lease(
+            "codex-collaboration", state_root=root, wait_timeout=20,
+            probe_engines=False, auto_reclaim_idle=False, priority="owner",
+        ) as reservation:
             _owner_idle(root)
             for index in range(len(state["completed"]), len(job["phases"])):
                 phase = job["phases"][index]
@@ -194,6 +235,9 @@ def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
                 if phase["role"] == "verification":
                     excluded.update(row["family"] for row in state["completed"])
                 prompt = _phase_prompt(job, index, state, memory)
+                if phase["role"] == "verification" and job.get("learn") and job["write"]:
+                    from scripts.agents.automation.codex_academy import REVIEW_INSTRUCTIONS
+                    prompt += "\n\n" + REVIEW_INSTRUCTIONS
                 state.update(status="running", phase=index)
                 ledger.put(key, state)
                 try:
@@ -236,6 +280,7 @@ def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
                 ledger.put(key, state)
             state.update(status="completed" if state.get("verdict") == "PASS" else "review_failed")
             ledger.put(key, state)
+        _capture_learning(root, state, ledger, key, memory)
     return state
 
 
@@ -270,6 +315,7 @@ def main():
     parser.add_argument("--delegate", action="append", default=[], metavar="SOUS_MISSION")
     parser.add_argument("--resume", metavar="ID")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--no-learning", action="store_true")
     default_flash = os.environ.get("TEL99_FLASH_PROFILE")
     parser.add_argument("--flash-profile", type=Path, default=Path(default_flash) if default_flash else None)
     parser.add_argument("--flash-first", action="store_true")
@@ -294,7 +340,7 @@ def main():
             "La dernière ligne doit être exactement TEL99_VERDICT: PASS, TEL99_VERDICT: FAIL "
             "ou TEL99_VERDICT: INCONCLUSIVE. Sans preuve suffisante, utilise INCONCLUSIVE."
         )})
-        job = {"mission": args.mission, "phases": phases, "write": args.write}
+        job = {"mission": args.mission, "phases": phases, "write": args.write, "learn": not args.no_learning}
     def interrupt(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)

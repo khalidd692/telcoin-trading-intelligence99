@@ -128,3 +128,26 @@ La recette vérifie, pour chaque profil, un petit aller-retour Responses avec co
 Le classement demeure celui de TEL99. Flash reçoit une pénalité croissante avec le contexte estimé, fondée sur le débit plafond rapporté par le propriétaire, soit environ 15,3 tokens/s pour 7 352 tokens en plus de huit minutes. La recette conserve aussi la durée du petit tour réel pour départager les variantes d'un même modèle à fenêtre égale. Cette durée inclut la génération et l'outil. Elle ne sert pas de mesure de préremplissage pour les autres familles.
 
 Pour Flash, le client Responses prévoit un délai d'inactivité proportionnel à la fenêtre et au préremplissage rapporté. La reconnexion automatique du flux Flash est désactivée pour éviter de répéter ce coût sur une coupure.
+
+## Academy V3 autonome sur la station
+
+La formation tourne dans `continuous_learning_worker`, indépendamment d'un chat Codex. Le worker emploie le parc Responses qualifié pour la distillation de mentors, la pratique, la critique, le transfert et la rétention existants. Lancer d'abord la réception des profils sur la station. Le worker sélectionne les mentors selon les compétences mesurées du championnat et répartit les passages du mentor critique entre les familles qualifiées distinctes. Flash peut intervenir comme mentor après sa réception Responses. Sa compétence pédagogique reste un a priori tant que ses résultats n'ont pas été mesurés.
+
+```bash
+bash scripts/agents/automation/start_codex_academy.sh --resume
+```
+
+Cette commande demande une reprise gardée de l'admission du worker, puis programme des tours bornés via le gestionnaire systemd utilisateur. Elle ne démarre pas les anciennes unités proactives. Si le propriétaire a une mission active ou en attente, ou si un moteur externe occupe la station, la reprise est différée. Sans `--resume`, la commande respecte les marqueurs de pause. Le minuteur transitoire continue après fermeture de Codex tant que le gestionnaire systemd utilisateur reste actif. Après un redémarrage de ce gestionnaire, relancer la même commande. Pour suspendre les prochains tours, utiliser `systemctl --user stop tel99-academy-codex.timer`. Les unités existantes se consultent en lecture seule avec le même script et `--status`. Leur configuration et leur activation restent sous contrôle de l'opérateur.
+
+Chaque appel de modèle prend le CAS en arrière-plan et libère le moteur géré avant l'appel suivant. Quand le propriétaire redemande Codex, son lanceur annonce sa priorité. Un tour d'inférence Academy en cours surveille ce signal, interrompt son propre processus et rend le bail. Un chargement Ollama déjà envoyé peut retarder la reprise jusqu'à sa réponse ou son délai de garde. Les clients externes doivent participer au même registre pour la garantie d'exclusivité.
+
+Les tours traitent les rétentions échues sur des problèmes inédits, puis alternent mentorat et pratique adaptative. Les évaluations réservées utilisent un espace vide, sans outils shell ni mémoire Codex implicite. La méthode et le témoin sont évalués sur le même profil avec la parité prévue par le worker. Seul un gain comparé sans régression autorise la promotion d'une méthode distillée dans la mémoire commune, la mémoire du rôle et les candidats Skill existants. Les fichiers Skill actifs ne sont pas modifiés automatiquement. Les dates de rétention J+1 et J+7 restent des échéances, et un succès assisté ne vaut pas rétention autonome.
+
+Une production privée Codex acceptée par une autre famille peut proposer une leçon transférable. Seul le résumé filtré et une empreinte de provenance entrent dans la file de candidats de la mémoire Academy. Le worker traite ce retour au prochain tour de mentorat disponible, derrière la production propriétaire et la rétention échue. La recette synthétique exclut ces enregistrements et les productions peuvent les désactiver avec `--no-learning`. Les missions réelles de `agent_cli` rappellent les méthodes déjà validées. Les missions revues enregistrent les références rappelées et l'issue de la première revue indépendante, sans conserver le texte de la mission dans cet indicateur. Un rappel observé sur une mission réelle ne mesure pas à lui seul un gain causal.
+
+```bash
+bash scripts/agents/automation/start_codex_academy.sh --dashboard
+bash scripts/agents/automation/start_codex_academy.sh --once
+```
+
+Le tableau de bord terminal, également exportable avec `--dashboard-json`, distingue pratique, succès sans aide, succès assistés, gains A/B, régressions, niveau franchi, généralisation testée, rétention et observations de missions réelles. Des compteurs à zéro indiquent une absence de preuve enregistrée. Les tests Cloud emploient des sorties moteur simulées, des fichiers d'état temporaires et le CAS local. Une première distillation sur la RTX, la libération lors d'une demande propriétaire et les échéances J+1 et J+7 constituent les validations station suivantes. Aucun service n'a été activé depuis le Cloud.
