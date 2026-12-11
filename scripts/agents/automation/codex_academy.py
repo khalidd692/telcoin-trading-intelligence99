@@ -338,8 +338,17 @@ def dashboard(worker):
     now = datetime.now(timezone.utc)
     for name, row in roles.items():
         relevant = [receipt for receipt in receipts if receipt.get("role") == name]
-        row.update(academy_curriculum.diagnostics(relevant))
-        row["curriculum_trials"] = sum(str(r.get("family", "")).startswith("curriculum-") for r in relevant)
+        diagnostic = academy_curriculum.diagnostics(relevant)
+        row.update(diagnostic)
+        # diagnostics.regressions is a recent-window count, not the lifetime total.
+        row["recent_regressions"] = diagnostic["regressions"]
+        row["regressions"] = 0
+        row["curriculum_trials"] = len({
+            r["case_id"] for r in relevant
+            if r.get("case_id") and r.get("comparable_pair") is True
+            and r.get("request_parity") == "matched"
+            and str(r.get("family", "")).startswith("curriculum-")
+        })
         row["competencies"] = {
             family: academy_curriculum.diagnostics([r for r in relevant if r.get("family") == family])
             for family in sorted({str(r.get("family")) for r in relevant if r.get("family")})
@@ -349,10 +358,17 @@ def dashboard(worker):
         ]
         row["curriculum_work_observations"] = 0
         row["curriculum_work_independent_passes"] = 0
+    counted_cases = set()
     for receipt in receipts:
         role = roles.get(receipt.get("role"))
-        if role is None or receipt.get("request_parity") != "matched":
+        if role is None or receipt.get("request_parity") != "matched" or receipt.get("comparable_pair") is not True:
             continue
+        case_id = receipt.get("case_id")
+        if isinstance(case_id, str) and case_id:
+            key = (receipt.get("role"), receipt.get("family"), case_id)
+            if key in counted_cases:
+                continue
+            counted_cases.add(key)
         role["paired"] += 1
         role["unaided_passes"] += int(bool((receipt.get("control") or {}).get("ok")))
         role["assisted_passes"] += int(bool((receipt.get("assisted") or {}).get("ok")))
