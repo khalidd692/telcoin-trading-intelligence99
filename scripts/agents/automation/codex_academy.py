@@ -213,7 +213,10 @@ def run_tick(worker):
                     adaptive=True,
                 )
                 return {"ok": True, "status": "practice", "role": result.get("role", target["role"]),
-                        "comparable": result.get("comparable_pair", False)}
+                        "comparable": result.get("comparable_pair", False),
+                        "practice_review_status": (result.get("pedagogical_cycle") or {}).get("practice_review_status"),
+                        "acquisition_verified": result.get("acquisition_verified", False),
+                        "regression": result.get("regression", False)}
             role = target["role"]
             if pending:
                 wanted = pending.tags[1]
@@ -326,7 +329,8 @@ def dashboard(worker):
                       "work_independent_passes": 0, "practice_attempts": 0,
                       "practice_passes": 0, "observed_gains_24h": 0,
                       "paired_24h": 0, "regressions_24h": 0,
-                      "autonomous_passes_24h": 0, "observed_gains_per_elapsed_hour_24h": 0.0}
+                      "autonomous_passes_24h": 0, "observed_gains_per_elapsed_hour_24h": 0.0,
+                      "practice_review_outcomes": {}, "practice_independent_passes": 0}
         for row in agent_academy.audit_12_roles_curriculum()["curriculum"]
     }
     from scripts.agents.automation import academy_curriculum, intellectual_evaluation
@@ -407,6 +411,15 @@ def dashboard(worker):
                 if role is not None and type(row.get("practice_ok")) is bool:
                     role["practice_attempts"] += 1
                     role["practice_passes"] += int(row["practice_ok"])
+                    outcome = row.get("practice_review_status", "legacy_unclassified")
+                    if outcome not in ("legacy_unclassified", "no_production", "invalid_or_missing_review",
+                                       "independence_unconfirmed", "pass", "revise"):
+                        outcome = "legacy_unclassified"
+                    counts = role["practice_review_outcomes"]
+                    counts[outcome] = counts.get(outcome, 0) + 1
+                    role["practice_independent_passes"] += int(
+                        outcome == "pass" and row.get("model_diversity_achieved") is True
+                        and row["practice_ok"] is True)
     return {
         "ok": True, "roles": roles, "academy_turns": worker.load_state().get("codex_academy_turn", 0),
         "reviewed_work_candidates": sum(CANDIDATE_TAG in row.tags for row in entries),
