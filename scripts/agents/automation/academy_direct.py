@@ -9,10 +9,11 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from scripts.agents.automation import (
     codex_fleet as fleet, codex_station as station, ollama_native as native,
-    provider_router, local_deterministic_tools as tools,
+    provider_router, ide_coordination as cas,
 )
 
 SYSTEM = (
@@ -38,6 +39,15 @@ def native_request(request):
     # The parent validates catalog, local server and lease; the provider also
     # enforces the local catalog and generation limits. It must not acquire a
     # second lease or start another server.
+    active = cas.active_leases(Path(request["root"]))["active"]
+    if not any(
+        row.get("resource_id") == cas.LOCAL_INFERENCE_RESOURCE
+        and row.get("actor") == "engine:codex-collaboration"
+        and row.get("pid") == os.getppid()
+        and row.get("lease_id") == request["lease_id"]
+        for row in active
+    ):
+        raise station.StationBlocked("Native Academy parent lease not confirmed")
     os.environ["TEL99_STATION_RTX"] = "1"
     settings = request["settings"]
     profile = station.Profile(**request["profile"])
@@ -132,6 +142,7 @@ def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets
                 raise station.StationBlocked("Native Academy context differs from admitted profile")
             request = json.dumps({
                 "profile": vars(live), "settings": settings, "prompt": prompt,
+                "root": str(root), "lease_id": reservation["lease"]["lease_id"],
             }, ensure_ascii=False)
             # Same parent-death, preemption, heartbeat and owned-process cleanup
             # as the existing Codex launcher; the child has no model tools.
