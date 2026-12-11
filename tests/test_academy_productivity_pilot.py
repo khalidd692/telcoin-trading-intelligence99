@@ -1,0 +1,113 @@
+"""CPU-only tests for the opt-in Academy productivity pilot."""
+import json
+import os
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch, Mock
+
+from scripts.agents.automation import academy_direct as direct, codex_academy as academy
+from scripts.agents.automation import codex_station as station
+
+
+class AcademyDirectTests(unittest.TestCase):
+    def test_pilot_disabled_does_not_discover_or_load(self):
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "0"}), patch.object(direct.fleet, "qualified_profiles") as discover:
+            self.assertIsNone(direct.dispatch("role", "prompt", root=Path("/tmp"), reservation={},
+                                             excluded=set(), flash=None, model=None, budgets={}))
+            discover.assert_not_called()
+
+    def test_unconfirmed_parent_refuses_before_provider(self):
+        with patch.object(direct.cas, "active_leases", return_value={"active": []}), patch.object(direct.native, "OllamaNativeProvider") as provider:
+            with self.assertRaises(station.StationBlocked):
+                direct.native_request({"root": "/tmp", "lease_id": "not-owned"})
+            provider.assert_not_called()
+
+    def test_reply_must_be_complete_and_attested(self):
+        good = {"answer": "solution", "done_reason": "stop",
+                "settings_sha256": "a" * 64, "thinking_incomplete": False}
+        self.assertEqual(direct._verified_reply(json.dumps(good)), good)
+        for update in ({"done_reason": "length"}, {"done_reason": "unknown"}, {"answer": ""},
+                       {"settings_sha256": "guess"}, {"thinking_incomplete": True}):
+            with self.subTest(update=update), self.assertRaises(station.StationBlocked):
+                direct._verified_reply(json.dumps({**good, **update}))
+
+    def test_native_dispatch_uses_existing_guard_and_preserves_model(self):
+        p = station.Profile("local/test", "llama.cpp", "test.gguf", 32768)
+        candidate = SimpleNamespace(identity="qualified-proof")
+        budget = dict(timeout=120, max_tokens=1024, num_thread=8, task_profile="agent_text",
+                      think=True, response_format=None)
+        reply = json.dumps({"answer": "ok", "done_reason": "stop",
+                            "settings_sha256": "b" * 64, "thinking_incomplete": False})
+        lease = {"lease": {"lease_id": "lease"}}
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1"}), patch.object(
+            direct, "allowed", return_value=True
+        ), patch.object(
+            direct.fleet, "qualified_profiles", return_value=[(p, candidate, {"seconds": 1})]
+        ), patch.object(station, "task_profile"), patch.object(
+            station, "plan", return_value=(None, [p])
+        ), patch.object(direct.native, "strip_academy_prompt_wrappers", return_value={"primary_prompt": "x"}), patch.object(
+            direct.native, "plan_academy_inference_budget", return_value=budget
+        ) as plan, patch.object(
+            direct.fleet, "activate", return_value=nullcontext(replace(p, resident=True))
+        ) as activate, patch.object(station, "execute", return_value=(0, reply)) as execute:
+            cache = {}
+            kwargs = dict(root=Path("/tmp"), reservation=lease, excluded=set(), flash=None,
+                          model=p.model, budgets=cache)
+            first = direct.dispatch("role", "control", **kwargs)
+            second = direct.dispatch("role", "assisted", **kwargs)
+            self.assertEqual(first["direct_settings_sha256"], second["direct_settings_sha256"])
+            self.assertEqual(first["attempt"]["binding"][1], p.model)
+            self.assertEqual(activate.call_count, 2)
+            plan.assert_called_once()
+            self.assertTrue(execute.call_args.kwargs["background"])
+            execute.return_value = (1, "")
+            with self.assertRaises(station.StationBlocked):
+                direct.dispatch("role", "control", **kwargs)
+
+    def test_flash_and_unproven_catalog_models_are_refused(self):
+        self.assertFalse(direct.allowed(station.Profile(station.FLASH_ID, "llama.cpp", "flash", 32768)))
+        self.assertFalse(direct.allowed(station.Profile("nonexistent-model", "ollama", "unknown", 32768)))
+
+
+class AcademyBatchTests(unittest.TestCase):
+    def test_batch_is_bounded_and_stops_on_defer(self):
+        with patch.object(academy, "run_tick", side_effect=[
+            {"ok": True, "status": "practice"},
+            {"ok": True, "status": "deferred", "reason": "GPU busy"},
+        ]) as tick:
+            result = academy.run_session(object(), max_turns=4)
+            self.assertEqual(result["status"], "batch_stopped")
+            self.assertEqual(tick.call_count, 2)
+
+    def test_batch_stops_before_new_turn_without_time(self):
+        with patch.object(academy.local_deterministic_tools, "bounded_timeout", return_value=15), patch.object(academy, "run_tick") as tick:
+            result = academy.run_session(object(), max_turns=4)
+            self.assertEqual(result["status"], "batch_budget")
+            tick.assert_not_called()
+
+    def test_batch_has_hard_turn_limit(self):
+        with patch.object(academy, "run_tick", return_value={"ok": True, "status": "practice"}) as tick:
+            self.assertEqual(academy.run_session(object(), max_turns=4)["status"], "batch_completed")
+            self.assertEqual(tick.call_count, 4)
+        with self.assertRaises(ValueError):
+            academy.run_session(object(), max_turns=5)
+
+    def test_default_preserves_single_turn_shape(self):
+        expected = {"ok": True, "status": "practice"}
+        with patch.object(academy, "run_tick", return_value=expected) as tick:
+            self.assertEqual(academy.run_session(object()), expected)
+            tick.assert_called_once()
+
+    def test_metrics_refuse_missing_naive_future_and_stale_dates(self):
+        now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+        self.assertTrue(academy._recent_receipt({"at": "2026-12-11T11:00:00Z"}, now))
+        for value in (None, "bad", "2026-12-11T11:00:00", "2026-12-12T11:00:00Z", "2026-12-09T12:00:00Z"):
+            self.assertFalse(academy._recent_receipt({"at": value}, now))
+
+
+if __name__ == "__main__":
+    unittest.main()
