@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 
 from scripts.agents.automation import benchmark_unseen_v3, local_deterministic_tools, mentor_curriculum
 from scripts.agents.intelligence.memory import Entry, MemoryStore
@@ -95,9 +96,10 @@ def _flash_profile():
 
 
 def _academy_model_call(worker, cwd, flash):
-    from scripts.agents.automation import codex_fleet, codex_station, continuous_learning_worker
+    from scripts.agents.automation import academy_direct, codex_fleet, codex_station, continuous_learning_worker
 
     known_families = {}
+    direct_budgets = {}
 
     def call(role, prompt, *, model=None, exclude_model=None):
         _ready(worker)
@@ -105,17 +107,28 @@ def _academy_model_call(worker, cwd, flash):
         excluded = {known_families.get(exclude_model, model_family_for(exclude_model))} if exclude_model else set()
         with codex_fleet._lease(worker.state_root, priority="background") as reservation:
             _ready(worker)
-            result = codex_fleet.dispatch(
-                prompt, {}, root=worker.state_root, cwd=cwd, reservation=reservation,
-                excluded=excluded, flash=flash, write=False, model=model, background=True,
+            result = academy_direct.dispatch(
+                role, prompt, root=worker.state_root, reservation=reservation,
+                excluded=excluded, flash=flash, model=model, budgets=direct_budgets,
             )
+            if result is None:
+                result = codex_fleet.dispatch(
+                    prompt, {}, root=worker.state_root, cwd=cwd, reservation=reservation,
+                    excluded=excluded, flash=flash, write=False, model=model, background=True,
+                )
         if not result or result["status"] != "completed":
             raise codex_station.StationBlocked("Inférence Academy Responses incomplète.")
         binding = result["attempt"]["binding"]
         catalog_id = (result["attempt"].get("decision") or {}).get("chosen")
         if catalog_id:
             known_families[binding[1]] = model_family_for(catalog_id)
-        settings_hash = codex_fleet.signature([result["profile_proof"], binding, role, "academy-tool-free"])
+        if "direct_settings_sha256" in result:
+            settings_hash = codex_fleet.signature([
+                result["profile_proof"], binding, role, "academy-native",
+                result["direct_settings_sha256"],
+            ])
+        else:
+            settings_hash = codex_fleet.signature([result["profile_proof"], binding, role, "academy-tool-free"])
         return continuous_learning_worker._OllamaReply(
             result["answer"], binding[1], request_settings_sha256=settings_hash,
         )
@@ -258,6 +271,19 @@ def resume_guarded(worker):
         return {"ok": False, "status": "deferred", "reason": str(exc)}
 
 
+def _recent_receipt(receipt, now):
+    value = receipt.get("at")
+    if not isinstance(value, str):
+        return False
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            return False
+        return now - timedelta(hours=24) <= stamp <= now
+    except (ValueError, OverflowError):
+        return False
+
+
 def dashboard(worker):
     """Project the existing receipts and retention schedule, without inference."""
     from scripts.agents.automation import agent_academy
@@ -269,11 +295,14 @@ def dashboard(worker):
                       "retention_assisted_passes": 0, "generalization_tests": 0,
                       "generalization_passes": 0, "work_observations": 0,
                       "work_independent_passes": 0, "practice_attempts": 0,
-                      "practice_passes": 0}
+                      "practice_passes": 0, "observed_gains_24h": 0,
+                      "paired_24h": 0, "regressions_24h": 0,
+                      "autonomous_passes_24h": 0, "observed_gains_per_elapsed_hour_24h": 0.0}
         for row in agent_academy.audit_12_roles_curriculum()["curriculum"]
     }
     from scripts.agents.automation import academy_curriculum, intellectual_evaluation
     receipts = worker._load_comparable_reserved_receipts()
+    now = datetime.now(timezone.utc)
     for name, row in roles.items():
         relevant = [receipt for receipt in receipts if receipt.get("role") == name]
         row.update(academy_curriculum.diagnostics(relevant))
@@ -296,6 +325,13 @@ def dashboard(worker):
         role["assisted_passes"] += int(bool((receipt.get("assisted") or {}).get("ok")))
         role["observed_gains"] += int(receipt.get("observed_gain") is True)
         role["regressions"] += int(receipt.get("regression") is True)
+        if _recent_receipt(receipt, now):
+            role["paired_24h"] += 1
+            role["observed_gains_24h"] += int(
+                receipt.get("observed_gain") is True and receipt.get("regression") is not True)
+            role["regressions_24h"] += int(receipt.get("regression") is True)
+            role["autonomous_passes_24h"] += int(bool((receipt.get("control") or {}).get("ok")))
+            role["observed_gains_per_elapsed_hour_24h"] = round(role["observed_gains_24h"] / 24, 4)
         if (receipt.get("control") or {}).get("ok"):
             role["highest_unaided_level"] = max(role["highest_unaided_level"] or 0,
                                                int(receipt.get("difficulty_level") or 1))
