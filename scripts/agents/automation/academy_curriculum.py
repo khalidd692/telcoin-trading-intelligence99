@@ -58,13 +58,18 @@ def diagnostics(receipts, *, base_ceiling=4):
         and not all((row.get("control") or {}).get("ok") is True for row in later)
     )
     level = max((row.get("difficulty_level") or 1 for row in passed), default=0)
-    mastery = bool(len(latest) == 2 and all(
+    repeated_pattern = len(later) == 3 and len({
+        (row.get("family"), row.get("difficulty_level"), row.get("method_sha256"))
+        for row in later
+    }) == 1
+    mastery = bool(len(latest) == 2 and latest[0].get("family") == latest[1].get("family") and all(
         (row.get("control") or {}).get("ok") is True and not row.get("regression")
         and (row.get("difficulty_level") or 1) == level for row in latest
     ))
     return {
         "distinct_trials": len(cases),
         "repetitions": repeats,
+        "unproductive_repetition": stagnant and repeated_pattern,
         "regressions": sum(row.get("regression") is True for row in recent),
         "missing_competency": not passed,
         "stagnation": stagnant,
@@ -196,7 +201,7 @@ def renew(worker, memory, call, *, role, mentors, health, counter):
     # Refresh a stalled or mastered program periodically, while preserving all
     # existing versions and their receipts.
     if (entry is None or health["stagnation"] or health["mastery"] or health["regressions"]
-            or health["repetitions"] or health["missing_competency"]):
+            or health["repetitions"] or health["unproductive_repetition"] or health["missing_competency"]):
         role_key = role.removeprefix("tel99-")
         prompt = (
             f"Conçois un programme pour {role_key}. Diagnostics={json.dumps(health)}. "

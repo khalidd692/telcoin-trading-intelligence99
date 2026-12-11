@@ -28,7 +28,7 @@ for label, row in data["roles"].items():
     flags = ", ".join(label for key, label in (
         ("missing_competency", "à démontrer"), ("stagnation", "stagnation"),
         ("mastery", "maîtrise"), ("ceiling", "plafond historique"), ("regressions", "régression"),
-        ("repetitions", "répétition")) if row[key])
+        ("unproductive_repetition", "répétition improductive"), ("repetitions", "doublons")) if row[key])
     print("{:<22} {:>9} {:>9} {:>9} {:>5} {:>4} {:>9} {:>9} {:>8} {:>8}  {}".format(
         label, practice, unaided, assisted, row["observed_gains"], row["highest_unaided_level"] or "-",
         row["retention_autonomous_passes"], row["retention_assisted_passes"], generalized, work, flags or "-"))

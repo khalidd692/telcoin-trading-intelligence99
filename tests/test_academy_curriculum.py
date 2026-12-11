@@ -23,6 +23,7 @@ class CurriculumTests(unittest.TestCase):
         rows = [receipt("a"), receipt("a"), receipt("b"), receipt("c", regression=True)]
         status = curriculum.diagnostics(rows)
         self.assertTrue(status["stagnation"])
+        self.assertTrue(status["unproductive_repetition"])
         self.assertEqual(status["repetitions"], 1)
         self.assertEqual(status["regressions"], 1)
         self.assertTrue(status["missing_competency"])
