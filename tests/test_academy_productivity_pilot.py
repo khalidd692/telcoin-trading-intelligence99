@@ -15,7 +15,7 @@ from scripts.agents.automation import codex_station as station
 
 class AcademyDirectTests(unittest.TestCase):
     def test_pilot_disabled_does_not_discover_or_load(self):
-        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "0"}), patch.object(direct.fleet, "qualified_profiles") as discover:
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "0"}), patch.object(direct, "qualified_profiles") as discover:
             self.assertIsNone(direct.dispatch("role", "prompt", root=Path("/tmp"), reservation={},
                                              excluded=set(), flash=None, model=None, budgets={}))
             discover.assert_not_called()
@@ -46,8 +46,8 @@ class AcademyDirectTests(unittest.TestCase):
         with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1"}), patch.object(
             direct, "allowed", return_value=True
         ), patch.object(
-            direct.fleet, "qualified_profiles", return_value=[(p, candidate, {"seconds": 1})]
-        ), patch.object(station, "task_profile"), patch.object(
+            direct, "qualified_profiles", return_value=[(p, candidate, {"seconds": 1})]
+        ), patch.object(
             station, "plan", return_value=(None, [p])
         ), patch.object(direct.native, "strip_academy_prompt_wrappers", return_value={"primary_prompt": "x"}), patch.object(
             direct.native, "plan_academy_inference_budget", return_value=budget
@@ -68,9 +68,63 @@ class AcademyDirectTests(unittest.TestCase):
             with self.assertRaises(station.StationBlocked):
                 direct.dispatch("role", "control", **kwargs)
 
+    def test_native_proof_is_distinct_from_codex_proof(self):
+        p = station.Profile("local/test", "llama.cpp", "test.gguf", 32768)
+        c = SimpleNamespace(profile=p, identity="fingerprint")
+        record = {"model": p.model, "window": p.window, "status": "qualified",
+                  "capabilities": ["text", "structured_json"], "seconds": 1}
+        registry = Mock()
+        registry.read.return_value = {"status": "qualified", "window": 32768, "seconds": 1}
+        with patch.object(direct, "allowed", return_value=True), patch.object(
+            direct.fleet, "discover", return_value=[c]
+        ) as discover, patch.object(direct.fleet, "_registry", return_value=registry):
+            self.assertEqual(list(direct.qualified_profiles(Path("/tmp"))), [])
+            registry.read.assert_called_with("native/fingerprint")
+            registry.read.return_value = record
+            self.assertEqual(list(direct.qualified_profiles(Path("/tmp"))), [(p, c, record)])
+            discover.assert_called_with(native=True)
+
+    def test_native_qualification_requires_both_formats_and_clean_release(self):
+        import tempfile
+        p = station.Profile("local/test", "llama.cpp", "test.gguf", 32768)
+        c = SimpleNamespace(profile=p, identity="fingerprint")
+        registry = Mock()
+        registry.read.return_value = None
+        lease = {"lease": {"lease_id": "lease"}}
+        def reply(live, settings, prompt, **kwargs):
+            marker = direct.re.search(r"TEL99_NATIVE_[0-9a-f]{32}", prompt).group()
+            text = marker if settings["response_format"] is None else json.dumps({"marker": marker, "sum": 17})
+            return {"answer": text}
+        with tempfile.TemporaryDirectory() as folder, patch.object(direct, "allowed", return_value=True), patch.object(
+            direct.fleet, "_lease", return_value=nullcontext(lease)
+        ), patch.object(direct.fleet, "_registry", return_value=registry), patch.object(
+            direct.fleet, "discover", return_value=[c]
+        ), patch.object(direct.fleet.team, "_owner_idle"), patch.object(
+            direct.fleet, "activate", return_value=nullcontext(replace(p, resident=True))
+        ), patch.object(direct, "_run_request", side_effect=reply) as request:
+            rows = direct.qualify(Path(folder), [p.model])
+            self.assertEqual(rows[0]["status"], "qualified")
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(registry.put.call_args.args[0], "native/fingerprint")
+            self.assertEqual(registry.put.call_args.args[1]["capabilities"], ["text", "structured_json"])
+
     def test_flash_and_unproven_catalog_models_are_refused(self):
         self.assertFalse(direct.allowed(station.Profile(station.FLASH_ID, "llama.cpp", "flash", 32768)))
         self.assertFalse(direct.allowed(station.Profile("nonexistent-model", "ollama", "unknown", 32768)))
+
+
+class NativeInventoryTests(unittest.TestCase):
+    def test_native_inventory_uses_catalog_without_codex_cli_or_tools(self):
+        with patch.object(direct.fleet, "_ollama_tags", return_value={"gemma4:26b-a4b-it-qat": "digest"}), patch.object(
+            station, "HTTP", return_value={"version": "test"}
+        ), patch.object(direct.fleet, "_local_binary", return_value=None), patch.object(
+            direct.fleet.subprocess, "run"
+        ) as run, patch.object(station, "inventory") as inventory:
+            candidates = list(direct.fleet.discover(native=True))
+            self.assertEqual([c.profile.model for c in candidates], ["gemma4:26b-a4b-it-qat"])
+            self.assertTrue(candidates[0].native_only)
+            run.assert_not_called()
+            inventory.assert_not_called()
 
 
 class AcademyBatchTests(unittest.TestCase):
