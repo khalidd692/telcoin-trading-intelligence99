@@ -205,6 +205,22 @@ MODEL_CATALOG: tuple[ModelSpec, ...] = (
         ),
     ),
 
+    ModelSpec(
+        id="local/station-flash-next-llamacpp",
+        provider="llama.cpp",
+        location=LOCAL,
+        cost_tier=COST_FREE,
+        supports_tools=False,
+        context_tokens=65536,
+        latency_tier="slow",
+        quality_prior=0.65,
+        evidence="Station Flash Next 180B Q2_0 profile. Exact served alias and Responses reception required.",
+        verified=False,
+        tags=("free", "local", "llama.cpp", "station-rtx", "family:qwen38"),
+        endpoint="http://127.0.0.1:8080/v1/responses",
+        served_ids=(),
+    ),
+
     # TEL99 Linux local catalogue 2026-11-30
     ModelSpec(
         id='local/ollama-mimo-v2.6-9b', provider="ollama", location=LOCAL, cost_tier=COST_FREE,

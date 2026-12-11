@@ -53,3 +53,53 @@ TEL99_TEST_CODEX_CLI=1 python3 -B -m unittest tests.test_codex_station_cli -v
 ## Retour arrière
 
 Quitter le lanceur TEL99 et rouvrir Codex avec la commande et le profil locaux habituels. Le lanceur n'installe aucun composant, ne change aucun fichier de configuration utilisateur ni service, et ne modifie aucun modèle. Pour retirer son code du checkout, revenir à la branche précédemment utilisée. Conserver `codex-private` pour les sessions et le diagnostic. Ne modifier ni le registre CAS partagé ni les répertoires mémoire des agents.
+
+## Collaboration multimodèle et Qwen4 128K
+
+Cette section actualise les limites du pilote décrit plus haut. Le propriétaire a observé Qwen4 à 131 072 tokens dans Codex local et a signalé que ce profil a permis la reprise de la production M2. Le lanceur sonde `tel99-codex-qwen4:128k`, ou le tag exact indiqué par `TEL99_CODEX_QWEN128_ALIAS`. Il vérifie l'installation locale, les outils et `num_ctx`, et plafonne la fenêtre au contexte résident quand Ollama l'annonce. Le test Cloud utilise un inventaire simulé. Le script de réception vérifie le choix du profil et un aller-retour réel de session sur la station, avec une mission courte.
+
+Exemple de campagne séquentielle après libération du GPU.
+
+```bash
+python3 -B -m scripts.agents.automation.codex_collaboration --write \
+  --delegate 'Analyse les cas limites de la proposition' \
+  'Prépare un brouillon technique et ses tests dans cet espace de travail'
+```
+
+La production avec `--write` est confinée par Codex à un répertoire neuf et privé sous le registre station, avec mode `workspace-write`, recherche et réseau désactivés, et répertoires temporaires globaux exclus. Le projet reste non approuvé. Les règles du dépôt sont copiées au démarrage. Les autres étapes restent en lecture seule. La campagne choisit les profils via le routeur, utilise un bail GPU exclusif sur toute la séquence et refuse de démarrer si Ollama a déjà un modèle résident, si le port llama.cpp est occupé, si la station signale un processus GPU, ou si une session propriétaire est prioritaire. Cette garantie suppose des clients coopératifs via le CAS. Elle ne s'appuie sur aucune capacité d'annulation d'une mission M2 externe.
+
+Les sous-missions sont données par le propriétaire. Elles excluent la famille du producteur. La vérification finale exclut toutes les familles contributrices et donne un verdict documenté `PASS`, `FAIL` ou `INCONCLUSIVE`. Avec une délégation, il faut au moins trois familles admissibles pour terminer la campagne. Un verdict de modèle reste un avis, sans promotion automatique de connaissances. Chaque production complète reste dans `MemoryStore` sous `codex-private/handoffs`. Le destinataire reçoit des extraits bornés, ainsi que l'espace de travail commun. `--resume ID` reprend au prochain point de contrôle achevé. Après une interruption ou un résultat ambigu, le registre conserve l'état à rapprocher. Le tour potentiellement exécuté n'est pas rejoué automatiquement.
+
+Un dépassement de contexte sans appel d'outil peut sélectionner une fenêtre supérieure, puis un autre moteur si une fenêtre suffisante existe. La reprise interactive de `codex_station` utilise le fil natif tant que son budget le permet. Avant un dépassement prévisible, elle ouvre un fil neuf à partir du bilan enregistré et de la demande de reprise. Ce bilan est borné aux 6 000 derniers caractères de la réponse. La transcription native complète reste disponible pour diagnostic. La passation anticipée et la compression interne Codex sont deux mécanismes distincts. La récupération après un échec opaque de cette compression et la correction automatique après rejet du vérificateur restent à valider.
+
+### Flash Next 180B
+
+Le profil Flash est explicite et local. Fournir un fichier JSON détenu par l'opérateur, avec des chemins absolus vers le binaire installé et le premier GGUF du modèle existant. Exemple de forme. Reporter les réglages réellement validés de la station.
+
+```json
+{
+  "binary": "/chemin/local/llama-server",
+  "model": "/chemin/local/Flash-Next-180B-Q2_0-00001-of-00002.gguf",
+  "options": {
+    "--flash-attn": "on",
+    "--cache-type-k": "q8_0",
+    "--cache-type-v": "q8_0"
+  }
+}
+```
+
+Exporter le chemin dans `TEL99_FLASH_PROFILE` et l'alias exact à servir dans `TEL99_CODEX_FLASH_ALIAS`. Le lanceur fixe le bind à `127.0.0.1:8080`, un slot et 65 536 tokens. Il exige un port libre, le GPU inoccupé et un état Ollama vide. Il valide ensuite la santé, le slot et le modèle annoncé, et contrôle la propriété du port avec `ss`. Il ne termine que le processus Flash qu'il a lancé. Si Flash est indisponible ou reçoit un appel Responses incompatible, le résultat de la réception le signale. L'alias autorisé et l'absence de score Flash dans le championnat expliquent le recours à un a priori conservateur du catalogue pour ce profil.
+
+### Une recette, quatre étapes
+
+Lancer les étapes progressivement après export de `TEL99_COORDINATION_STATE`. La recette ne télécharge rien. L'étape sans argument inspecte l'inventaire. Les étapes live prennent le bail partagé et refusent de décharger un modèle qui leur préexistait. Un bail actif ou un modèle Ollama conservé en cache peut donc différer un essai.
+
+```bash
+bash scripts/agents/automation/validate_codex_station.sh
+bash scripts/agents/automation/validate_codex_station.sh --live
+bash scripts/agents/automation/validate_codex_station.sh --qwen128
+bash scripts/agents/automation/validate_codex_station.sh --collaborate
+bash scripts/agents/automation/validate_codex_station.sh --flash
+```
+
+Les deux dernières étapes exigent la création d'un fichier dans le nouvel espace privé, un verdict indépendant et une vérification déterministe du contenu. L'étape `--flash` lance Flash pour la production et sollicite ensuite un vérificateur Ollama. Quitter simplement le lanceur pour revenir au profil Codex habituel.
