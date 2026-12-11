@@ -12,6 +12,7 @@ import re
 import signal
 import sys
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -224,7 +225,85 @@ def qualify(root, names=()):
     return results
 
 
-def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets):
+def pair_reuse_enabled():
+    return enabled() and os.environ.get("TEL99_ACADEMY_PAIR_REUSE") == "1"
+
+
+class PairedNativeSession:
+    """One existing lease for at most two text requests; never cache across pairs.
+
+    Only an owned Ollama activation may survive the first request. The caller
+    owns the scope and must close it before recording a completed pair.
+    """
+    def __init__(self, root, ready):
+        self.root, self.ready = root, ready
+        self.calls = 0
+        self._closed = False
+        self._scope = ExitStack()
+        self._engine = ExitStack()
+        self._reservation = self._candidate = self._live = None
+        self._last = 0.0
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            # Engine cleanup is registered after the lease: LIFO releases
+            # the owned model first, under the very same lease.
+            self._scope.close()
+
+    @contextmanager
+    def reservation(self):
+        if self._closed or self.calls >= 2:
+            raise station.StationBlocked("Native pair already closed")
+        try:
+            if not self.calls:
+                self._reservation = self._scope.enter_context(
+                    fleet._lease(self.root, priority="background")
+                )
+                self._scope.callback(self._engine.close)
+            self.calls += 1
+            self.ready()
+            yield self._reservation
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            if self.calls == 2:
+                self.close()
+
+    @contextmanager
+    def activate(self, candidate, root, reservation):
+        if self._closed or root != self.root or reservation is not self._reservation:
+            raise station.StationBlocked("Native pair reservation mismatch")
+        if self.calls == 1 and candidate.profile.engine == "ollama":
+            self._live = self._engine.enter_context(fleet.activate(candidate, root, reservation))
+            self._candidate = candidate
+            yield self._live
+            self._last = time.monotonic()
+            return
+        if self._live is not None:
+            if (candidate == self._candidate and time.monotonic() - self._last <= 10):
+                self.ready()
+                available = fleet.local_model_routing.available_memory_mib()
+                if available is None or available < cas.RESIDENT_MIN_FREE_MIB:
+                    raise station.StationBlocked("Native pair resident RAM guard")
+                lease = reservation["lease"]
+                cas.renew_lease(root, lease["lease_id"], actor=lease["actor"])
+                live = fleet._ollama_live(candidate)
+                if live != self._live:
+                    raise station.StationBlocked("Native pair resident profile changed")
+                # The existing child provider checks thermal headroom on
+                # every request; station.execute retains owner preemption.
+                yield live
+                return
+            # Different fingerprint or a long gap: retire before any new load.
+            self._engine.close()
+            self._live = None
+        with fleet.activate(candidate, root, reservation) as live:
+            yield live
+
+
+def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets, activation=None):
     """Return None only before inference if no native candidate is admitted.
 
     After a native request starts, never silently retry through Codex. The
@@ -268,7 +347,7 @@ def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets
         if len(prompt.encode("utf-8")) + len(SYSTEM.encode("utf-8")) + settings["max_tokens"] + 512 > profile.window:
             continue
         candidate = candidates[profile]
-        with fleet.activate(candidate, root, reservation) as live:
+        with (activation or fleet.activate)(candidate, root, reservation) as live:
             if live.window != profile.window:
                 raise station.StationBlocked("Native Academy context differs from admitted profile")
             row = _run_request(live, settings, prompt, root=root, reservation=reservation)

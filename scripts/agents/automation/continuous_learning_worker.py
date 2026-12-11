@@ -16,6 +16,7 @@ Strictly Reuse-First (ZERO second supervisor, ZERO parallel system):
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -1963,61 +1964,67 @@ class ContinuousLearningWorker:
         # Freeze per-pair throughput lookup so Arm A updating model_throughput.json NEVER shifts Arm B's timeout!
         pair_tp_token = ollama_native.RESERVED_PAIR_THROUGHPUT_CACHE.set({})
         try:
-            for idx, arm in enumerate(arms):
-                sess_id = f"res-{seed}-{arm}-{time.time_ns()}-{idx}"
-                sessions_by_arm[arm] = sess_id
-                if idx == 1 and first_model and pinned_model_call is not None:
-                    call_fn = lambda r, p, _m=first_model: pinned_model_call(r, p, model=_m)
-                else:
-                    call_fn = model_call
-                attempted_arms += 1
-                try:
-                    rec = ie.run_case(
-                        case,
-                        role,
-                        call_fn,
-                        phase="reserved_control" if arm == "A" else "reserved_assisted",
-                        method_context=method if arm == "B" else "",
-                        trajectory_dir=self.learning_dir,
-                    )
-                except (Exception, KeyboardInterrupt) as exc:
-                    if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
-                        # Persist partial arm before propagating deadline/interrupt (zero oracle leakage)
-                        rec = {
-                            "status": "INTERRUPTED", "ok": False, "model": first_model if idx == 1 else None,
-                            "failed_checks": [f"interrupted:{type(exc).__name__}"], "seconds": 0.0, "response_sha256": None,
-                        }
-                        receipts_by_arm[arm] = rec
+            # Only the existing Academy adapter may opt in, for deterministic
+            # text grading. Never keep a GPU lease across sandbox/code grading.
+            pair_scope = getattr(model_call, "pair_scope", None)
+            scope = (pair_scope() if callable(pair_scope) and model_call is pinned_model_call
+                     and family not in ie.CODE_FAMILIES else nullcontext())
+            with scope:
+                for idx, arm in enumerate(arms):
+                    sess_id = f"res-{seed}-{arm}-{time.time_ns()}-{idx}"
+                    sessions_by_arm[arm] = sess_id
+                    if idx == 1 and first_model and pinned_model_call is not None:
+                        call_fn = lambda r, p, _m=first_model: pinned_model_call(r, p, model=_m)
+                    else:
+                        call_fn = model_call
+                    attempted_arms += 1
+                    try:
+                        rec = ie.run_case(
+                            case,
+                            role,
+                            call_fn,
+                            phase="reserved_control" if arm == "A" else "reserved_assisted",
+                            method_context=method if arm == "B" else "",
+                            trajectory_dir=self.learning_dir,
+                        )
+                    except (Exception, KeyboardInterrupt) as exc:
+                        if isinstance(exc, (KeyboardInterrupt, local_deterministic_tools.SessionDeadlineReached, local_deterministic_tools.SessionYielded)):
+                            # Persist partial arm before propagating deadline/interrupt (zero oracle leakage)
+                            rec = {
+                                "status": "INTERRUPTED", "ok": False, "model": first_model if idx == 1 else None,
+                                "failed_checks": [f"interrupted:{type(exc).__name__}"], "seconds": 0.0, "response_sha256": None,
+                            }
+                            receipts_by_arm[arm] = rec
+                            transport_errors += 1
+                            partial_row = {
+                                "at": _now_iso(), "round": round_num, "slot": slot_idx % len(sched),
+                                "role": role, "family": family, "difficulty_level": eff_level,
+                                "case_id": case["id"], "seed": seed, "order": order,
+                                "options_sha256": options_fingerprint, "method_version": method_version,
+                                "method_sha256": method_sha, "comparable_pair": False, "paired_model": False,
+                                "request_parity": "unattested",
+                                "observed_gain": False, "regression": False, "transport_errors": transport_errors,
+                                "control": receipts_by_arm.get("A"), "assisted": receipts_by_arm.get("B"),
+                            }
+                            rec_path = self.learning_dir / "reserved_eval_receipts.jsonl"
+                            rec_path.parent.mkdir(parents=True, exist_ok=True)
+                            with rec_path.open("a", encoding="utf-8") as fh:
+                                fh.write(json.dumps(partial_row, ensure_ascii=False) + "\n")
+                            raise
                         transport_errors += 1
-                        partial_row = {
-                            "at": _now_iso(), "round": round_num, "slot": slot_idx % len(sched),
-                            "role": role, "family": family, "difficulty_level": eff_level,
-                            "case_id": case["id"], "seed": seed, "order": order,
-                            "options_sha256": options_fingerprint, "method_version": method_version,
-                            "method_sha256": method_sha, "comparable_pair": False, "paired_model": False,
-                            "request_parity": "unattested",
-                            "observed_gain": False, "regression": False, "transport_errors": transport_errors,
-                            "control": receipts_by_arm.get("A"), "assisted": receipts_by_arm.get("B"),
+                        rec = {
+                            "status": "TRANSPORT_ERROR",
+                            "ok": False,
+                            "model": first_model if idx == 1 else None,
+                            "failed_checks": [f"transport:{type(exc).__name__}:{str(exc)[:100]}"],
+                            "seconds": 0.0,
+                            "response_sha256": None,
                         }
-                        rec_path = self.learning_dir / "reserved_eval_receipts.jsonl"
-                        rec_path.parent.mkdir(parents=True, exist_ok=True)
-                        with rec_path.open("a", encoding="utf-8") as fh:
-                            fh.write(json.dumps(partial_row, ensure_ascii=False) + "\n")
-                        raise
-                    transport_errors += 1
-                    rec = {
-                        "status": "TRANSPORT_ERROR",
-                        "ok": False,
-                        "model": first_model if idx == 1 else None,
-                        "failed_checks": [f"transport:{type(exc).__name__}:{str(exc)[:100]}"],
-                        "seconds": 0.0,
-                        "response_sha256": None,
-                    }
-                receipts_by_arm[arm] = rec
-                if idx == 0 and isinstance(rec.get("model"), str) and rec.get("model"):
-                    first_model = rec["model"]
-                if rec.get("status") == "TRANSPORT_ERROR":
-                    break
+                    receipts_by_arm[arm] = rec
+                    if idx == 0 and isinstance(rec.get("model"), str) and rec.get("model"):
+                        first_model = rec["model"]
+                    if rec.get("status") == "TRANSPORT_ERROR":
+                        break
         finally:
             ollama_native.RESERVED_PAIR_THROUGHPUT_CACHE.reset(pair_tp_token)
 

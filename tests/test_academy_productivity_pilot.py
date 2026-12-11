@@ -113,6 +113,88 @@ class AcademyDirectTests(unittest.TestCase):
         self.assertFalse(direct.allowed(station.Profile("nonexistent-model", "ollama", "unknown", 32768)))
 
 
+class NativePairTests(unittest.TestCase):
+    def _exercise(self, *, changed=False, fail_second=False, slow=False, low_ram=False):
+        from contextlib import contextmanager
+        events = []
+        p = station.Profile("local/test", "ollama", "test", 32768)
+        c = SimpleNamespace(profile=p, identity="proof")
+        other = SimpleNamespace(profile=p, identity="new-proof") if changed else c
+        root = Path("/tmp")
+        live = replace(p, resident=True)
+        reservation = {"lease": {"lease_id": "id", "actor": "engine:codex-collaboration"}}
+
+        @contextmanager
+        def lease(*args, **kwargs):
+            events.append("lease")
+            try:
+                yield reservation
+            finally:
+                events.append("release")
+
+        @contextmanager
+        def activate(candidate, *args):
+            events.append("load:" + candidate.identity)
+            try:
+                yield live
+            finally:
+                events.append("unload:" + candidate.identity)
+
+        with patch.object(direct.fleet, "_lease", side_effect=lease), patch.object(
+            direct.fleet, "activate", side_effect=activate
+        ), patch.object(direct.fleet, "_ollama_live", return_value=live), patch.object(
+            direct.fleet.local_model_routing, "available_memory_mib",
+            return_value=0 if low_ram else direct.cas.RESIDENT_MIN_FREE_MIB
+        ), patch.object(direct.cas, "renew_lease") as renew:
+            pair = direct.PairedNativeSession(root, lambda: None)
+            try:
+                with pair.reservation() as held:
+                    with pair.activate(c, root, held):
+                        events.append("first")
+                if slow:
+                    pair._last -= 11
+                if fail_second:
+                    pair.ready = Mock(side_effect=station.StationBlocked("owner"))
+                try:
+                    with pair.reservation() as held:
+                        with pair.activate(other, root, held):
+                            events.append("second")
+                except station.StationBlocked:
+                    if not (fail_second or low_ram):
+                        raise
+                    events.append("blocked")
+            finally:
+                pair.close()
+            if not (changed or slow or fail_second or low_ram):
+                renew.assert_called_once_with(root, "id", actor="engine:codex-collaboration")
+        return events
+
+    def test_same_proof_reuses_one_load_and_retires_before_lease(self):
+        self.assertEqual(self._exercise(), ["lease", "load:proof", "first", "second", "unload:proof", "release"])
+
+    def test_changed_proof_retires_before_loading(self):
+        self.assertEqual(self._exercise(changed=True), ["lease", "load:proof", "first", "unload:proof",
+                         "load:new-proof", "second", "unload:new-proof", "release"])
+
+    def test_long_gap_does_not_reuse(self):
+        self.assertEqual(self._exercise(slow=True), ["lease", "load:proof", "first", "unload:proof",
+                         "load:proof", "second", "unload:proof", "release"])
+
+    def test_owner_preemption_cleans_before_second_request(self):
+        self.assertEqual(self._exercise(fail_second=True), ["lease", "load:proof", "first",
+                         "unload:proof", "release", "blocked"])
+
+    def test_resident_ram_guard_cleans_before_second_request(self):
+        self.assertEqual(self._exercise(low_ram=True), ["lease", "load:proof", "first",
+                         "unload:proof", "release", "blocked"])
+
+    def test_pair_is_explicit_opt_in(self):
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1", "TEL99_ACADEMY_PAIR_REUSE": "0"}):
+            self.assertFalse(direct.pair_reuse_enabled())
+        with patch.dict(os.environ, {"TEL99_ACADEMY_DIRECT": "1", "TEL99_ACADEMY_PAIR_REUSE": "1"}):
+            self.assertTrue(direct.pair_reuse_enabled())
+
+
 class NativeInventoryTests(unittest.TestCase):
     def test_native_inventory_uses_catalog_without_codex_cli_or_tools(self):
         with patch.object(direct.fleet, "_ollama_tags", return_value={"gemma4:26b-a4b-it-qat": "digest"}), patch.object(

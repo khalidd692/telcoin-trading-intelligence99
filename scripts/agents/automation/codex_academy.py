@@ -98,18 +98,43 @@ def _flash_profile():
 def _academy_model_call(worker, cwd, flash):
     from scripts.agents.automation import academy_direct, codex_fleet, codex_station, continuous_learning_worker
 
+    from contextlib import contextmanager
+
     known_families = {}
     direct_budgets = {}
+    pair = None
+
+    @contextmanager
+    def pair_scope():
+        nonlocal pair
+        if not academy_direct.pair_reuse_enabled():
+            yield
+            return
+        if pair is not None:
+            raise codex_station.StationBlocked("Nested native pair")
+        pair = academy_direct.PairedNativeSession(worker.state_root, lambda: _ready(worker))
+        try:
+            yield
+        finally:
+            try:
+                pair.close()
+            finally:
+                pair = None
 
     def call(role, prompt, *, model=None, exclude_model=None):
         _ready(worker)
         from scripts.agents.automation.provider_router import model_family_for
         excluded = {known_families.get(exclude_model, model_family_for(exclude_model))} if exclude_model else set()
-        with codex_fleet._lease(worker.state_root, priority="background") as reservation:
+        use_pair = pair is not None and (pair.calls == 0 or model is not None)
+        if pair is not None and not use_pair:
+            pair.close()
+        scope = pair.reservation() if use_pair else codex_fleet._lease(worker.state_root, priority="background")
+        with scope as reservation:
             _ready(worker)
             result = academy_direct.dispatch(
                 role, prompt, root=worker.state_root, reservation=reservation,
                 excluded=excluded, flash=flash, model=model, budgets=direct_budgets,
+                **({"activation": pair.activate} if use_pair else {}),
             )
             if result is None:
                 if academy_direct.enabled():
@@ -134,6 +159,7 @@ def _academy_model_call(worker, cwd, flash):
         return continuous_learning_worker._OllamaReply(
             result["answer"], binding[1], request_settings_sha256=settings_hash,
         )
+    call.pair_scope = pair_scope
     return call
 
 
