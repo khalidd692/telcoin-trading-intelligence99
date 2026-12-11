@@ -112,6 +112,8 @@ def _academy_model_call(worker, cwd, flash):
                 excluded=excluded, flash=flash, model=model, budgets=direct_budgets,
             )
             if result is None:
+                if academy_direct.enabled():
+                    raise codex_station.StationBlocked("Aucun profil natif compatible qualifié.")
                 result = codex_fleet.dispatch(
                     prompt, {}, root=worker.state_root, cwd=cwd, reservation=reservation,
                     excluded=excluded, flash=flash, write=False, model=model, background=True,
@@ -148,7 +150,7 @@ def run_tick(worker):
     """Run one existing Academy turn under the autonomous worker's own lock."""
     import time
     from uuid import uuid4
-    from scripts.agents.automation import codex_collaboration as team, codex_fleet, codex_station
+    from scripts.agents.automation import academy_direct, codex_collaboration as team, codex_fleet, codex_station
     from scripts.agents.automation import intellectual_evaluation as ie, ide_coordination as cas
     from scripts.agents.automation.local_codex import Blocked, exclusive
 
@@ -157,7 +159,13 @@ def run_tick(worker):
             _ready(worker)
             team._owner_idle(worker.state_root)
             flash = _flash_profile()
-            qualified = {profile.id for profile, _, _ in codex_fleet.qualified_profiles(worker.state_root, flash)}
+            # The direct pilot never silently falls back to tool-enabled Codex.
+            # Production still uses its existing Responses qualification.
+            profiles = (
+                academy_direct.qualified_profiles(worker.state_root) if academy_direct.enabled()
+                else codex_fleet.qualified_profiles(worker.state_root, flash)
+            )
+            qualified = {profile.id for profile, _, _ in profiles}
             if len({team.provider_router.model_family_for(model) for model in qualified}) < 2:
                 return {"ok": True, "status": "deferred", "reason": "distinct_qualified_families_required"}
             workspace = team._private(team._private(worker.state_root / "codex-private") / "workspaces")
