@@ -169,15 +169,17 @@ def run_tick(worker):
             call = _academy_model_call(worker, cwd, flash)
             memory = MemoryStore(worker.memory_root)
             pending = _candidate(memory)
-            state = worker.load_state()
-            counter = int(state.get("codex_academy_turn") or 0)
-            state["codex_academy_turn"] = counter + 1
-            worker.save_state(state)
             retention = worker._run_due_retention_check(
                 model_call=call, pinned_model_call=call, test_generalization=True,
             )
             if retention is not None:
                 return {"ok": True, "status": "retention", "result": retention.get("retention_check")}
+            # Retention is counted by its own receipts; it must not consume
+            # every sixth curriculum renewal or an ordinary role rotation.
+            state = worker.load_state()
+            counter = int(state.get("codex_academy_turn") or 0)
+            state["codex_academy_turn"] = counter + 1
+            worker.save_state(state)
             receipts = worker._load_comparable_reserved_receipts()
             target = ie.adaptive_schedule(receipts, round_number=counter)
             from scripts.agents.automation import academy_curriculum as curriculum
@@ -254,6 +256,33 @@ def run_tick(worker):
             return {"ok": True, "status": "mentorship", "role": role, "result": report}
     except (Blocked, cas.LeaseConflict, codex_station.StationBlocked, local_deterministic_tools.SessionYielded) as exc:
         return {"ok": True, "status": "deferred", "reason": str(exc)}
+
+
+def run_session(worker, *, max_turns=1):
+    """Bounded batch using the existing turn/lock/thermal/CAS mechanisms.
+
+    No parallel model use; stop on the first deferred/failed turn. Leave
+    individual receipts and state checkpoints to run_tick.
+    """
+    if type(max_turns) is not int or not 1 <= max_turns <= 4:
+        raise ValueError("Academy batch must contain 1..4 turns")
+    if max_turns == 1:
+        return run_tick(worker)
+    reports = []
+    for _ in range(max_turns):
+        try:
+            if local_deterministic_tools.bounded_timeout(180) < 180:
+                return {"ok": True, "status": "batch_budget", "turns": reports}
+            report = run_tick(worker)
+        except (local_deterministic_tools.SessionDeadlineReached,
+                local_deterministic_tools.SessionYielded):
+            return {"ok": True, "status": "batch_yielded", "turns": reports}
+        reports.append(report)
+        if not report.get("ok") or report.get("status") not in (
+            "retention", "practice", "mentorship", "curriculum",
+        ) or (report.get("result") or {}).get("deferred"):
+            return {"ok": bool(report.get("ok")), "status": "batch_stopped", "turns": reports}
+    return {"ok": True, "status": "batch_completed", "turns": reports}
 
 
 def resume_guarded(worker):
