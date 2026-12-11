@@ -165,5 +165,51 @@ class AcademyPracticeTests(unittest.TestCase):
             self.assertEqual(result["practice_review_outcomes"]["invalid_or_missing_review"], 1)
 
 
+class AcademySchedulingTests(unittest.TestCase):
+    @staticmethod
+    def receipt(role, family, case, *, control=False, assisted=False):
+        return {
+            "role": role, "family": family, "case_id": case, "at": "2026-12-11T11:00:00Z",
+            "comparable_pair": True, "request_parity": "matched", "difficulty_level": 1,
+            "control": {"ok": control}, "assisted": {"ok": assisted},
+            "regression": control and not assisted, "observed_gain": assisted and not control,
+        }
+
+    def test_duplicate_does_not_accelerate_mastery(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+        row = self.receipt("tel99-dev", ie.FAMILIES[0], "same", control=True, assisted=True)
+        result = ie.adaptive_schedule([row, row])
+        summary = result["mastery_summary"]["tel99-dev:" + ie.FAMILIES[0]]
+        self.assertEqual(summary["attempts"], 1)
+        self.assertEqual(summary["level"], 1)
+
+    def test_stalled_slot_yields_to_an_unexplored_slot(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+        rows = [self.receipt("tel99-dev", ie.FAMILIES[0], str(i)) for i in range(3)]
+        target = ie.adaptive_schedule(rows, target_role="tel99-dev")
+        self.assertNotEqual(target["family"], ie.FAMILIES[0])
+
+    def test_old_regression_no_longer_dominates_other_slots(self):
+        from scripts.agents.automation import intellectual_evaluation as ie
+        family = ie.FAMILIES[0]
+        rows = [self.receipt("tel99-dev", family, "old", control=True)]
+        rows += [self.receipt("tel99-dev", family, str(i)) for i in range(4)]
+        target = ie.adaptive_schedule(rows, target_role="tel99-dev")
+        self.assertNotEqual(target["family"], family)
+
+    def test_dashboard_counts_distinct_regressions_once(self):
+        import tempfile
+        from scripts.agents.automation import intellectual_evaluation as ie
+        from scripts.agents.automation.continuous_learning_worker import ContinuousLearningWorker
+        row = self.receipt("tel99-dev", ie.FAMILIES[0], "same", control=True)
+        with tempfile.TemporaryDirectory() as folder:
+            worker = ContinuousLearningWorker(Path(folder))
+            with patch.object(worker, "_load_comparable_reserved_receipts", return_value=[row, row]):
+                result = academy.dashboard(worker)["roles"]["tel99-dev"]
+            self.assertEqual(result["paired"], 1)
+            self.assertEqual(result["regressions"], 1)
+            self.assertEqual(result["recent_regressions"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
