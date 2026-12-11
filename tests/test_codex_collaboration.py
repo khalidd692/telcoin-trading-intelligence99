@@ -128,3 +128,82 @@ class CollaborationTests(unittest.TestCase):
             with self.assertRaises(station.StationBlocked):
                 team.smoke(Path("/station"), 32768)
         unload.assert_not_called()
+
+
+class ProfessionalDeliveryTests(unittest.TestCase):
+    def _workspace(self, root):
+        import json
+        (root / "deliverables").mkdir()
+        (root / "deliverables" / "report.md").write_text("Resultat controle", encoding="utf-8")
+        manifest = {"status": "ready", "files": ["deliverables/report.md"],
+                    "checks": ["Synthetic fixture checked"], "limitations": []}
+        (root / "delivery.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return manifest
+
+    def test_delivery_hash_changes_with_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._workspace(root)
+            a = team._professional_evidence(root)
+            (root / "deliverables" / "report.md").write_text("Changed")
+            self.assertNotEqual(a, team._professional_evidence(root))
+
+    def test_empty_missing_symlink_and_traversal_refused(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._workspace(root)
+            path = root / "deliverables" / "report.md"
+            path.unlink()
+            with self.assertRaises((OSError, ValueError)):
+                team._professional_evidence(root)
+            path.symlink_to(root / "delivery.json")
+            with self.assertRaises((OSError, ValueError)):
+                team._professional_evidence(root)
+            path.unlink()
+            path.touch()
+            with self.assertRaises(ValueError):
+                team._professional_evidence(root)
+            manifest["files"] = ["deliverables/../delivery.json"]
+            (root / "delivery.json").write_text(json.dumps(manifest))
+            with self.assertRaises(ValueError):
+                team._professional_evidence(root)
+
+    def test_missing_delivery_never_calls_reviewer(self):
+        identifier = "b" * 32
+        job = {"mission": "professional report", "write": True, "professional": True,
+               "learn": True, "phases": [{"role": "production", "task": "make"},
+                                         {"role": "verification", "task": "verify"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(team, "_owner_idle"), patch.object(
+                team, "_dispatch", return_value=result("local/station-qwen4", "ollama", "claimed done")
+            ) as call:
+                state = team.collaborate(root, identifier, job)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(state["status"], "review_failed")
+            self.assertEqual(state["verdict"], "INCONCLUSIVE")
+            self.assertNotIn("academy_candidate", state)
+
+    def test_professional_artifact_gate_and_independent_review(self):
+        identifier = "c" * 32
+        job = {"mission": "professional report", "write": True, "professional": True,
+               "learn": False, "phases": [{"role": "production", "task": "make"},
+                                          {"role": "verification", "task": "verify"}]}
+        for alter in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                def dispatch(prompt, phase, **kwargs):
+                    if phase["role"] == "production":
+                        self.assertIn("delivery.json", prompt)
+                        self._workspace(kwargs["cwd"])
+                        return result("local/station-qwen4", "ollama", "done")
+                    self.assertIn("contenu réel", prompt)
+                    self.assertFalse(kwargs["write"])
+                    if alter:
+                        (kwargs["cwd"] / "deliverables" / "report.md").write_text("changed")
+                    return result("local/station-gemma4", "ollama", "verified\nTEL99_VERDICT: PASS")
+                with patch.object(team, "_owner_idle"), patch.object(team, "_dispatch", side_effect=dispatch):
+                    state = team.collaborate(root, identifier, job)
+                self.assertEqual(state["status"], "review_failed" if alter else "completed")
+                self.assertEqual(state["delivery_integrity"], "changed" if alter else "matched")
