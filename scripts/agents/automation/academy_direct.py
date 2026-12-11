@@ -5,11 +5,16 @@ The parent keeps its CAS lease and owns engine start/stop.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
+import signal
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 from scripts.agents.automation import (
     codex_fleet as fleet, codex_station as station, ollama_native as native,
@@ -23,6 +28,10 @@ SYSTEM = (
 )
 
 
+def enabled():
+    return os.environ.get("TEL99_ACADEMY_DIRECT") == "1"
+
+
 def allowed(profile):
     """Use only the existing catalog and a native provider matching the engine."""
     spec = station.catalog.by_id(profile.id)
@@ -30,6 +39,7 @@ def allowed(profile):
         profile.id != station.FLASH_ID and 2048 <= profile.window <= 32768
         and profile.engine in ("ollama", "llama.cpp")
         and spec is not None and spec.is_local and spec.is_free
+        and "station-rtx" in spec.tags
         and spec.provider == profile.engine and profile.model in spec.served_ids
     )
 
@@ -95,17 +105,136 @@ def _verified_reply(out):
     return row
 
 
+def _run_request(live, settings, prompt, *, root, reservation):
+    request = json.dumps({
+        "profile": vars(live), "settings": settings, "prompt": prompt,
+        "root": str(root), "lease_id": reservation["lease"]["lease_id"],
+    }, ensure_ascii=False)
+    # Existing parent-death, preemption, heartbeat and owned-process cleanup.
+    command = [
+        sys.executable, "-B", "-c",
+        "import json,sys; from scripts.agents.automation.academy_direct import native_request; "
+        "print(json.dumps(native_request(json.load(sys.stdin)), ensure_ascii=False))",
+    ]
+    rc, out = station.execute(
+        command, request, station.ROOT, root / "codex-private" / "cli",
+        root, reservation["lease"], background=True,
+    )
+    if rc != 0:
+        raise station.StationBlocked("Native Academy request failed")
+    return _verified_reply(out)
+
+
+def _proof_matches(candidate, proof):
+    return (
+        isinstance(proof, dict) and proof.get("status") == "qualified"
+        and proof.get("window") == candidate.profile.window
+        and proof.get("model") == candidate.profile.model
+        and proof.get("capabilities") == ["text", "structured_json"]
+        and type(proof.get("seconds")) in (int, float)
+        and 0 < proof["seconds"] < 86400
+    )
+
+
+def qualified_profiles(root):
+    registry = fleet._registry(root)
+    for candidate in fleet.discover(native=True):
+        if not allowed(candidate.profile):
+            continue
+        proof = registry.read("native/" + candidate.identity)
+        if _proof_matches(candidate, proof):
+            yield candidate.profile, candidate, proof
+
+
+def qualify(root, names=()):
+    """Two transport checks per installed model; no intelligence benchmark.
+
+    A valid native proof does not authorize Codex or filesystem tools.
+    Never retry a failed load while release is unconfirmed.
+    """
+    if not root.is_dir():
+        raise station.StationBlocked("Shared coordination root absent")
+    results = []
+    with fleet._lease(root) as reservation:
+        registry = fleet._registry(root)
+        for candidate in fleet.discover(native=True):
+            profile = candidate.profile
+            if not allowed(profile) or names and profile.model not in names:
+                continue
+            key = "native/" + candidate.identity
+            proof = registry.read(key)
+            if _proof_matches(candidate, proof):
+                results.append({**proof, "reused": True})
+                continue
+            fleet.team._owner_idle(root)
+            record = {"model": profile.model, "engine": profile.engine}
+            try:
+                with fleet.activate(candidate, root, reservation) as live:
+                    if live.window != profile.window:
+                        raise station.StationBlocked("Native context not admitted")
+                    marker = "TEL99_NATIVE_" + uuid4().hex
+                    settings = {
+                        "timeout": 180, "max_tokens": 4096,
+                        "num_thread": native.optimal_cpu_threads(),
+                        "task_profile": "agent_text",
+                        "think": native.resolve_model_thinking_level(profile.model, station_rtx=True),
+                        "response_format": None,
+                    }
+                    started = time.monotonic()
+                    plain = _run_request(
+                        live, settings, "Réponds uniquement par la chaîne suivante : " + marker,
+                        root=root, reservation=reservation,
+                    )
+                    if plain["answer"].strip() != marker:
+                        raise station.StationBlocked("Native text reception failed")
+                    schema = {
+                        "type": "object",
+                        "properties": {"marker": {"type": "string"}, "sum": {"type": "integer"}},
+                        "required": ["marker", "sum"], "additionalProperties": False,
+                    }
+                    structured = _run_request(
+                        live, {**settings, "response_format": schema},
+                        "Retourne un objet JSON avec marker égal à " + marker + " et sum égal à 8 + 9.",
+                        root=root, reservation=reservation,
+                    )
+                    try:
+                        value = json.loads(structured["answer"])
+                    except ValueError as exc:
+                        raise station.StationBlocked("Native JSON reception failed") from exc
+                    if value != {"marker": marker, "sum": 17} or type(value["sum"]) is not int:
+                        raise station.StationBlocked("Native structured reception failed")
+                    record.update(status="qualified", window=live.window,
+                                  capabilities=["text", "structured_json"],
+                                  seconds=round(max(0.001, time.monotonic() - started), 3),
+                                  checked_at=time.time())
+                # Persist the proof only after the managed engine has retired.
+            except cas.InferenceReleaseTimeout as exc:
+                results.append({**record, "status": "blocked_release", "reason": str(exc)})
+                break
+            except (station.StationBlocked, OSError, ValueError) as exc:
+                record.update(status="rejected", reason=str(exc))
+                if not fleet.team._station_released():
+                    results.append({**record, "status": "blocked_release"})
+                    break
+            registry.put(key, record)
+            results.append(record)
+    found = {row["model"] for row in results}
+    results.extend({"model": name, "status": "unavailable_or_deferred"}
+                   for name in sorted(set(names) - found))
+    return results
+
+
 def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets):
     """Return None only before inference if no native candidate is admitted.
 
     After a native request starts, never silently retry through Codex. The
     Academy receives an explicit failure/defer rather than a false receipt.
     """
-    if os.environ.get("TEL99_ACADEMY_DIRECT") != "1":
+    if not enabled():
         return None
     candidates = {}
     observed = {}
-    for profile, candidate, proof in fleet.qualified_profiles(root, flash):
+    for profile, candidate, proof in qualified_profiles(root):
         if (
             not allowed(profile)
             or provider_router.model_family_for(profile.id) in excluded
@@ -117,7 +246,9 @@ def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets
     if not candidates:
         return None
 
-    _, ranked = station.plan(station.task_profile(prompt), candidates, observed_seconds=observed)
+    task = replace(station.task_profile(prompt), needs_tools=False, touches_files=0,
+                   estimated_tokens=len(prompt.encode("utf-8")) + len(SYSTEM.encode("utf-8")) + 512)
+    _, ranked = station.plan(task, candidates, observed_seconds=observed)
     primary = native.strip_academy_prompt_wrappers(prompt)["primary_prompt"]
     for profile in ranked:
         # Keep the actual request settings identical for repeated control and
@@ -140,24 +271,7 @@ def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets
         with fleet.activate(candidate, root, reservation) as live:
             if live.window != profile.window:
                 raise station.StationBlocked("Native Academy context differs from admitted profile")
-            request = json.dumps({
-                "profile": vars(live), "settings": settings, "prompt": prompt,
-                "root": str(root), "lease_id": reservation["lease"]["lease_id"],
-            }, ensure_ascii=False)
-            # Same parent-death, preemption, heartbeat and owned-process cleanup
-            # as the existing Codex launcher; the child has no model tools.
-            command = [
-                sys.executable, "-B", "-c",
-                "import json,sys; from scripts.agents.automation.academy_direct import native_request; "
-                "print(json.dumps(native_request(json.load(sys.stdin)), ensure_ascii=False))",
-            ]
-            rc, out = station.execute(
-                command, request, station.ROOT, root / "codex-private" / "cli",
-                root, reservation["lease"], background=True,
-            )
-            if rc != 0:
-                raise station.StationBlocked("Native Academy request failed")
-            row = _verified_reply(out)
+            row = _run_request(live, settings, prompt, root=root, reservation=reservation)
         return {
             "status": "completed", "answer": row["answer"],
             "profile_proof": candidate.identity,
@@ -168,3 +282,27 @@ def dispatch(role, prompt, *, root, reservation, excluded, flash, model, budgets
             },
         }
     return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qualify", action="store_true", required=True)
+    parser.add_argument("models", nargs="*")
+    args = parser.parse_args()
+    root = Path(os.environ.get("TEL99_COORDINATION_STATE", str(Path.home() / "station-ia" / "etat-agents"))).resolve()
+
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        rows = qualify(root, args.models)
+    except (station.StationBlocked, cas.LeaseConflict, OSError, ValueError, KeyboardInterrupt) as exc:
+        print(f"TEL99 native: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(rows, ensure_ascii=False, indent=2))
+    return 0 if rows and all(row["status"] == "qualified" for row in rows) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
