@@ -423,5 +423,51 @@ class AcademySchedulingTests(unittest.TestCase):
             self.assertEqual(result["recent_regressions"], 1)
 
 
+
+
+class TargetedRemediationTests(unittest.TestCase):
+    def _history(self, rows):
+        from tempfile import TemporaryDirectory
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "pedagogical_cycles.jsonl"
+        path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+        return path
+
+    def _row(self, **kw):
+        return {"role": "tel99-mobile", "family": "transfer",
+                "practice_review_status": "revise", "causal_diagnosis": "contract",
+                "producer_family": "qwen4", "critic_family": "gemma4",
+                "model_diversity_achieved": True, **kw}
+
+    def _select(self, rows):
+        from scripts.agents.automation.continuous_learning_worker import _recent_practice_remediation
+        return _recent_practice_remediation(
+            self._history(rows), role="tel99-mobile", family="transfer"
+        )
+
+    def test_remediation_is_personal_and_specific_to_family(self):
+        hint = self._select([self._row(), self._row(role="tel99-security", causal_diagnosis="reasoning"),
+                             self._row(family="audit", causal_diagnosis="context")])
+        self.assertIn("bornes", hint)
+
+    def test_unconfirmed_review_does_not_drive_remediation(self):
+        self.assertEqual(self._select([self._row(critic_family="qwen4")]), "")
+        self.assertEqual(self._select([self._row(model_diversity_achieved=False)]), "")
+
+    def test_pass_clears_previous_remediation(self):
+        self.assertEqual(self._select([self._row(), self._row(practice_review_status="pass")]), "")
+
+    def test_infrastructure_and_unknown_diagnoses_not_intellectual_defects(self):
+        for axis in ("infra", "tool", "model", ["contract"], None):
+            self.assertEqual(self._select([self._row(causal_diagnosis=axis)]), "")
+
+    def test_remediation_does_not_replay_model_generated_text(self):
+        hint = self._select([self._row(causal_diagnosis="reasoning",
+                             critique_structured={"preventive_rule": "SECRET HISTORICAL PAYLOAD"})])
+        self.assertIn("contre-exemple", hint)
+        self.assertNotIn("SECRET HISTORICAL PAYLOAD", hint)
+
+
 if __name__ == "__main__":
     unittest.main()

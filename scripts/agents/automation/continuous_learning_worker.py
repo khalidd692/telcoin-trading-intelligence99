@@ -2225,8 +2225,36 @@ class ContinuousLearningWorker:
                 meta["failure_pitfalls"] = len(pitfalls)
         except Exception:
             pass
-        block = "\n\n".join(parts)[:max_chars].strip()
-        return block, meta
+        # Fit actual diagnostic/skill blocks instead of silently reporting
+        # lessons and failures which were cut off by a final string slice.
+        remediation = _recent_practice_remediation(
+            self.learning_dir / "pedagogical_cycles.jsonl", role=role, family=family,
+        )
+        ordered = []
+        if remediation:
+            ordered.append(("remediation", f"[Correction ciblée, hypothèse à vérifier] {remediation}"))
+        for part in parts:
+            if part.startswith("[Pièges récents"):
+                ordered.append(("failure_pitfalls", part))
+        for part in parts:
+            if part.startswith("[Skill spécialisé"):
+                ordered.append(("role_skill", part))
+            elif part.startswith("[Mémoire vérifiée"):
+                ordered.append(("memory_hits", part))
+            elif part.startswith("[Méthode transversale"):
+                ordered.append(("transversal_skill", part))
+        selected = []
+        delivered = set()
+        for key, part in ordered:
+            trial = "\n\n".join(selected + [part])
+            if len(trial) <= max_chars:
+                selected.append(part)
+                delivered.add(key)
+        for key in ("failure_pitfalls", "memory_hits", "role_skill", "transversal_skill"):
+            if key not in delivered:
+                meta[key] = 0 if key in ("failure_pitfalls", "memory_hits") else None
+        meta["targeted_remediation"] = "remediation" in delivered
+        return "\n\n".join(selected), meta
 
     def run_pedagogical_learning_cycle(
         self,
@@ -2332,12 +2360,11 @@ class ContinuousLearningWorker:
         blind_spot_identified = False
         preventive_rule = ""
         defect_evidence = ""
-        if practice_produced:
-            # Preserve complete practice text up to 3600 chars (avoiding the old 1100-char mid-word truncation bug!)
-            if len(practice_reply) <= 3600:
-                evaluated_excerpt = practice_reply
-            else:
-                evaluated_excerpt = practice_reply[:3560].rsplit("\n", 1)[0] + "\n[extrait borné à 3600 caractères]"
+        if practice_produced and len(practice_reply) > 3600:
+            # A prefix cannot establish a full practice pass.
+            critique_cause = "context"
+        if practice_produced and len(practice_reply) <= 3600:
+            evaluated_excerpt = practice_reply
             crit_prompt = (
                 "Réponds STRICTEMENT en JSON RFC 8259 valide (sans texte hors JSON) avec exactement les clés : "
                 '{"verdict": "PASS"|"REVISE", "causal_axis": "contract"|"reasoning"|"tool"|"context"|"model"|"infra"|"none", '
@@ -2358,7 +2385,10 @@ class ContinuousLearningWorker:
                 critique_text = str(crit_raw or "").strip()
                 cleaned_c = local_deterministic_tools.extract_clean_json(critique_text)
                 parsed_c = json.loads(cleaned_c)
-                if isinstance(parsed_c, dict):
+                if (isinstance(parsed_c, dict)
+                        and set(parsed_c) == {"verdict", "causal_axis", "defect_evidence",
+                                              "blind_spot_evidence", "preventive_rule"}
+                        and all(isinstance(value, str) for value in parsed_c.values())):
                     verdict = str(parsed_c.get("verdict") or "").strip().upper()
                     axis = str(parsed_c.get("causal_axis") or "").strip().lower()
                     def _trim_words(val: Any, limit: int = 240) -> str:
@@ -2389,6 +2419,18 @@ class ContinuousLearningWorker:
                     raise
                 critique_cause = "infra" if not critique_text else "reasoning"
 
+        from scripts.agents.automation import provider_router
+        producer_family = provider_router.model_family_for(practice_model)
+        critic_family = provider_router.model_family_for(critique_model)
+        model_diversity = bool(producer_family and critic_family and producer_family != critic_family)
+        if critique_structured is not None and not model_diversity:
+            practice_ok = False
+            blind_spot_identified = False
+            # An unconfirmed reviewer must not supply a corrective rule.
+            preventive_rule = ""
+            defect_evidence = ""
+            critique_cause = "infra"
+
         # Record causal diagnosis in FailureLibrary using VALID categories & NEVER auto-promoting unverified prose as verified=True!
         if critique_cause != "none":
             try:
@@ -2415,7 +2457,7 @@ class ContinuousLearningWorker:
         challenger = self._synthesize_challenger_method_from_critique(
             family=target_family,
             base_meta=meta,
-            critique_structured=critique_structured,
+            critique_structured=critique_structured if model_diversity else None,
             critic_role=critic_role,
             critic_model=critique_model,
         )
@@ -2483,10 +2525,6 @@ class ContinuousLearningWorker:
                 promoted_memory_id=promoted_entry_id or f"academy-{target_family}-{active_version}",
             )
 
-        from scripts.agents.automation import provider_router
-        producer_family = provider_router.model_family_for(practice_model)
-        critic_family = provider_router.model_family_for(critique_model)
-        model_diversity = bool(producer_family and critic_family and producer_family != critic_family)
         cycle_row = {
             "at": _now_iso(),
             "role": target_role,
@@ -4744,6 +4782,42 @@ def _verify_callable_contract(
         except Exception as exc:
             return False, f"wrong_exc:{bad!r}:{type(exc).__name__}"
     return True, "ok"
+
+
+def _recent_practice_remediation(history_path, *, role, family):
+    """Use only the last independently reviewed outcome for this exact slot.
+
+    Static instructions avoid copying historical model prose or reserved answers.
+    Infrastructure/model-routing failures are not intellectual deficiencies.
+    """
+    axes = {
+        "contract": "Reformule les contraintes, types, bornes et sorties exactes; vérifie chaque exigence avec un cas limite.",
+        "reasoning": "Décompose le raisonnement, vérifie chaque étape par un contre-exemple et refais le calcul indépendamment.",
+        "context": "Distingue les faits disponibles des hypothèses et identifie les données manquantes avant de conclure.",
+    }
+    last = None
+    try:
+        with history_path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or row.get("role") != role or row.get("family") != family:
+                    continue
+                producer, critic = row.get("producer_family"), row.get("critic_family")
+                if (row.get("model_diversity_achieved") is not True
+                        or not isinstance(producer, str) or not producer
+                        or not isinstance(critic, str) or not critic or producer == critic):
+                    continue
+                if row.get("practice_review_status") in ("pass", "revise"):
+                    last = row
+    except OSError:
+        return ""
+    if not last or last["practice_review_status"] != "revise":
+        return ""
+    axis = last.get("causal_diagnosis")
+    return axes.get(axis, "") if isinstance(axis, str) else ""
 
 
 def _select_practice_item(items, history_path, *, role, family, offset):
