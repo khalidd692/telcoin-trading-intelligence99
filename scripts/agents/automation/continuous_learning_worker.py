@@ -5013,10 +5013,16 @@ def main(argv: list[str] | None = None) -> int:
             if not math.isfinite(args.minutes) or not 0 < args.minutes <= 120:
                 parser.error("--minutes must be within (0, 120]")
             try:
+                batch_turns = int(os.environ.get("TEL99_ACADEMY_BATCH_TURNS", "1"))
+            except ValueError:
+                parser.error("TEL99_ACADEMY_BATCH_TURNS must be 1..4")
+            if not 1 <= batch_turns <= 4:
+                parser.error("TEL99_ACADEMY_BATCH_TURNS must be 1..4")
+            try:
                 with local_deterministic_tools.session_deadline(
                     time.monotonic() + args.minutes * 60, enforce_wall_clock=True,
                 ):
-                    report = codex_academy.run_tick(worker)
+                    report = codex_academy.run_session(worker, max_turns=batch_turns)
             except (local_deterministic_tools.SessionDeadlineReached,
                     local_deterministic_tools.SessionYielded):
                 report = {"ok": True, "status": "yielded_or_deadline"}
