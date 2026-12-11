@@ -557,7 +557,7 @@ def run_agent_task(
             cloud_calls = 1
     elif linux_local:
         # Text-only inference, existing transport and exclusive inference lease.
-        excluded: list[str] = []
+        excluded: list[str] = list(exclude_models)
         reply = ""
         last_meta: dict[str, Any] = {}
         cur_route = linux_route
@@ -767,7 +767,7 @@ def run_reviewed_task(
     critic_prompt = (
         f"Mission initiale:\n{task_text}\n\n"
         f"Contrôles déterministes préalables: {det_issues or ['aucune anomalie déterministe']}\n\n"
-        f"Livrable produit par {prod['agent_name']} ({producer_model}):\n{draft[:3200]}\n\n"
+        f"Livrable produit par {prod['agent_name']} ({producer_model}):\n{draft}\n\n"
         "Évalue ce livrable sans complaisance. Réponds STRICTEMENT en JSON valide avec les clés exactes:\n"
         '{"approved": bool, "issues": [str], "required_fixes": [str], "reusable_lesson": str}'
     )
@@ -796,7 +796,13 @@ def run_reviewed_task(
         priority="owner",
         think=ollama_native.resolve_model_thinking_level(critic_model, difficulty=2, prompt_kind="critique", station_rtx=station_rtx) if station_rtx else False,
     )
+    # Conservative byte bound includes the complete draft and leaves room
+    # for the system prompt and generation. Never approve a truncated prefix.
+    review_bytes = 24000 if station_rtx else 5500
+
     def review(prompt):
+        if len(prompt.encode("utf-8")) > review_bytes:
+            return None
         try:
             raw = critic_provider.complete(
                 system=(
@@ -810,6 +816,9 @@ def run_reviewed_task(
             return None
         return _review_verdict(raw, critic_provider.last_metadata)
 
+    if len(critic_prompt.encode("utf-8")) > review_bytes:
+        return {"ok": False, "stage": "critique", "blocked_reason": "review_context_budget_exceeded",
+                "production": prod, "cloud_calls": 0}
     critique = review(critic_prompt)
     if critique is None:
         return {"ok": False, "stage": "critique", "blocked_reason": "unattested_review",
@@ -825,7 +834,7 @@ def run_reviewed_task(
         )
         repair_task = (
             f"{task_text}\n\n"
-            f"Version précédente à corriger:\n{draft[:2800]}\n\n"
+            f"Version précédente à corriger:\n{draft}\n\n"
             f"Critique indépendante à corriger impérativement:\n- {fixes_txt}\n\n"
             "Produis la version corrigée complète."
         )
@@ -864,7 +873,7 @@ def run_reviewed_task(
         final_review = None
         if final_ok:
             final_review = review(
-                f"Mission initiale:\n{task_text}\n\nLivrable corrigé à vérifier intégralement:\n{final_text[:3200]}\n\n"
+                f"Mission initiale:\n{task_text}\n\nLivrable corrigé à vérifier intégralement:\n{final_text}\n\n"
                 "Réponds uniquement en JSON avec approved, issues, required_fixes, reusable_lesson."
             )
     final_ok = bool(final_ok and _review_approved(final_review))
