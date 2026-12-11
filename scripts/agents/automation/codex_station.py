@@ -31,6 +31,7 @@ RESPONSE_RESERVE = 8192
 # This is an estimate. Codex and the server still enforce the real window.
 STARTUP_RESERVE = 16384
 FLASH_ID = "local/station-flash-next-llamacpp"
+FLASH_PREFILL_TPS_UPPER_BOUND = 7352 / 480
 OLLAMA_ALIASES = {
     "tel99-codex-qwen36:32k": ("local/station-qwen36", 32768),
     "qwen36-nvfp4-test:latest": ("local/station-qwen36", 32768),
@@ -197,7 +198,7 @@ def plan(task, profiles, *, prompt_rates=None, observed_seconds=None):
         rate = prompt_rates.get(profile)
         if model_id == FLASH_ID:
             # Operator observed >480 seconds for 7352 input tokens on this station.
-            rate = min(rate, 7352 / 480) if rate else 7352 / 480
+            rate = min(rate, FLASH_PREFILL_TPS_UPPER_BOUND) if rate else FLASH_PREFILL_TPS_UPPER_BOUND
         if row.get("complete") is True or rate:
             evidence[model_id] = router.ModelEvidence(
                 quality=measured.get(model_id, row.get("success_rate")),
@@ -242,6 +243,12 @@ def codex_command(profile, cwd, thread=None, *, write=False):
             "Preserve project instructions. Read only mission-relevant files and keep tool output focused."
         ),
     }
+    if profile.id == FLASH_ID:
+        # A silent Responses stream may still be pre-filling. Do not retry
+        # expensive dropped Flash streams at the client transport layer.
+        idle_ms = round(1500 * profile.window / FLASH_PREFILL_TPS_UPPER_BOUND)
+        settings[f"model_providers.{provider}.stream_idle_timeout_ms"] = idle_ms
+        settings[f"model_providers.{provider}.stream_max_retries"] = 0
     if provider_router.model_family_for(profile.id) in ("qwen4", "qwen38"):
         settings["model_reasoning_effort"] = "high"
     sandbox = "workspace-write" if write else "read-only"

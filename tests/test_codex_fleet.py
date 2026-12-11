@@ -85,6 +85,13 @@ class FleetTests(unittest.TestCase):
         fast = router.ModelEvidence(prompt_tokens_per_second=100)
         self.assertGreater(router._rank_key(spec, task, {}, slow), router._rank_key(spec, task, {}, fast))
 
+    def test_flash_transport_allows_slow_prefill_without_replay(self):
+        profile = station.Profile(station.FLASH_ID, "llama.cpp", "flash", 65536)
+        args = station.codex_command(profile, Path("/repo"))
+        timeout = next(arg for arg in args if ".stream_idle_timeout_ms=" in arg)
+        self.assertGreater(int(timeout.partition("=")[2]), 480_000)
+        self.assertIn("model_providers.tel99_station.stream_max_retries=0", args)
+
     def test_fingerprint_covers_later_model_shards(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "model-00001-of-00002.gguf"
