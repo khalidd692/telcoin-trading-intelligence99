@@ -34,6 +34,7 @@ class Candidate:
     identity: str
     command: tuple[str, ...] = ()
     ollama_digest: str = ""
+    native_only: bool = False
 
 
 def signature(data):
@@ -79,29 +80,50 @@ def _local_binary(station_root):
     return None
 
 
-def discover(flash=None):
-    """Only fingerprints local artifacts and queries read-only engine endpoints."""
-    cli = subprocess.run(["codex", "--version"], capture_output=True, text=True,
-                         check=True, timeout=10).stdout.strip()
-    if not cli.startswith("codex-cli "):
-        raise station.StationBlocked("Version Codex CLI illisible.")
-    station_hash = signature(Path(station.__file__).read_text(encoding="utf-8"))
-    # This release changes cleanup only, so Responses/tool qualification is
-    # compatible with the immediately preceding launcher fingerprint.
-    host = [platform.node(), cli, CLEANUP_COMPATIBLE_FINGERPRINTS.get(station_hash, station_hash)]
+def discover(flash=None, *, native=False):
+    """Fingerprint local artifacts. Native and Responses proofs stay disjoint."""
+    if native:
+        # A transport change requires a new native proof, without invalidating
+        # the already received Codex tool profiles.
+        sources = (Path(ollama_native.__file__), Path(__file__).with_name("academy_direct.py"))
+        host = [platform.node(), "academy-native-v1",
+                signature([p.read_text(encoding="utf-8") for p in sources])]
+    else:
+        cli = subprocess.run(["codex", "--version"], capture_output=True, text=True,
+                             check=True, timeout=10).stdout.strip()
+        if not cli.startswith("codex-cli "):
+            raise station.StationBlocked("Version Codex CLI illisible.")
+        station_hash = signature(Path(station.__file__).read_text(encoding="utf-8"))
+        host = [platform.node(), cli, CLEANUP_COMPATIBLE_FINGERPRINTS.get(station_hash, station_hash)]
     tags = _ollama_tags()
     ollama_version = station.HTTP(11434, "/api/version")
     if isinstance(ollama_version, dict) and isinstance(ollama_version.get("version"), str):
-        for profile in station.inventory(include_unconfigured=True, discovery_only=True):
+        if native:
+            # The native provider admits exact catalog tags, not arbitrary
+            # aliases. Do not require Ollama's "tools" capability.
+            profiles = (
+                station.Profile(spec.id, "ollama", name, min(spec.context_tokens, 32768))
+                for spec in station.catalog.MODEL_CATALOG
+                if spec.provider == "ollama" and spec.is_local and spec.is_free
+                and "station-rtx" in spec.tags
+                for name in spec.served_ids
+                if name in tags
+            )
+        else:
+            profiles = station.inventory(include_unconfigured=True, discovery_only=True)
+        for profile in profiles:
             if profile.engine == "ollama" and profile.model in tags:
                 yield Candidate(replace(profile, resident=False),
                                 signature([host, profile.model, tags[profile.model], profile.window, ollama_version]),
-                                ollama_digest=tags[profile.model])
+                                ollama_digest=tags[profile.model], native_only=native)
     station_root = Path(os.environ.get("TEL99_STATION_ROOT", str(Path.home() / "station-ia")))
     binary = _local_binary(station_root)
     if binary:
         for spec in station.catalog.MODEL_CATALOG:
             if "station-rtx" not in spec.tags or spec.provider != "llama.cpp" or not spec.served_ids:
+                continue
+            if native and (not spec.is_local or not spec.is_free
+                           or spec.id == station.FLASH_ID or spec.context_tokens > 32768):
                 continue
             alias = spec.served_ids[0]
             direct = station_root / "modeles" / alias
@@ -118,8 +140,9 @@ def discover(flash=None):
             )
             args += ["--alias", alias, "--slots"]
             profile = station.Profile(spec.id, "llama.cpp", alias, spec.context_tokens)
-            yield Candidate(profile, signature([host, args, file_stamp(binary), gguf_stamp(gguf)]), tuple(args))
-    if flash:
+            yield Candidate(profile, signature([host, args, file_stamp(binary), gguf_stamp(gguf)]),
+                            tuple(args), native_only=native)
+    if flash and not native:
         binary = Path(flash[0])
         gguf = Path(flash[flash.index("--model") + 1])
         alias = flash[flash.index("--alias") + 1]
@@ -182,6 +205,8 @@ def _ollama_live(candidate):
         raise station.StationBlocked("État ou empreinte Ollama résidente inattendue.")
     actual = rows[0].get("context_length")
     if actual is None:
+        if candidate.native_only:
+            raise station.StationBlocked("Contexte natif résident non attesté par Ollama.")
         actual = station._ollama_context(profile.model)
     window = next((w for w in reversed(station.WINDOWS)
                    if type(actual) is int and w <= min(actual, profile.window)), None)
