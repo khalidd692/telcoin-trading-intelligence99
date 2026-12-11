@@ -113,3 +113,18 @@ class CollaborationTests(unittest.TestCase):
                                                  "options": {"--host": "0.0.0.0"}}))
             with self.assertRaises(station.StationBlocked):
                 team.flash_command(profile)
+
+    def test_smoke_does_not_unload_if_admission_failed_before_launch(self):
+        from contextlib import nullcontext
+        from tests.test_codex_station import P32
+
+        with patch.object(team.cas, "local_inference_lease", return_value=nullcontext({})), patch.object(
+            team, "_owner_idle"
+        ), patch.object(
+            station, "inventory", return_value=[P32]
+        ), patch.object(
+            station, "run", side_effect=station.StationBlocked("Station changed before launch")
+        ), patch.object(station, "_retire_failed_load") as unload:
+            with self.assertRaises(station.StationBlocked):
+                team.smoke(Path("/station"), 32768)
+        unload.assert_not_called()

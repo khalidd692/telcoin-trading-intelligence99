@@ -313,6 +313,7 @@ def smoke(root, window):
         prompt = 'Exécute printf "TEL99_RECETTE_OK" avec le terminal et restitue le marqueur.'
         args = {"root": root, "cwd": station.ROOT, "reservation": reservation,
                 "allowed_model": profile.id, "minimum_window": profile.window}
+        first = None
         try:
             first = station.run(prompt, **args)
             if not (first["status"] == "completed" and first["tool_completed"]
@@ -324,7 +325,8 @@ def smoke(root, window):
             return {"status": "completed", "model": profile.model, "window": profile.window,
                     "mission": second["mission"]}
         finally:
-            station._retire_failed_load(profile, root=root, reservation=reservation)
+            if first is not None:
+                station._retire_failed_load(profile, root=root, reservation=reservation)
 
 
 def main():
