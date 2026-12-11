@@ -959,6 +959,7 @@ def adaptive_schedule(
             "attempts": 0,
             "baseline_passes": 0,
             "regressions": 0,
+            "recent": [],
             "last_at": "",
         }
         for r in roles
@@ -966,6 +967,7 @@ def adaptive_schedule(
     }
     role_attempts: dict[str, int] = {r: 0 for r in roles}
     last_role: str | None = None
+    seen_cases: set[tuple[str, str, str]] = set()
     for row in receipts:
         if not isinstance(row, dict) or not row.get("comparable_pair"):
             continue
@@ -974,6 +976,12 @@ def adaptive_schedule(
         key = (role_name, fam_name)
         if key not in stats:
             continue
+        case_id = row.get("case_id")
+        if isinstance(case_id, str) and case_id:
+            distinct = (role_name, fam_name, case_id)
+            if distinct in seen_cases:
+                continue
+            seen_cases.add(distinct)
         st = stats[key]
         lvl = max(1, min(max_level, int(row.get("difficulty_level") or 1)))
         ctrl_ok = bool((row.get("control") or {}).get("ok"))
@@ -986,6 +994,7 @@ def adaptive_schedule(
             st["baseline_passes"] += 1
         if reg:
             st["regressions"] += 1
+        st["recent"] = (st["recent"] + [(ctrl_ok, reg, bool(row.get("observed_gain")))])[-6:]
         if lvl == st["level"]:
             if ctrl_ok and not reg:
                 st["consec_unassisted_at_level"] += 1
@@ -1023,7 +1032,15 @@ def adaptive_schedule(
             # Higher priority = should be trained sooner
             priority = 0.0
             reason = "balanced_exploration"
-            if st["regressions"] > 0 and consec == 0:
+            recent = st["recent"]
+            # A historical regression is not an everlasting emergency.
+            # Three clean failures need a different approach, not another
+            # immediate repetition at the expense of the other eleven roles.
+            recent_regression = any(reg for _, reg, _ in recent[-3:])
+            stalled = len(recent) >= 3 and not any(
+                control or gain for control, _, gain in recent[-3:]
+            )
+            if recent_regression and consec == 0:
                 priority += 5.0
                 reason = "recent_regression_remediation"
             elif attempts == 0:
@@ -1041,6 +1058,9 @@ def adaptive_schedule(
             else:
                 priority += 0.5
                 reason = "frontier_L4_maintenance"
+            if stalled:
+                priority -= 1.25
+                reason = "stalled_slot_rotate_and_remediate"
             if fam in role_gaps:
                 priority += 1.0
             # Anti-starvation fairness across all 12 roles while preserving immediate regression remediation
