@@ -1,0 +1,458 @@
+"""Launch local Codex Responses turns with the TEL99 station router and GPU CAS."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, replace
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+from scripts.agents.automation import ide_coordination as coordination
+from scripts.agents.automation import local_model_routing, provider_router
+from scripts.agents.automation.codex_model_router import _exec_usage
+from scripts.agents.intelligence import catalog, router
+from scripts.agents.protocol.store import CASConflict, FileStore
+
+HTTP = coordination._loopback_http_json
+ROOT = Path(__file__).resolve().parents[3]
+CHAMPIONSHIP = ROOT / "memory" / "station_rtx_championship_quality.json"
+WINDOWS = (32768, 65536, 131072)
+RESPONSE_RESERVE = 8192
+# Starting allowance for Codex instructions, tool schemas and the response.
+# This is an estimate. Codex and the server still enforce the real window.
+STARTUP_RESERVE = 16384
+OLLAMA_ALIASES = {
+    "tel99-codex-qwen4:32k": ("local/station-qwen4", 32768),
+    "tel99-codex-qwen4:64k": ("local/station-qwen4", 65536),
+}
+
+
+class StationBlocked(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    engine: str
+    model: str
+    window: int
+    resident: bool = False
+
+    @property
+    def port(self):
+        return 11434 if self.engine == "ollama" else 8080
+
+
+def _rows(payload, key):
+    value = payload.get(key) if isinstance(payload, dict) else None
+    if isinstance(value, list) and all(isinstance(row, dict) for row in value):
+        return value
+    return None
+
+
+def _listening(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except ConnectionRefusedError:
+        return False
+
+
+def _ollama_context(name):
+    show = HTTP(11434, "/api/show", method="POST", payload={"model": name})
+    if (not isinstance(show, dict) or show.get("remote_host") or show.get("remote_model") or
+            not isinstance(show.get("capabilities"), list) or "tools" not in show["capabilities"]):
+        return None
+    parameters = show.get("parameters")
+    values = re.findall(r"^num_ctx[ \t]+([0-9]+)[ \t]*$", parameters, re.M) if isinstance(parameters, str) else []
+    return int(values[0]) if len(values) == 1 and len(values[0]) < 8 else None
+
+
+def inventory():
+    """Only exactly listed tags and currently served llama.cpp IDs are eligible."""
+    rtx = [spec for spec in catalog.MODEL_CATALOG if "station-rtx" in spec.tags]
+    profiles = []
+    loaded = _rows(HTTP(11434, "/api/ps"), "models")
+    if loaded is None and _listening(11434):
+        raise StationBlocked("Ollama répond sans inventaire exploitable.")
+    names = [row.get("name") for row in loaded or []]
+    if any(not isinstance(name, str) or not name for name in names) or len(names) > 1:
+        raise StationBlocked("Résidence Ollama ambiguë ou plusieurs modèles chargés.")
+    resident = set(names)
+    if _listening(8080):
+        if resident:
+            raise StationBlocked("Ollama et llama.cpp occupent déjà la station.")
+        health = HTTP(8080, "/health")
+        slots = HTTP(8080, "/slots")
+        if (not isinstance(health, dict) or health.get("status") != "ok" or not isinstance(slots, list) or not slots or
+                any(not isinstance(slot, dict) or slot.get("is_processing") is not False for slot in slots)):
+            raise StationBlocked("llama.cpp occupé ou état de ses slots indisponible.")
+        contexts = [slot.get("n_ctx") for slot in slots]
+        if any(type(size) is not int for size in contexts):
+            return []
+        rows = _rows(HTTP(8080, "/v1/models"), "data")
+        if rows is None or len(rows) != 1:
+            return []
+        name = rows[0].get("id")
+        for spec in rtx:
+            if spec.provider == "llama.cpp" and name in spec.served_ids:
+                window = min(min(contexts), spec.context_tokens)
+                if window in WINDOWS:
+                    profiles.append(Profile(spec.id, "llama.cpp", name, window, True))
+        return profiles
+
+    tags = _rows(HTTP(11434, "/api/tags"), "models")
+    if tags is None:
+        return []
+    aliases = dict(OLLAMA_ALIASES)
+    for spec in rtx:
+        if spec.provider == "ollama":
+            for name in spec.served_ids:
+                aliases[name] = (spec.id, spec.context_tokens)
+    for row in tags:
+        name = row.get("name")
+        if (not isinstance(name, str) or name not in aliases or
+                row.get("remote_host") or row.get("remote_model") or (resident and name not in resident)):
+            continue
+        model_id, capacity = aliases[name]
+        configured = _ollama_context(name)
+        if configured not in WINDOWS:
+            continue
+        limits = [capacity, configured]
+        if name in resident:
+            live_context = loaded[0].get("context_length")
+            if live_context is not None:
+                if type(live_context) is not int or live_context <= 0:
+                    continue
+                limits.append(live_context)
+        window = next((size for size in reversed(WINDOWS) if size <= min(limits)), None)
+        if window:
+            profiles.append(Profile(model_id, "ollama", name, window, name in resident))
+    return profiles
+
+
+def task_profile(mission, *, minimum=0):
+    """Budget conservatively from UTF-8 bytes before Codex expands its prompt."""
+    words = set(re.findall(r"[^\W\d_]+", mission.casefold()))
+    if words & {"vérifie", "audit", "risques", "review", "sécurité"}:
+        kind = "review"
+    elif words & {"code", "implémente", "corrige", "refactor", "tests", "programme"}:
+        kind = "code"
+    elif words & {"analyse", "recherche", "économie", "planifie", "compare"}:
+        kind = "analysis"
+    else:
+        kind = "general"
+    return router.TaskProfile(
+        kind=kind, description=mission, confidential=True, needs_tools=True,
+        touches_files=len(set(re.findall(r"\b[\w/.-]+\.(?:py|js|ts|rs|md|json|sh)\b", mission))),
+        estimated_tokens=max(STARTUP_RESERVE + len(mission.encode("utf-8")), minimum),
+    )
+
+
+def plan(task, profiles):
+    """Adapt Codex-capable profiles into the existing agent router inventory."""
+    eligible = {}
+    for profile in sorted(profiles, key=lambda p: (not p.resident, p.window, p.model)):
+        if profile.window >= task.estimated_tokens:
+            eligible.setdefault(profile.id, profile)
+    rows = json.loads(CHAMPIONSHIP.read_text(encoding="utf-8"))["models"]
+    measured = provider_router.load_linux_championship_quality()
+    evidence = {}
+    verified = []
+    for model_id, profile in eligible.items():
+        spec = catalog.by_id(model_id)
+        if spec is None:
+            continue
+        row = rows.get(model_id, {})
+        if row.get("complete") is True:
+            evidence[model_id] = router.ModelEvidence(
+                quality=measured.get(model_id, row["success_rate"]),
+                tokens_s=row.get("measured_tok_per_sec"),
+            )
+        # Codex owns tool execution. Tool schemas are advertised by Ollama,
+        # while working Responses and llama.cpp tool calls require host reception.
+        verified.append(replace(spec, verified=True, supports_tools=True, context_tokens=profile.window))
+    decision = router.route(
+        task, verified_local=tuple(verified),
+        approved_models=frozenset(eligible), quota_remaining=1,
+        measured_quality=measured, measured_evidence=evidence,
+    )
+    ordered = ([decision.chosen] + decision.fallbacks) if decision.ok else []
+    return decision, [eligible[spec.id] for spec in ordered]
+
+
+def codex_command(profile, cwd, thread=None):
+    provider = "tel99_station"
+    settings = {
+        "model_provider": provider,
+        f"model_providers.{provider}.name": "TEL99 station",
+        f"model_providers.{provider}.base_url": f"http://127.0.0.1:{profile.port}/v1",
+        f"model_providers.{provider}.wire_api": "responses",
+        f"model_providers.{provider}.requires_openai_auth": False,
+        "model_context_window": profile.window,
+        "model_auto_compact_token_limit": profile.window - RESPONSE_RESERVE,
+        "approval_policy": "never",
+        "web_search": "disabled",
+        "analytics.enabled": False,
+        "feedback.enabled": False,
+        "check_for_update_on_startup": False,
+        "mcp_servers": {},
+        f"projects.{json.dumps(str(cwd))}.trust_level": "untrusted",
+        "developer_instructions": (
+            "TEL99 STOP_ECONOMY, DRAFT_ONLY. Read-only work. No orders, payments, "
+            "commercial commitments, network calls, secret reads or disclosures. "
+            "Preserve project instructions. Read only mission-relevant files and keep tool output focused."
+        ),
+    }
+    command = [
+        "codex", "exec", "--ignore-user-config", "--sandbox", "read-only",
+        "--json", "--model", profile.model, "--cd", str(cwd),
+    ]
+    for key, value in settings.items():
+        literal = "{}" if value == {} else json.dumps(value, ensure_ascii=False)
+        command += ["-c", f"{key}={literal}"]
+    if thread:
+        command += ["resume", "--json", "--ignore-user-config", thread]
+    return [*command, "-"]
+
+
+def observe(events, returncode):
+    meta = _exec_usage(events, None)
+    answer = ""
+    tools = False
+    meta["tool_completed"] = False
+    errors = []
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return "invalid_events", meta, ""
+        if not isinstance(event, dict):
+            return "invalid_events", meta, ""
+        kind = event.get("type")
+        item = event.get("item")
+        if isinstance(item, dict):
+            category = item.get("type")
+            if category == "agent_message" and kind == "item.completed":
+                answer = item.get("text") if isinstance(item.get("text"), str) else ""
+            elif category not in ("reasoning", "todo_list", "agent_message"):
+                tools = True
+                if (kind == "item.completed" and category == "command_execution" and
+                        item.get("exit_code") == 0):
+                    meta["tool_completed"] = True
+        if kind in ("error", "turn.failed"):
+            nested = event.get("error")
+            errors.append(str(event.get("message") or (nested.get("message") if isinstance(nested, dict) else "")))
+    usage = meta["tokens"]
+    if errors and any(re.search(r"context_length_exceeded|context window|maximum context|too many tokens",
+                                msg, re.I) for msg in errors):
+        return ("context_after_tool" if tools else "context_exceeded"), meta, answer
+    if returncode or errors or meta["terminal_event"] != "turn.completed" or not meta["thread_id"]:
+        return "api_or_cli_error", meta, answer
+    if not answer.strip() or (usage is not None and usage["output_tokens"] <= 1):
+        return ("empty_after_tool" if tools else "empty_or_one_token"), meta, answer
+    return "completed", meta, answer
+
+
+def execute(command, mission, cwd, codex_home, root, lease):
+    # The CLI inherits local paths and locale, but no provider tokens or proxies.
+    env = {key: value for key, value in os.environ.items()
+           if key in {"HOME", "PATH", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR"}}
+    env["CODEX_HOME"] = str(codex_home)
+    # setpriv installs the Linux parent-death signal before the shell checks
+    # PPID. If the launcher died during fork/exec, Codex must never start.
+    guarded = ["setpriv", "--pdeathsig", "TERM", "sh", "-c",
+               'test "$PPID" = "$1" || exit 125; shift; exec "$@"',
+               "tel99-codex", str(os.getpid()), *command]
+    with subprocess.Popen(guarded, cwd=cwd, env=env, text=True, encoding="utf-8",
+                          errors="replace", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=None, start_new_session=True) as child:
+        pending = mission
+        try:
+            while True:
+                try:
+                    out, _ = child.communicate(input=pending, timeout=20)
+                    return child.returncode, out
+                except subprocess.TimeoutExpired:
+                    pending = None
+                    coordination.renew_lease(root, lease["lease_id"], actor=lease["actor"])
+        finally:
+            if child.poll() is None:
+                # The process group was created by this invocation.
+                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+
+
+def _gpu_idle():
+    result = subprocess.run(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+        capture_output=True, text=True, timeout=5, check=True,
+    )
+    return not result.stdout.strip()
+
+
+def _revalidate(profile):
+    if profile not in inventory():
+        raise StationBlocked("Le profil ou l’occupation de la station a changé.")
+    if not profile.resident and not _gpu_idle():
+        raise StationBlocked("Le GPU héberge déjà un processus de calcul.")
+    available = local_model_routing.available_memory_mib()
+    required = (coordination.RESIDENT_MIN_FREE_MIB if profile.resident
+                else coordination.PRELOAD_MIN_FREE_MIB)
+    if available is None or available < required:
+        raise StationBlocked("Mémoire vive disponible insuffisante ou inconnue.")
+
+
+def _retire_failed_load(profile):
+    """Retire only an Ollama load started by this attempt, under the CAS lease."""
+    if profile.engine != "ollama" or profile.resident:
+        return
+    loaded = _rows(HTTP(11434, "/api/ps"), "models")
+    if loaded is not None and [row.get("name") for row in loaded] == [profile.model]:
+        coordination.unload_ollama_models([profile.model])
+
+
+def run(mission, *, cwd, root, resume=None, inspect=False):
+    key = f"codex-station/{resume or uuid4().hex}"
+    store = FileStore(root / "codex-private")
+    state = store.read(key)
+    previous = None
+    if resume:
+        if (not state or state.get("cwd") != str(cwd) or not state.get("attempts")
+                or state["attempts"][-1].get("status") != "completed"):
+            raise StationBlocked("Reprise autorisée uniquement depuis un tour terminé dans ce répertoire.")
+        previous = state["attempts"][-1]
+    if state is None:
+        state = {"cwd": str(cwd), "attempts": []}
+    minimum = 0
+    if previous:
+        usage = previous["observation"].get("tokens")
+        if usage is None:
+            raise StationBlocked("Budget de reprise inconnu dans les événements Codex.")
+        minimum = usage["input_tokens"] + usage["output_tokens"] + len(mission.encode("utf-8")) + RESPONSE_RESERVE
+    profiles = inventory()
+    if previous:
+        profiles = [p for p in profiles if (p.engine, p.model, p.window) == tuple(previous["binding"])]
+    task = task_profile(mission, minimum=minimum)
+    decision, options = plan(task, profiles)
+    if inspect:
+        return {"status": "available" if options else "unavailable",
+                "decision": decision.to_dict(), "profiles": [vars(p) for p in options]}
+    if not options:
+        raise StationBlocked("Aucun profil local ne satisfait le contexte et l’inventaire présents.")
+    if not root.is_dir():
+        raise StationBlocked("Le répertoire CAS partagé de la station doit déjà exister.")
+    home = root / "codex-private" / "cli"
+    private = home.parent
+    private.mkdir(mode=0o700, exist_ok=True)
+    if private.is_symlink() or private.stat().st_uid != os.getuid() or private.stat().st_mode & 0o077:
+        raise StationBlocked("Le répertoire des sessions Codex doit être privé et détenu par l’utilisateur.")
+    home.mkdir(mode=0o700, exist_ok=True)
+    if home.is_symlink() or home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
+        raise StationBlocked("Le répertoire CLI doit être privé et détenu par l’utilisateur.")
+    thread = previous["observation"]["thread_id"] if previous else None
+    attempted = set()
+    for _ in range(2):
+        profile = next((p for p in options if p not in attempted), None)
+        if profile is None:
+            break
+        attempted.add(profile)
+        with coordination.local_inference_lease(
+            profile.engine, state_root=root, model=profile.model, wait_timeout=0,
+            probe_engines=False, auto_reclaim_idle=False, priority="owner",
+        ) as reservation:
+            owner = coordination.owner_interactive_priority_active(root)
+            if owner and owner.get("pid") != os.getpid():
+                raise StationBlocked("Une autre session propriétaire est prioritaire.")
+            _revalidate(profile)
+            attempt = {"binding": [profile.engine, profile.model, profile.window],
+                       "status": "running", "decision": decision.to_dict()}
+            updated = {**state, "attempts": [*state["attempts"], attempt]}
+            if not store.put_cas(key, updated, state if state["attempts"] else None):
+                raise StationBlocked("Le point de reprise a changé.")
+            started = time.monotonic()
+            try:
+                code, events = execute(codex_command(profile, cwd, thread), mission, cwd,
+                                       home, root, reservation["lease"])
+                status, meta, answer = observe(events, code)
+            except (OSError, KeyboardInterrupt, coordination.LeaseConflict, CASConflict):
+                status, meta, answer = "interrupted", {}, ""
+            finished = {**attempt, "status": status, "observation": meta,
+                        "duration_seconds": round(time.monotonic() - started, 3)}
+            state = {**updated, "attempts": [*updated["attempts"][:-1], finished]}
+            if not store.put_cas(key, state, updated):
+                raise StationBlocked("Échec du point de contrôle après exécution.")
+            if not thread and status in ("context_exceeded", "empty_or_one_token"):
+                _retire_failed_load(profile)
+        if status == "completed":
+            return {"mission": key.split("/")[-1], "status": status, "answer": answer,
+                    "attempt": finished, "tool_completed": meta.get("tool_completed", False)}
+        if thread or status not in ("context_exceeded", "empty_or_one_token"):
+            break
+        available = [p for p in inventory()
+                     if (p.engine, p.model, p.window) != (profile.engine, profile.model, profile.window)]
+        if status == "context_exceeded":
+            task = replace(task, estimated_tokens=profile.window + 1)
+        decision, options = plan(task, available)
+    return {"mission": key.split("/")[-1], "status": status, "attempt": finished, "tool_completed": meta.get("tool_completed", False)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mission", nargs="?")
+    parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--resume", metavar="MISSION_ID")
+    args = parser.parse_args(argv)
+    if args.resume and not re.fullmatch(r"[a-f0-9]{32}", args.resume):
+        parser.error("Identifiant de mission invalide.")
+    cwd = Path.cwd().resolve()
+    root = coordination.default_coordination_state_root()
+    if not sys.platform.startswith("linux") or not os.environ.get("TEL99_COORDINATION_STATE"):
+        parser.error("Xubuntu et TEL99_COORDINATION_STATE pointant vers le registre partagé sont requis.")
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    interactive = args.mission is None and sys.stdin.isatty() and not args.inspect
+    resume = args.resume
+    try:
+        while True:
+            mission = args.mission
+            if mission is None:
+                mission = input("Mission TEL99 > ") if sys.stdin.isatty() else sys.stdin.read()
+            if not mission.strip():
+                return 0 if interactive else 2
+            result = run(mission, cwd=cwd, root=root, resume=resume, inspect=args.inspect)
+            status = result["status"]
+            if not interactive or status != "completed":
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0 if status in ("completed", "available") else 2
+            resume = result["mission"]
+            engine, model, window = result["attempt"]["binding"]
+            print()
+            print(result["answer"])
+            print()
+            print(f"Session {resume} · {engine} · {model} · {window} tokens")
+    except EOFError:
+        return 0
+    except (StationBlocked, coordination.LeaseConflict, CASConflict, OSError, ValueError,
+            subprocess.SubprocessError, KeyboardInterrupt) as exc:
+        print(f"TEL99 bloqué · {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

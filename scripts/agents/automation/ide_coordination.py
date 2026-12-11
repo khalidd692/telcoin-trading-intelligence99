@@ -337,6 +337,30 @@ def acquire_lease(
         return lease
 
 
+def renew_lease(state_root, lease_id, *, actor, ttl_seconds=DEFAULT_INFERENCE_TTL_SECONDS):
+    """Extend an active lease in place, without reacquiring an expired reservation."""
+    clean_actor = _validate_actor(actor)
+    if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
+        raise ValueError("invalid lease renewal TTL")
+    cdir = _coord_dir(state_root)
+    with _lease_transaction(cdir):
+        now = time.time()
+        raw, previous = _read_raw_leases(cdir)
+        active, _ = _split_leases(raw, now)
+        for row in active:
+            if row.get("lease_id") == lease_id and row.get("actor") == clean_actor:
+                if row.get("pid") != os.getpid():
+                    break
+                row = {**row, "expires_at": now + ttl_seconds}
+                updated = [row if item.get("lease_id") == lease_id else item for item in active]
+                if not FileStore(cdir / "ledger").put_cas(
+                    LEASES_KEY, {"version": 1, "leases": updated}, previous
+                ):
+                    raise CASConflict("coordination renewal CAS conflict")
+                return row
+        raise LeaseConflict("lease expired, lost or owned by another process")
+
+
 def release_lease(
     state_root: Path | str,
     lease_id: str,
