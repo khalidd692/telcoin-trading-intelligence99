@@ -1,9 +1,9 @@
 {
-  "generated_at": 1796932202,
-  "observations": 652,
-  "valid_observations": 591,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1796959596,
+  "observations": 653,
+  "valid_observations": 592,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,16 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1796732641,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 convergence"
-      ],
-      "event": null
-    },
-    {
       "observed_at": 1796735989,
       "previous_decision": "ATTENDRE",
       "decision": "DONN\u00c9ES INSUFFISANTES",
@@ -296,6 +286,16 @@
         "\u2212 volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1796959596,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -305,30 +305,30 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 25,
+        "episodes": 26,
         "detected": 2,
         "missed": 2,
-        "unknown": 21,
+        "unknown": 22,
         "detection_fraction_known": 0.5,
         "late_alerts": 6,
         "median_lead_minutes": 42.1,
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 24,
+        "episodes": 25,
         "detected": 1,
         "missed": 3,
-        "unknown": 20,
+        "unknown": 21,
         "detection_fraction_known": 0.25,
         "late_alerts": 9,
         "median_lead_minutes": 12.216666666666667,
         "median_late_minutes": 177.48333333333332
       },
       "5": {
-        "episodes": 20,
+        "episodes": 21,
         "detected": 0,
         "missed": 3,
-        "unknown": 17,
+        "unknown": 18,
         "detection_fraction_known": 0.0,
         "late_alerts": 5,
         "median_lead_minutes": null,
