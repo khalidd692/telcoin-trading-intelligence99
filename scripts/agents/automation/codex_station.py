@@ -32,6 +32,8 @@ RESPONSE_RESERVE = 8192
 STARTUP_RESERVE = 16384
 FLASH_ID = "local/station-flash-next-llamacpp"
 OLLAMA_ALIASES = {
+    "tel99-codex-qwen36:32k": ("local/station-qwen36", 32768),
+    "qwen36-nvfp4-test:latest": ("local/station-qwen36", 32768),
     "tel99-codex-qwen4:128k": ("local/station-qwen4", 131072),
     "tel99-codex-qwen4:32k": ("local/station-qwen4", 32768),
     "tel99-codex-qwen4:64k": ("local/station-qwen4", 65536),
@@ -77,21 +79,27 @@ def _ollama_context(name):
         return None
     parameters = show.get("parameters")
     values = re.findall(r"^num_ctx[ \t]+([0-9]+)[ \t]*$", parameters, re.M) if isinstance(parameters, str) else []
-    return int(values[0]) if len(values) == 1 and len(values[0]) < 8 else None
+    if len(values) == 1 and len(values[0]) < 8:
+        return int(values[0])
+    # Some original tags rely on the server default; only the real resident
+    # context can admit them. Aliases with explicit windows still need proof.
+    if not values:
+        return 0
+    return None
 
 
-def inventory():
+def inventory(*, include_unconfigured=False, discovery_only=False):
     """Only exactly listed tags and currently served llama.cpp IDs are eligible."""
     rtx = [spec for spec in catalog.MODEL_CATALOG if "station-rtx" in spec.tags]
     profiles = []
     loaded = _rows(HTTP(11434, "/api/ps"), "models")
-    if loaded is None and _listening(11434):
+    if not discovery_only and loaded is None and _listening(11434):
         raise StationBlocked("Ollama répond sans inventaire exploitable.")
     names = [row.get("name") for row in loaded or []]
-    if any(not isinstance(name, str) or not name for name in names) or len(names) > 1:
+    if not discovery_only and (any(not isinstance(name, str) or not name for name in names) or len(names) > 1):
         raise StationBlocked("Résidence Ollama ambiguë ou plusieurs modèles chargés.")
-    resident = set(names)
-    if _listening(8080):
+    resident = set(names) if not discovery_only else set()
+    if not discovery_only and _listening(8080):
         if resident:
             raise StationBlocked("Ollama et llama.cpp occupent déjà la station.")
         health = HTTP(8080, "/health")
@@ -133,6 +141,8 @@ def inventory():
             continue
         model_id, capacity = aliases[name]
         configured = _ollama_context(name)
+        if configured == 0 and include_unconfigured:
+            configured = capacity
         if configured not in WINDOWS:
             continue
         limits = [capacity, configured]
@@ -166,10 +176,13 @@ def task_profile(mission, *, minimum=0):
     )
 
 
-def plan(task, profiles):
+def plan(task, profiles, *, prompt_rates=None, observed_seconds=None):
     """Adapt Codex-capable profiles into the existing agent router inventory."""
     eligible = {}
-    for profile in sorted(profiles, key=lambda p: (not p.resident, p.window, p.model)):
+    prompt_rates = prompt_rates or {}
+    observed_seconds = observed_seconds or {}
+    for profile in sorted(profiles, key=lambda p: (not p.resident, p.window,
+                                                   observed_seconds.get(p, float("inf")), p.model)):
         if profile.window >= task.estimated_tokens:
             eligible.setdefault(profile.id, profile)
     rows = json.loads(CHAMPIONSHIP.read_text(encoding="utf-8"))["models"]
@@ -181,10 +194,15 @@ def plan(task, profiles):
         if spec is None:
             continue
         row = rows.get(model_id, {})
-        if row.get("complete") is True:
+        rate = prompt_rates.get(profile)
+        if model_id == FLASH_ID:
+            # Operator observed >480 seconds for 7352 input tokens on this station.
+            rate = min(rate, 7352 / 480) if rate else 7352 / 480
+        if row.get("complete") is True or rate:
             evidence[model_id] = router.ModelEvidence(
-                quality=measured.get(model_id, row["success_rate"]),
+                quality=measured.get(model_id, row.get("success_rate")),
                 tokens_s=row.get("measured_tok_per_sec"),
+                prompt_tokens_per_second=rate,
             )
         # Codex owns tool execution. Tool schemas are advertised by Ollama,
         # while working Responses and llama.cpp tool calls require host reception.
@@ -244,11 +262,12 @@ def codex_command(profile, cwd, thread=None, *, write=False):
     return [*command, "-"]
 
 
-def observe(events, returncode):
+def observe(events, returncode, *, marker=None):
     meta = _exec_usage(events, None)
     answer = ""
     tools = False
     meta["tool_completed"] = False
+    meta["tool_marker"] = False
     errors = []
     for line in events.splitlines():
         try:
@@ -268,6 +287,9 @@ def observe(events, returncode):
                 if (kind == "item.completed" and category == "command_execution" and
                         item.get("exit_code") == 0):
                     meta["tool_completed"] = True
+                    output = item.get("aggregated_output")
+                    if marker and isinstance(output, str) and marker in output.splitlines():
+                        meta["tool_marker"] = True
         if kind in ("error", "turn.failed"):
             nested = event.get("error")
             errors.append(str(event.get("message") or (nested.get("message") if isinstance(nested, dict) else "")))
@@ -345,7 +367,8 @@ def _retire_failed_load(profile):
 
 
 def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
-        exclude_families=(), allowed_model=None, write=False, retire=False, minimum_window=0):
+        exclude_families=(), allowed_model=None, write=False, retire=False, minimum_window=0,
+        pinned_profile=None, qualify_marker=None):
     if write and (reservation is None or cwd.parent != root / "codex-private" / "workspaces"
                   or not cwd.is_dir() or cwd.is_symlink() or not re.fullmatch(r"[a-f0-9]{32}", cwd.name)):
         raise StationBlocked("La production exige un espace de collaboration privé et un bail.")
@@ -375,6 +398,8 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
             minimum = minimum_window
             carried = True
     def eligible_profiles():
+        if pinned_profile is not None:
+            return [pinned_profile]
         return [p for p in inventory()
                 if provider_router.model_family_for(p.id) not in exclude_families
                 and (allowed_model is None or p.id == allowed_model)]
@@ -414,7 +439,10 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
             owner = coordination.owner_interactive_priority_active(root)
             if owner and owner.get("pid") != os.getpid():
                 raise StationBlocked("Une autre session propriétaire est prioritaire.")
-            _revalidate(profile)
+            if pinned_profile is None:
+                _revalidate(profile)
+            elif reservation is None:
+                raise StationBlocked("Un profil épinglé exige un bail actif.")
             attempt = {"binding": [profile.engine, profile.model, profile.window],
                        "status": "running", "decision": decision.to_dict(), "carried": carried}
             updated = {**state, "attempts": [*state["attempts"], attempt]}
@@ -425,7 +453,7 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
                 command = codex_command(profile, cwd, thread, write=write)
                 code, events = execute(command, mission, cwd,
                                        home, root, held["lease"])
-                status, meta, answer = observe(events, code)
+                status, meta, answer = observe(events, code, marker=qualify_marker)
             except (OSError, KeyboardInterrupt, coordination.LeaseConflict, CASConflict):
                 status, meta, answer = "interrupted", {}, ""
             finished = {**attempt, "status": status, "observation": meta,
@@ -441,7 +469,8 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
                 _retire_failed_load(profile)
         if status == "completed":
             return {"mission": key.split("/")[-1], "status": status, "answer": answer,
-                    "attempt": finished, "tool_completed": meta.get("tool_completed", False)}
+                    "attempt": finished, "tool_completed": meta.get("tool_completed", False),
+                    "tool_marker": meta.get("tool_marker", False)}
         if thread or status not in ("context_exceeded", "empty_or_one_token"):
             break
         available = [p for p in eligible_profiles()
@@ -449,7 +478,8 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
         if status == "context_exceeded":
             task = replace(task, estimated_tokens=profile.window + 1)
         decision, options = plan(task, available)
-    return {"mission": key.split("/")[-1], "status": status, "attempt": finished, "tool_completed": meta.get("tool_completed", False)}
+    return {"mission": key.split("/")[-1], "status": status, "attempt": finished, "tool_completed": meta.get("tool_completed", False),
+                    "tool_marker": meta.get("tool_marker", False)}
 
 
 def main(argv=None):

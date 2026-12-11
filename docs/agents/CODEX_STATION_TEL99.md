@@ -103,3 +103,26 @@ bash scripts/agents/automation/validate_codex_station.sh --flash
 ```
 
 Les deux dernières étapes exigent la création d'un fichier dans le nouvel espace privé, un verdict indépendant et une vérification déterministe du contenu. L'étape `--flash` lance Flash pour la production et sollicite ensuite un vérificateur Ollama. Quitter simplement le lanceur pour revenir au profil Codex habituel.
+
+## Réception de toutes les familles et admission au routeur
+
+Le propriétaire a reçu le commit `4bf49695` sur la station avec Codex CLI 0.176.0 et a rapporté 50/50 tests réussis. Cette réception ne qualifie pas les nouveaux profils individuellement. Les campagnes utilisent désormais **uniquement les profils reçus sur la station**. Le lanceur Codex mono-tour reste disponible pour le diagnostic direct.
+
+Le registre partagé par défaut est `~/station-ia/etat-agents`. Le catalogue découvre les GGUF de Bonsai 27B, Inkling 2 Mini, Nemotron 74B et Qwen4 dans `~/station-ia/modeles`. Pour Qwen4, il peut aussi réutiliser le blob GGUF Ollama reconnu par le catalogue. Le lanceur reprend les réglages existants de placement, d'ajustement VRAM, de KV Q8 et de threads. Il détecte le binaire local dans les répertoires moteur connus. Si l'installation utilise un autre emplacement, exporter `TEL99_LLAMA_SERVER` avec le chemin absolu du binaire existant.
+
+Ollama expose Gemma4, les tags Qwen3.6 standard, 32K optimisé et NVFP4, et les profils Qwen4. Le test utilise le tag local et son digest, demande la fenêtre du profil lors du chargement et contrôle la fenêtre résidente avant et après le tour Responses. Le profil Flash utilise le JSON et l'alias de la section précédente. Le champ `options` accepte les réglages locaux de cache MoE, de chargement, d'ajustement VRAM et de KV. Les paramètres réseau, le modèle et le port restent fixés par le lanceur. Un serveur Flash manuel sur 18090, un autre processus llama.cpp détecté par `ss` ou `ps`, ou un processus GPU existant bloque la prise en charge. Ces contrôles s'ajoutent au bail exclusif et à la garde thermique.
+
+```bash
+# Inventaire en lecture seule. La qualification ne télécharge aucun fichier.
+bash scripts/agents/automation/validate_codex_station.sh
+bash scripts/agents/automation/validate_codex_station.sh --qualify gemma4:26b-a4b-it-qat
+bash scripts/agents/automation/validate_codex_station.sh --qualify
+bash scripts/agents/automation/validate_codex_station.sh --all
+bash scripts/agents/automation/validate_codex_station.sh --collaborate
+```
+
+`--qualify` teste les profils détectés, ou chaque tag exact donné en argument. `--all` exige aussi un rapport pour tous les noms listés, y compris les absences. Pour inclure Flash, définir `TEL99_FLASH_PROFILE` et `TEL99_CODEX_FLASH_ALIAS`. Laisser les serveurs et travaux déjà lancés se terminer ou les arrêter uniquement par leur procédure habituelle avant la recette. Le script ne les arrête pas.
+
+La recette vérifie, pour chaque profil, un petit aller-retour Responses avec commande terminal et marqueur unique observé dans la sortie d'outil. Elle conserve une preuve privée sous `codex-private/profiles` liée à la version CLI, à l'empreinte du lanceur, au digest et à la version Ollama, ou à la configuration, au binaire et à chaque fragment GGUF. Un modèle indisponible ou incompatible reste écarté et l'essai se poursuit avec les autres modèles si la station est toujours libre. Une mise à jour des éléments identifiants impose une nouvelle réception du profil. Les preuves individuelles déjà obtenues restent utilisables. Il n'y a pas de nouveau championnat.
+
+Le classement demeure celui de TEL99. Flash reçoit une pénalité croissante avec le contexte estimé, fondée sur le débit plafond rapporté par le propriétaire, soit environ 15,3 tokens/s pour 7 352 tokens en plus de huit minutes. La recette conserve aussi la durée du petit tour réel pour départager les variantes d'un même modèle à fenêtre égale. Cette durée inclut la génération et l'outil. Elle ne sert pas de mesure de préremplissage pour les autres familles.

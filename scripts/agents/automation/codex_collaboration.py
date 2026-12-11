@@ -25,6 +25,8 @@ LLAMA_OPTIONS = {
     "--threads", "--threads-batch", "--n-gpu-layers", "--batch-size", "--ubatch-size",
     "--cache-type-k", "--cache-type-v", "--flash-attn", "--n-cpu-moe",
     "--temp", "--top-p", "--top-k", "--min-p", "--override-tensor",
+    "--moe-cache-mib", "--moe-cache-cpu-share", "--load-mode", "--lazy-mode",
+    "--fit", "--fit-target",
 }
 RETRYABLE = {"context_exceeded", "empty_or_one_token"}
 HANDOFF_CHARS = 6000
@@ -72,45 +74,60 @@ def _owner_idle(root):
 def _idle():
     """Require an empty Ollama model set and no existing llama server or GPU client."""
     loaded = station._rows(station.HTTP(11434, "/api/ps"), "models")
+    listeners = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True,
+                               timeout=5, check=True).stdout
+    processes = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True,
+                               timeout=5, check=True).stdout
+    external = ("llama-server" in listeners or any(
+        name.strip().startswith("llama-server") for name in processes.splitlines()
+    ))
     if (loaded is None and station._listening(11434) or loaded
-            or station._listening(8080) or not station._gpu_idle()):
+            or external or station._listening(8080) or station._listening(18090)
+            or not station._gpu_idle()):
         raise station.StationBlocked("Station occupée ou état incertain · aucun moteur ne sera arrêté.")
 
 
+def _served(profile):
+    health = station.HTTP(profile.port, "/health")
+    slots = station.HTTP(profile.port, "/slots")
+    models = station._rows(station.HTTP(profile.port, "/v1/models"), "data")
+    return (isinstance(health, dict) and health.get("status") == "ok" and
+            models is not None and [row.get("id") for row in models] == [profile.model] and
+            isinstance(slots, list) and len(slots) == 1 and isinstance(slots[0], dict) and
+            slots[0].get("is_processing") is False and
+            type(slots[0].get("n_ctx")) is int and slots[0]["n_ctx"] >= profile.window)
+
+
 @contextmanager
-def managed_flash(argv, root, reservation):
+def managed_llama(argv, profile, root, reservation):
     _owner_idle(root)
     env = {key: value for key, value in os.environ.items()
            if key in {"HOME", "PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"}}
     command = ["setpriv", "--pdeathsig", "TERM", "sh", "-c",
                'test "$PPID" = "$1" || exit 125; shift; exec "$@"',
-               "tel99-flash", str(os.getpid()), *argv]
+               "tel99-llama", str(os.getpid()), *argv]
     with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=None, start_new_session=True) as server:
         try:
             deadline = time.monotonic() + 360
             while time.monotonic() < deadline:
                 if server.poll() is not None:
-                    raise station.StationBlocked("Le processus Flash Next s'est arrêté au démarrage.")
-                try:
-                    profiles = station.inventory()
-                except station.StationBlocked:
-                    profiles = []
-                if any(p.id == station.FLASH_ID and p.window == 65536 for p in profiles):
+                    raise station.StationBlocked("Le processus llama.cpp s'est arrêté au démarrage.")
+                if _served(profile):
                     listening = subprocess.run(
                         ["ss", "-H", "-ltnp", "sport", "=", ":8080"],
                         capture_output=True, text=True, timeout=5, check=True,
                     ).stdout.splitlines()
                     if (len(listening) != 1 or "127.0.0.1:8080" not in listening[0]
                             or f"pid={server.pid}," not in listening[0]):
-                        raise station.StationBlocked("Le port Flash n'appartient pas au processus lancé.")
+                        raise station.StationBlocked("Le port llama.cpp n'appartient pas au processus lancé.")
                     break
                 lease = reservation["lease"]
                 cas.renew_lease(root, lease["lease_id"], actor=lease["actor"])
                 time.sleep(2)
             else:
-                raise station.StationBlocked("Flash Next n’expose pas le profil attendu après démarrage.")
-            yield
+                raise station.StationBlocked("llama.cpp n’expose pas le profil attendu après démarrage.")
+            yield profile
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -119,6 +136,7 @@ def managed_flash(argv, root, reservation):
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
+
 
 
 def _phase_prompt(job, index, state, memory):
@@ -138,36 +156,9 @@ def _phase_prompt(job, index, state, memory):
 
 
 def _dispatch(prompt, phase, *, root, cwd, reservation, excluded, flash, write, force_flash=False):
-    candidates = [p for p in station.inventory()
-                  if provider_router.model_family_for(p.id) not in excluded]
-    if phase.get("context_min"):
-        candidates = [p for p in candidates if p.window >= phase["context_min"]]
-    result = None
-    if candidates and not force_flash:
-        _, ranked = station.plan(station.task_profile(prompt), candidates)
-        for profile in ranked[:1]:
-            result = station.run(prompt, cwd=cwd, root=root, reservation=reservation,
-                                 allowed_model=profile.id, exclude_families=excluded, write=write, retire=True,
-                                 minimum_window=phase.get("context_min", 0))
-            if result["status"] not in RETRYABLE or write:
-                return result
-            if result["status"] == "context_exceeded":
-                phase = {**phase, "context_min": max(phase.get("context_min", 0), profile.window + 1)}
-                # Retry a larger window of the same model before switching model.
-                if any(p.id == profile.id and p.window >= phase["context_min"] for p in station.inventory()):
-                    result = station.run(prompt, cwd=cwd, root=root, reservation=reservation,
-                                         allowed_model=profile.id, exclude_families=excluded,
-                                         retire=True, minimum_window=phase["context_min"])
-                    if result["status"] not in RETRYABLE:
-                        return result
-            break
-    family = provider_router.model_family_for(station.FLASH_ID)
-    if flash and family not in excluded and phase.get("context_min", 0) <= 65536:
-        with managed_flash(flash, root, reservation):
-            return station.run(prompt, cwd=cwd, root=root, reservation=reservation,
-                               allowed_model=station.FLASH_ID, exclude_families=excluded, write=write,
-                               minimum_window=phase.get("context_min", 0))
-    return result
+    from scripts.agents.automation import codex_fleet
+    return codex_fleet.dispatch(prompt, phase, root=root, cwd=cwd, reservation=reservation,
+                                excluded=excluded, flash=flash, write=write, force_flash=force_flash)
 
 
 def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
@@ -279,17 +270,19 @@ def main():
     parser.add_argument("--delegate", action="append", default=[], metavar="SOUS_MISSION")
     parser.add_argument("--resume", metavar="ID")
     parser.add_argument("--write", action="store_true")
-    parser.add_argument("--flash-profile", type=Path)
+    default_flash = os.environ.get("TEL99_FLASH_PROFILE")
+    parser.add_argument("--flash-profile", type=Path, default=Path(default_flash) if default_flash else None)
     parser.add_argument("--flash-first", action="store_true")
     parser.add_argument("--smoke", type=int, choices=station.WINDOWS)
     args = parser.parse_args()
-    if (not os.environ.get("TEL99_COORDINATION_STATE") or not sys.platform.startswith("linux")
+    if (not sys.platform.startswith("linux")
             or sum(bool(item) for item in (args.resume, args.mission and args.mission.strip(), args.smoke)) != 1
             or args.resume and (not re.fullmatch(r"[a-f0-9]{32}", args.resume)
                                 or args.delegate or args.write)
             or args.flash_first and not args.flash_profile):
         parser.error("Indiquer une mission ou un ID de reprise, et le registre CAS partagé.")
-    root = cas.default_coordination_state_root()
+    root = Path(os.environ.get("TEL99_COORDINATION_STATE",
+                               str(Path.home() / "station-ia" / "etat-agents"))).resolve()
     identifier = args.resume or uuid4().hex
     job = None
     if not args.resume:

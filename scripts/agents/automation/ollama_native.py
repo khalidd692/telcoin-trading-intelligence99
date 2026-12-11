@@ -1088,6 +1088,27 @@ def resolve_local_gguf_path(model: str) -> Path | None:
     return None
 
 
+def llamacpp_launch_args(launcher: Path, gguf_path: Path, port: int, model_id: str,
+                         num_ctx: int, num_thread: int) -> list[str]:
+    """Reuse the station placement, context and KV settings for both API transports."""
+    if model_id == "local/station-qwen4-llamacpp":
+        placement = [
+            "-ngl", "99", "--cpu-moe", "-ot", "per_layer_token_embd=CPU",
+            "--load-mode", "mmap", "--lazy-mode", "on",
+            "--moe-cache-mib", "8192", "--moe-cache-cpu-share", "0.5", "--fit", "off",
+        ]
+    else:
+        placement = ["--fit", "on", "--fit-target", "1024"]
+    return [
+        str(launcher), "-m", str(gguf_path),
+        "--host", "127.0.0.1", "--port", str(port),
+        *placement,
+        "-c", str(num_ctx), "-np", "1", "-fa", "on",
+        "-ctk", "q8_0", "-ctv", "q8_0",
+        "-t", str(num_thread), "--jinja",
+    ]
+
+
 class LlamaCppNativeProvider:
     """Fail-closed, loopback-only local llama.cpp OpenAI-compatible provider under host-wide CAS GPU lease.
 
@@ -1148,22 +1169,7 @@ class LlamaCppNativeProvider:
         self.last_tokens_per_second: float | None = None
 
     def _build_launch_args(self, launcher: Path, gguf_path: Path, port: int) -> list[str]:
-        if self.spec.id == "local/station-qwen4-llamacpp":
-            placement = [
-                "-ngl", "99", "--cpu-moe", "-ot", "per_layer_token_embd=CPU",
-                "--load-mode", "mmap", "--lazy-mode", "on",
-                "--moe-cache-mib", "8192", "--moe-cache-cpu-share", "0.5", "--fit", "off",
-            ]
-        else:
-            placement = ["--fit", "on", "--fit-target", "1024"]
-        return [
-            str(launcher), "-m", str(gguf_path),
-            "--host", "127.0.0.1", "--port", str(port),
-            *placement,
-            "-c", str(self.num_ctx), "-np", "1", "-fa", "on",
-            "-ctk", "q8_0", "-ctv", "q8_0",
-            "-t", str(self.num_thread), "--jinja",
-        ]
+        return llamacpp_launch_args(launcher, gguf_path, port, self.spec.id, self.num_ctx, self.num_thread)
 
     def complete(self, *, system: str, prompt: str, response_format: str | dict | None = None) -> str:
         from contextlib import nullcontext
