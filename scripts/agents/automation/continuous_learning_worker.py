@@ -1838,6 +1838,7 @@ class ContinuousLearningWorker:
         base_seed: int,
         difficulty_level: int = 1,
         promoted_memory_id: str | None = None,
+        evaluated_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Schedule J+1 (+24h) and J+7 (+168h) retention evaluations on fresh distinct seeds (never evicting due items)."""
         sched_path = self.learning_dir / "retention_schedule.json"
@@ -1861,7 +1862,7 @@ class ContinuousLearningWorker:
                 "id": f"ret-{horizon.lower()}-{role}-{family}-{int(now_ts)}",
                 "role": role,
                 "family": family,
-                "difficulty_level": max(1, min(4, int(difficulty_level))),
+                "difficulty_level": max(1, int(difficulty_level) if family.startswith("curriculum-") else min(4, int(difficulty_level))),
                 "method_version": method_version,
                 "method_sha256": method_sha256,
                 "promoted_memory_id": promoted_memory_id or f"academy-{family}-{method_version}",
@@ -1873,6 +1874,8 @@ class ContinuousLearningWorker:
                 "attempts": 0,
                 "created_at": _now_iso(),
             }
+            if evaluated_model:
+                entry["evaluated_model"] = evaluated_model
             existing.append(entry)
             created.append(entry)
         # Preserve ALL active SCHEDULED/PENDING items and trim only oldest completed history past 500
@@ -1897,6 +1900,7 @@ class ContinuousLearningWorker:
         advance_cursor: bool = True,
         difficulty_level: int | None = None,
         adaptive: bool = False,
+        case_override: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run one bounded paired unseen evaluation slot from intellectual_evaluation.py with strict comparability."""
         from scripts.agents.automation import intellectual_evaluation as ie
@@ -1924,11 +1928,14 @@ class ContinuousLearningWorker:
                 eff_level = int(adapt.get("difficulty_level") or 1)
             selection_reason = str(adapt.get("reason") or "adaptive")
         if difficulty_level is not None:
-            eff_level = max(1, min(4, int(difficulty_level)))
+            level = int(difficulty_level)
+            eff_level = max(1, min(4, level) if case_override is None else level)
         role = override_role or sched_role
         family = override_family or sched_family
         seed = int(override_seed) if override_seed is not None else (20261202 + (round_num * 100) + (slot_idx % len(sched)))
-        case = ie.build_cases(seed, level=eff_level)[family]
+        if case_override is not None and (advance_cursor or case_override["family"] != family):
+            raise ValueError("A curriculum case requires its own family and must preserve the baseline cursor.")
+        case = case_override if case_override is not None else ie.build_cases(seed, level=eff_level)[family]
         meta = self._load_reserved_method_meta(family)
         method = str(method_override).strip() if method_override is not None else str(meta.get("method") or "")
         method_version = str(method_version_override or meta.get("version") or f"{family}-method-v1")
@@ -2564,11 +2571,30 @@ class ContinuousLearningWorker:
         family = str(entry.get("family") or "evidence")
         role = str(entry.get("role") or "tel99-dev")
         ret_seed = int(entry.get("retention_seed") or entry.get("seed") or 1)
-        ret_level = max(1, min(4, int(entry.get("difficulty_level") or 1)))
+        custom = family.startswith("curriculum-")
+        ret_level = max(1, int(entry.get("difficulty_level") or 1))
+        if not custom:
+            ret_level = min(4, ret_level)
         expected_mem_id = str(entry.get("promoted_memory_id") or f"academy-{family}-{entry.get('method_version') or ''}")
 
+        evaluated_model = entry.get("evaluated_model")
+        if evaluated_model:
+            if pinned_model_call is None:
+                return None
+            model_call = lambda r, p: pinned_model_call(r, p, model=evaluated_model)
+
         # Probe real MemoryStore retrieval via HybridMemoryIndex (NOT disk curriculum-candidat.json!)
-        case = ie.build_cases(ret_seed, level=ret_level)[family]
+        if custom:
+            from scripts.agents.automation import academy_curriculum
+            program_memory = MemoryStore(self.memory_root)
+            case = academy_curriculum.retained_case(program_memory, family, ret_level, ret_seed)
+            if case is None:
+                entry["status"] = "DEFERRED_CURRICULUM"
+                items[due_idx] = entry
+                local_deterministic_tools.write_json_atomic_locked(sched_path, payload)
+                return {"retention_check": entry, "ok": False}
+        else:
+            case = ie.build_cases(ret_seed, level=ret_level)[family]
         recalled_hits: list[dict[str, Any]] = []
         retrieved_method_body = ""
         retrieved_entry_id = None
@@ -2584,7 +2610,9 @@ class ContinuousLearningWorker:
             ms = MemoryStore(self.memory_root)
             for hit in recalled_hits:
                 hid = str(hit.get("id") or "")
-                if hid == expected_mem_id or (hit.get("kind") == "procedure" and family in hid):
+                if hid == expected_mem_id or (
+                    not evaluated_model and hit.get("kind") == "procedure" and family in hid
+                ):
                     full_entry = ms.get(COMMON_PROJECT, hid)
                     if full_entry and not full_entry.superseded_by and full_entry.body.strip():
                         retrieved_method_body = full_entry.body.strip()
@@ -2604,6 +2632,7 @@ class ContinuousLearningWorker:
                 method_version_override=str(entry.get("method_version") or "memory-recalled"),
                 advance_cursor=False,
                 difficulty_level=ret_level,
+                **({"case_override": case} if custom else {}),
             )
             comparable = bool(res.get("comparable_pair"))
             autonomous_ok = bool(res.get("control_ok")) if comparable else False
@@ -2656,9 +2685,10 @@ class ContinuousLearningWorker:
             gen_ok: bool | None = False if not retained_autonomously else None
             gen_case_id: str | None = None
             if retained_autonomously and test_generalization:
-                gen_level = min(4, ret_level + 1) if ret_level < 4 else 4
+                gen_level = ret_level + 1 if custom else min(4, ret_level + 1)
                 gen_seed = ret_seed + 1009
-                gen_case = ie.build_cases(gen_seed, level=gen_level)[family]
+                gen_case = (academy_curriculum.retained_case(program_memory, family, gen_level, gen_seed)
+                            if custom else ie.build_cases(gen_seed, level=gen_level)[family])
                 gen_case_id = gen_case["id"]
                 try:
                     rec_g = ie.run_case(
@@ -2769,6 +2799,10 @@ class ContinuousLearningWorker:
         include_experimental_magnitude: bool = False,
         update_skill_file: bool = False,
         eval_seed: int = 20261209,
+        mission_lesson: str = "",
+        qualified_ids: set[str] | None = None,
+        rotation: int = 0,
+        verification_gate=None,
     ) -> dict[str, Any]:
         """Run a bounded local multi-family mentor distillation step and register verified methods as Challengers."""
         from scripts.agents.automation import mentor_curriculum
@@ -2784,6 +2818,10 @@ class ContinuousLearningWorker:
             include_experimental_magnitude=include_experimental_magnitude,
             update_skill_file=update_skill_file,
             eval_seed=eval_seed,
+            mission_lesson=mission_lesson,
+            qualified_ids=qualified_ids,
+            rotation=rotation,
+            verification_gate=verification_gate,
         )
         if res.get("promoted") and res.get("distilled_method"):
             challengers = self._load_challenger_methods()
@@ -4944,7 +4982,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-root", type=Path, default=ide_coordination.default_coordination_state_root())
     parser.add_argument(
         "--action",
-        choices=("status", "pause", "resume", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live", "run-radar"),
+        choices=("status", "pause", "resume", "resume-guarded", "run-academy-live", "academy-dashboard", "run-g6-live", "run-proactive-live", "feedback", "queue-add", "queue-list", "run-evolution-live", "run-idle-auto", "run-session-live", "run-radar"),
         default="status",
     )
     parser.add_argument("--trigger", default="scheduled_idle")
@@ -4965,6 +5003,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     worker = ContinuousLearningWorker(args.state_root)
+    if args.action in ("resume-guarded", "run-academy-live", "academy-dashboard"):
+        from scripts.agents.automation import codex_academy
+        if args.action == "academy-dashboard":
+            report = codex_academy.dashboard(worker)
+        elif args.action == "resume-guarded":
+            report = codex_academy.resume_guarded(worker)
+        else:
+            if not math.isfinite(args.minutes) or not 0 < args.minutes <= 120:
+                parser.error("--minutes must be within (0, 120]")
+            try:
+                with local_deterministic_tools.session_deadline(
+                    time.monotonic() + args.minutes * 60, enforce_wall_clock=True,
+                ):
+                    report = codex_academy.run_tick(worker)
+            except (local_deterministic_tools.SessionDeadlineReached,
+                    local_deterministic_tools.SessionYielded):
+                report = {"ok": True, "status": "yielded_or_deadline"}
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if report.get("ok") else 1
     if args.action == "queue-add":
         print(json.dumps(worker.enqueue_mission(args.title, domain=args.domain, objective=args.objective), indent=2, ensure_ascii=False))
         return 0

@@ -271,6 +271,7 @@ def build_agent_request(
         "cross_domain": ctx["cross_domain_transfer"],
         "context_chars": ctx["context_chars"],
         "lessons_count": ctx["lessons_count"],
+        "lesson_refs": ctx.get("lesson_refs", []),
         "system_prompt": sys_prompt,
         "user_prompt": user_prompt,
     }
@@ -533,6 +534,7 @@ def run_agent_task(
             "cloud_policy_reason": route_policy["reason"],
             "context_chars": req["context_chars"],
             "lessons_count": req["lessons_count"],
+            "lesson_refs": req.get("lesson_refs", []),
             "cloud_calls": 0,
         }
 
@@ -662,6 +664,18 @@ def run_agent_task(
         error_text=None if sec_check["safe"] else "secret_leak_detected",
     )
     final_ok = bool(sec_check["safe"] and meta_out.get("ok", True))
+    academy_references = [ref for ref in prod.get("lesson_refs", [])
+                          if ref.startswith(("local-mentor-", "shared-local-mentor-", "academy-", "curriculum-"))]
+    if academy_references and not dry_run:
+        from scripts.agents.automation.codex_academy import record_application
+        try:
+            record_application(eff_mem, prod["agent_name"], task_text, academy_references,
+                               passed=final_ok and not needs_correction and critique.get("approved") is True
+                               and bool(producer_fam)
+                               and producer_fam != provider_router.model_family_for(critic_model))
+        except OSError:
+            pass
+
     return {
         "ok": final_ok,
         "agent_name": req["agent_name"],
@@ -679,6 +693,8 @@ def run_agent_task(
         "cost_usd": 0.0,
         "duration_seconds": dur_s,
         "secret_leak_safe": sec_check["safe"],
+        "lesson_refs": req.get("lesson_refs", []),
+        "lessons_count": req["lessons_count"],
         "response": reply if final_ok else "[BLOCKED: secret or security gate check failed]",
     }
 

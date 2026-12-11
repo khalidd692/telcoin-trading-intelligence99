@@ -69,6 +69,7 @@ class ModelEvidence:
     attempts: int | None = None
     quota_remaining: int | None = None
     generation_seconds: float | None = None
+    prompt_tokens_per_second: float | None = None
 
     def __post_init__(self):
         for value, limit in (
@@ -77,6 +78,7 @@ class ModelEvidence:
             (self.tokens_s, 1_000_000),
             (self.required_memory_mib, 1_000_000),
             (self.generation_seconds, 1_000_000),
+            (self.prompt_tokens_per_second, 1_000_000),
         ):
             if value is not None and (type(value) not in (float, int) or not 0 <= value <= limit):
                 raise ValueError("invalid measured route evidence")
@@ -190,6 +192,9 @@ def _rank_key(spec: ModelSpec, task: TaskProfile,
             return (evidence.attempts or math.inf, elapsed if elapsed is not None else math.inf, spec.id)
         score += 0.2 * min((evidence.tokens_s or 0) / 20, 1)
         score -= min(evidence.failure_rate or 0, 1)
+        if evidence.prompt_tokens_per_second:
+            prefill_seconds = task.estimated_tokens / evidence.prompt_tokens_per_second
+            score -= min(prefill_seconds / 600, 3.0)
     return (-score, spec.id)
 
 
