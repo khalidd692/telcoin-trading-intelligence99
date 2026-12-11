@@ -165,7 +165,32 @@ def run_tick(worker):
             )
             if retention is not None:
                 return {"ok": True, "status": "retention", "result": retention.get("retention_check")}
-            target = ie.adaptive_schedule(worker._load_comparable_reserved_receipts(), round_number=counter)
+            receipts = worker._load_comparable_reserved_receipts()
+            target = ie.adaptive_schedule(receipts, round_number=counter)
+            from scripts.agents.automation import academy_curriculum as curriculum
+            if counter and counter % curriculum.RENEWAL_INTERVAL == 0:
+                turn = counter // curriculum.RENEWAL_INTERVAL - 1
+                roles = ie.schedule(turn)
+                role = roles[turn % len(roles)][0]
+                health = curriculum.diagnostics([r for r in receipts if r.get("role") == role])
+                panel = mentor_curriculum.select_local_mentors_for_role(
+                    role, state_root=worker.state_root, qualified_ids=qualified, rotation=turn,
+                )["mentors"]
+                # Rotate the proposing family as well as consulting a qualified
+                # strategist. The reviewer always belongs to another family.
+                families = {}
+                for model in sorted(qualified):
+                    families.setdefault(team.provider_router.model_family_for(model), model)
+                proposer = list(families.values())[turn % len(families)]
+                reviewer = next(
+                    (m["id"] for m in (panel["strategist"], panel["critic_distiller"], panel["exemplar"])
+                     if m and m["family"] != team.provider_router.model_family_for(proposer)), None,
+                )
+                if reviewer:
+                    renewal = curriculum.renew(worker, memory, call, role=role,
+                                               mentors=(proposer, reviewer), health=health, counter=turn)
+                    if renewal is not None:
+                        return renewal
             if counter % 2:
                 result = worker.run_pedagogical_learning_cycle(
                     model_call=call, pinned_model_call=call,
@@ -247,7 +272,22 @@ def dashboard(worker):
                       "practice_passes": 0}
         for row in agent_academy.audit_12_roles_curriculum()["curriculum"]
     }
-    for receipt in worker._load_comparable_reserved_receipts():
+    from scripts.agents.automation import academy_curriculum, intellectual_evaluation
+    receipts = worker._load_comparable_reserved_receipts()
+    for name, row in roles.items():
+        relevant = [receipt for receipt in receipts if receipt.get("role") == name]
+        row.update(academy_curriculum.diagnostics(relevant))
+        row["curriculum_trials"] = sum(str(r.get("family", "")).startswith("curriculum-") for r in relevant)
+        row["competencies"] = {
+            family: academy_curriculum.diagnostics([r for r in relevant if r.get("family") == family])
+            for family in sorted({str(r.get("family")) for r in relevant if r.get("family")})
+        }
+        row["unassessed_legacy_competencies"] = [
+            family for family in intellectual_evaluation.FAMILIES if family not in row["competencies"]
+        ]
+        row["curriculum_work_observations"] = 0
+        row["curriculum_work_independent_passes"] = 0
+    for receipt in receipts:
         role = roles.get(receipt.get("role"))
         if role is None or receipt.get("request_parity") != "matched":
             continue
@@ -283,6 +323,13 @@ def dashboard(worker):
             if role:
                 role["work_observations"] += 1
                 role["work_independent_passes"] += int("independent-pass" in entry.tags)
+                try:
+                    references = json.loads(entry.body).get("references", [])
+                except (ValueError, AttributeError):
+                    references = []
+                if any(isinstance(ref, str) and ref.startswith("curriculum-") for ref in references):
+                    role["curriculum_work_observations"] += 1
+                    role["curriculum_work_independent_passes"] += int("independent-pass" in entry.tags)
     cycles = worker.learning_dir / "pedagogical_cycles.jsonl"
     if cycles.is_file():
         with cycles.open(encoding="utf-8") as handle:

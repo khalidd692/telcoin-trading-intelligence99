@@ -665,7 +665,7 @@ def run_agent_task(
     )
     final_ok = bool(sec_check["safe"] and meta_out.get("ok", True))
     academy_references = [ref for ref in prod.get("lesson_refs", [])
-                          if ref.startswith(("local-mentor-", "shared-local-mentor-", "academy-"))]
+                          if ref.startswith(("local-mentor-", "shared-local-mentor-", "academy-", "curriculum-"))]
     if academy_references and not dry_run:
         from scripts.agents.automation.codex_academy import record_application
         try:
