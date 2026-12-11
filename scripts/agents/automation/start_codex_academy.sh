@@ -6,6 +6,13 @@ cd "$repo"
 export TEL99_COORDINATION_STATE="${TEL99_COORDINATION_STATE:-$HOME/station-ia/etat-agents}"
 export TEL99_STATION_RTX=1
 test -d "$TEL99_COORDINATION_STATE"
+# Optional pilot knobs. Keep the existing defaults until station reception.
+pause_interval=${TEL99_ACADEMY_PAUSE_SECONDS:-300}
+batch_turns=${TEL99_ACADEMY_BATCH_TURNS:-1}
+direct_mode=${TEL99_ACADEMY_DIRECT:-0}
+case "$pause_interval" in 120|180|240|300) ;; *) echo "Pause Academy: 120, 180, 240 ou 300 secondes" >&2; exit 2 ;; esac
+case "$batch_turns" in 1|2|3|4) ;; *) echo "Tours Academy: 1..4" >&2; exit 2 ;; esac
+case "$direct_mode" in 0|1) ;; *) echo "Mode direct Academy: 0 ou 1" >&2; exit 2 ;; esac
 worker=(python3 -B -m scripts.agents.automation.continuous_learning_worker --state-root "$TEL99_COORDINATION_STATE")
 case "${1:-}" in
     --status)
@@ -48,11 +55,12 @@ if systemctl --user is-active --quiet tel99-academy-codex.timer; then
     exit 0
 fi
 # Forward only the local station settings this worker needs.
-variables=(--setenv="PATH=$PATH" --setenv=TEL99_STATION_RTX=1 --setenv="TEL99_COORDINATION_STATE=$TEL99_COORDINATION_STATE")
+variables=(--setenv="PATH=$PATH" --setenv=TEL99_STATION_RTX=1 --setenv="TEL99_COORDINATION_STATE=$TEL99_COORDINATION_STATE"
+           --setenv="TEL99_ACADEMY_DIRECT=$direct_mode" --setenv="TEL99_ACADEMY_BATCH_TURNS=$batch_turns")
 for key in TEL99_STATION_ROOT TEL99_LLAMA_SERVER TEL99_FLASH_PROFILE TEL99_CODEX_FLASH_ALIAS TEL99_CODEX_QWEN128_ALIAS LD_LIBRARY_PATH CUDA_VISIBLE_DEVICES; do
     if [[ -v "$key" ]]; then
         variables+=(--setenv="$key=${!key}")
     fi
 done
-exec systemd-run --user --unit=tel99-academy-codex --on-active=1s --on-unit-inactive=5min \
+exec systemd-run --user --unit=tel99-academy-codex --on-active=1s --on-unit-inactive="${pause_interval}s" \
     --working-directory="$repo" "${variables[@]}" "${worker[@]}" --action run-academy-live --minutes 45
