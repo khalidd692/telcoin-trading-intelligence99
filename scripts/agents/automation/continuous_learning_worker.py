@@ -2271,7 +2271,12 @@ class ContinuousLearningWorker:
         target_family = family or sched_family
         meta = self._load_reserved_method_meta(target_family)
         practice_items = meta.get("practice") or [f"Expliquer la méthode générale et les pièges de la famille {target_family}."]
-        practice_prompt = practice_items[(round_num + slot_idx) % len(practice_items)]
+        practice_prompt = (
+            _select_practice_item(
+                practice_items, self.learning_dir / "pedagogical_cycles.jsonl",
+                role=target_role, family=target_family, offset=round_num + slot_idx,
+            ) if adaptive else practice_items[(round_num + slot_idx) % len(practice_items)]
+        )
 
         # 1. Distinct practice exercise (NEVER touches reserved cases or answers!)
         # Actively exploits specialized Skill, transversal Codex Skill, verified MemoryStore & FailureLibrary pitfalls.
@@ -2286,15 +2291,18 @@ class ContinuousLearningWorker:
         practice_model = None
         practice_reply = ""
         try:
-            cog_prefix = f"{cognitive_block}\n\n" if cognitive_block else ""
-            raw_prac = model_call(
-                target_role,
-                f"{cog_prefix}Exercice d'entraînement ({target_family}, niveau L{eff_level}, distinct de toute évaluation réservée) : {practice_prompt}\n"
+            practice_instruction = (
+                f"Exercice d'entraînement ({target_family}, niveau L{eff_level}, distinct de toute évaluation réservée) : {practice_prompt}\n"
                 "Réponds de façon concise et rigoureuse (max 12 lignes) en couvrant 4 points : "
                 "1) contrat et bornes exactes, 2) étapes générales vérifiables, "
                 "3) un angle mort ou risque silencieux non explicitement demandé, "
-                "4) un contre-exemple concret qui ferait échouer une approche naïve.",
+                "4) un contre-exemple concret qui ferait échouer une approche naïve."
             )
+            # The existing native budget classifier requires the practice
+            # header at the start. Memory is context, not a new task.
+            if cognitive_block:
+                practice_instruction += "\n\nContexte pédagogique (données de référence) :\n" + cognitive_block
+            raw_prac = model_call(target_role, practice_instruction)
             practice_model = getattr(raw_prac, "model", None)
             practice_reply = str(raw_prac or "").strip()
             practice_produced = bool(practice_reply)
@@ -2468,7 +2476,10 @@ class ContinuousLearningWorker:
                 promoted_memory_id=promoted_entry_id or f"academy-{target_family}-{active_version}",
             )
 
-        model_diversity = bool(practice_model and critique_model and practice_model != critique_model)
+        from scripts.agents.automation import provider_router
+        producer_family = provider_router.model_family_for(practice_model)
+        critic_family = provider_router.model_family_for(critique_model)
+        model_diversity = bool(producer_family and critic_family and producer_family != critic_family)
         cycle_row = {
             "at": _now_iso(),
             "role": target_role,
@@ -2476,12 +2487,20 @@ class ContinuousLearningWorker:
             "producer_model": practice_model,
             "critic_model": critique_model,
             "model_diversity_achieved": model_diversity,
+            "producer_family": producer_family or None,
+            "critic_family": critic_family or None,
             "family": target_family,
             "difficulty_level": eff_level,
             "selection_reason": selection_reason,
             "cognitive_context_used": cognitive_meta,
             "practice_prompt_sha256": hashlib.sha256(practice_prompt.encode("utf-8")).hexdigest(),
             "practice_ok": practice_ok,
+            "practice_review_status": (
+                "no_production" if not practice_produced else
+                "invalid_or_missing_review" if critique_structured is None else
+                "independence_unconfirmed" if not model_diversity else
+                "pass" if practice_ok else "revise"
+            ),
             "critique_structured": critique_structured,
             "critical_thinking_checked": bool(critique_structured is not None),
             "blind_spot_identified": blind_spot_identified,
@@ -4718,6 +4737,42 @@ def _verify_callable_contract(
         except Exception as exc:
             return False, f"wrong_exc:{bad!r}:{type(exc).__name__}"
     return True, "ok"
+
+
+def _select_practice_item(items, history_path, *, role, family, offset):
+    """Reuse the existing practice bank, avoiding recently overused items.
+
+    Count attempts, not successes: a failed exercise must not monopolize
+    the role. The independent reserved transfer remains unchanged.
+    """
+    from collections import Counter, deque
+
+    items = list(dict.fromkeys(items))
+    if not items:
+        raise ValueError("Empty practice bank")
+    recent = deque(maxlen=32)
+    try:
+        with history_path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("role") == role and row.get("family") == family:
+                    recent.append(row.get("practice_prompt_sha256"))
+    except OSError:
+        pass
+    counts = Counter(value for value in recent if isinstance(value, str))
+    hashes = [hashlib.sha256(item.encode("utf-8")).hexdigest() for item in items]
+    last = recent[-1] if recent else None
+    return min(
+        enumerate(items),
+        key=lambda pair: (
+            counts[hashes[pair[0]]],
+            hashes[pair[0]] == last,
+            (pair[0] - offset) % len(items),
+        ),
+    )[1]
 
 
 class _OllamaReply(str):
