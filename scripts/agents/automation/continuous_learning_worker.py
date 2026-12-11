@@ -1838,6 +1838,7 @@ class ContinuousLearningWorker:
         base_seed: int,
         difficulty_level: int = 1,
         promoted_memory_id: str | None = None,
+        evaluated_model: str | None = None,
     ) -> list[dict[str, Any]]:
         """Schedule J+1 (+24h) and J+7 (+168h) retention evaluations on fresh distinct seeds (never evicting due items)."""
         sched_path = self.learning_dir / "retention_schedule.json"
@@ -1873,6 +1874,8 @@ class ContinuousLearningWorker:
                 "attempts": 0,
                 "created_at": _now_iso(),
             }
+            if evaluated_model:
+                entry["evaluated_model"] = evaluated_model
             existing.append(entry)
             created.append(entry)
         # Preserve ALL active SCHEDULED/PENDING items and trim only oldest completed history past 500
@@ -2567,6 +2570,12 @@ class ContinuousLearningWorker:
         ret_level = max(1, min(4, int(entry.get("difficulty_level") or 1)))
         expected_mem_id = str(entry.get("promoted_memory_id") or f"academy-{family}-{entry.get('method_version') or ''}")
 
+        evaluated_model = entry.get("evaluated_model")
+        if evaluated_model:
+            if pinned_model_call is None:
+                return None
+            model_call = lambda r, p: pinned_model_call(r, p, model=evaluated_model)
+
         # Probe real MemoryStore retrieval via HybridMemoryIndex (NOT disk curriculum-candidat.json!)
         case = ie.build_cases(ret_seed, level=ret_level)[family]
         recalled_hits: list[dict[str, Any]] = []
@@ -2584,7 +2593,9 @@ class ContinuousLearningWorker:
             ms = MemoryStore(self.memory_root)
             for hit in recalled_hits:
                 hid = str(hit.get("id") or "")
-                if hid == expected_mem_id or (hit.get("kind") == "procedure" and family in hid):
+                if hid == expected_mem_id or (
+                    not evaluated_model and hit.get("kind") == "procedure" and family in hid
+                ):
                     full_entry = ms.get(COMMON_PROJECT, hid)
                     if full_entry and not full_entry.superseded_by and full_entry.body.strip():
                         retrieved_method_body = full_entry.body.strip()

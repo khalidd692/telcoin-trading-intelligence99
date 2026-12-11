@@ -97,10 +97,12 @@ def _flash_profile():
 def _academy_model_call(worker, cwd, flash):
     from scripts.agents.automation import codex_fleet, codex_station, continuous_learning_worker
 
+    known_families = {}
+
     def call(role, prompt, *, model=None, exclude_model=None):
         _ready(worker)
         from scripts.agents.automation.provider_router import model_family_for
-        excluded = {model_family_for(exclude_model)} if exclude_model else set()
+        excluded = {known_families.get(exclude_model, model_family_for(exclude_model))} if exclude_model else set()
         with codex_fleet._lease(worker.state_root, priority="background") as reservation:
             _ready(worker)
             result = codex_fleet.dispatch(
@@ -110,6 +112,9 @@ def _academy_model_call(worker, cwd, flash):
         if not result or result["status"] != "completed":
             raise codex_station.StationBlocked("Inférence Academy Responses incomplète.")
         binding = result["attempt"]["binding"]
+        catalog_id = (result["attempt"].get("decision") or {}).get("chosen")
+        if catalog_id:
+            known_families[binding[1]] = model_family_for(catalog_id)
         settings_hash = codex_fleet.signature([result["profile_proof"], binding, role, "academy-tool-free"])
         return continuous_learning_worker._OllamaReply(
             result["answer"], binding[1], request_settings_sha256=settings_hash,
@@ -197,6 +202,7 @@ def run_tick(worker):
                     role=role, family=target["family"], method_sha256=method_sha,
                     method_version="codex-academy-" + method_sha[:12], base_seed=seed,
                     promoted_memory_id=report["promoted_memory_id"],
+                    evaluated_model=report.get("evaluated_model"),
                     difficulty_level=target["difficulty_level"],
                 )
             if pending and not report.get("deferred") and report.get("unseen_verification", {}).get("comparable"):

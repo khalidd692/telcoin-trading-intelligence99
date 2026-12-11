@@ -113,6 +113,20 @@ class CodexAcademyTests(unittest.TestCase):
             self.assertEqual(dispatch.call_args.kwargs["model"], "qwen4")
             self.assertTrue(dispatch.call_args.kwargs["background"])
 
+    def test_independent_critic_excludes_catalog_family_of_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = ContinuousLearningWorker(Path(tmp))
+            call = academy._academy_model_call(worker, Path(tmp), None)
+            reply = {"status": "completed", "answer": "solution", "profile_proof": "proof",
+                     "attempt": {"binding": ["ollama", "custom-q3:32k", 32768],
+                                 "decision": {"chosen": "local/station-qwen36"}}}
+            with patch.object(codex_fleet, "_lease", return_value=nullcontext({})), patch.object(
+                codex_fleet, "dispatch", return_value=reply
+            ) as dispatch:
+                first = call("tel99-dev", "practice")
+                call("tel99-evaluation", "critique", exclude_model=first.model)
+            self.assertEqual(dispatch.call_args.kwargs["excluded"], {"qwen35"})
+
     def test_dashboard_separates_recall_and_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             worker = ContinuousLearningWorker(Path(tmp))
