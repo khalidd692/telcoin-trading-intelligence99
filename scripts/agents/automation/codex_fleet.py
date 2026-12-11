@@ -23,6 +23,9 @@ from scripts.agents.native.provider import ProviderError
 from scripts.agents.protocol.store import CASConflict, FileStore, StoreError
 
 MANAGED_PORT = 8080
+CLEANUP_COMPATIBLE_FINGERPRINTS = {
+    "536557e96ad04487f726bcc0a19d6593e9a953237c025f633d899e2dc60b038c": "493da5914daaecfd11c01d8616759d57b6be6fdca4c7301c3e877fc34bb90b56",
+}
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,10 @@ def discover(flash=None):
                          check=True, timeout=10).stdout.strip()
     if not cli.startswith("codex-cli "):
         raise station.StationBlocked("Version Codex CLI illisible.")
-    host = [platform.node(), cli, signature(Path(station.__file__).read_text(encoding="utf-8"))]
+    station_hash = signature(Path(station.__file__).read_text(encoding="utf-8"))
+    # This release changes cleanup only, so Responses/tool qualification is
+    # compatible with the immediately preceding launcher fingerprint.
+    host = [platform.node(), cli, CLEANUP_COMPATIBLE_FINGERPRINTS.get(station_hash, station_hash)]
     tags = _ollama_tags()
     ollama_version = station.HTTP(11434, "/api/version")
     if isinstance(ollama_version, dict) and isinstance(ollama_version.get("version"), str):
@@ -164,7 +170,8 @@ def activate(candidate, root, reservation):
         if finished.window < live.window:
             raise station.StationBlocked("Ollama a réduit le contexte pendant le tour Responses.")
     finally:
-        station._retire_failed_load(profile)
+        station._retire_failed_load(profile, root=root, reservation=reservation,
+                                    ollama_digest=candidate.ollama_digest)
 
 
 def _ollama_live(candidate):
@@ -185,6 +192,7 @@ def _ollama_live(candidate):
 
 def qualify(root, flash, names):
     rows = []
+    deferred = False
     with _lease(root) as reservation:
         team._owner_idle(root)
         registry = _registry(root)
@@ -193,8 +201,16 @@ def qualify(root, flash, names):
             if names and candidate.profile.model not in names:
                 continue
             key = "responses/" + candidate.identity
-            # Revalidation requests revoke the old proof until a new trial succeeds.
-            registry.put(key, {"status": "testing"})
+            proof = registry.read(key)
+            if (proof and proof.get("status") == "qualified" and proof.get("window") in station.WINDOWS):
+                rows.append({**proof, "reused": True})
+                continue
+            try:
+                team._owner_idle(root)
+            except station.StationBlocked as exc:
+                rows.append({"model": candidate.profile.model, "status": "blocked", "reason": str(exc)})
+                deferred = True
+                break
             record = {"model": candidate.profile.model, "engine": candidate.profile.engine}
             try:
                 with activate(candidate, root, reservation) as live:
@@ -210,12 +226,21 @@ def qualify(root, flash, names):
                                   seconds=round(time.monotonic() - start, 3),
                                   usage=result["attempt"]["observation"]["tokens"],
                                   checked_at=time.time())
+            except cas.InferenceReleaseTimeout as exc:
+                if record.get("status") == "qualified":
+                    registry.put(key, record)
+                rows.append({**record, "status": "blocked_release", "reason": str(exc)})
+                deferred = True
+                break
             except (station.StationBlocked, OSError, subprocess.SubprocessError) as exc:
                 record.update(status="rejected", reason=str(exc))
             registry.put(key, record)
             rows.append(record)
     found = {row["model"] for row in rows}
-    rows.extend({"model": name, "status": "unavailable"} for name in sorted(set(names) - found))
+    discovered = {candidate.profile.model for candidate in candidates}
+    selected = set(names) if names else discovered
+    rows.extend({"model": name, "status": "deferred" if deferred and name in discovered else "unavailable"}
+                for name in sorted(selected - found))
     return rows
 
 

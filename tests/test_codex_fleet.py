@@ -114,3 +114,175 @@ class FleetTests(unittest.TestCase):
                 rows = fleet.qualify(root, None, [])
             self.assertEqual(rows[0]["status"], "rejected")
             self.assertEqual(fleet._registry(root).read("responses/profile")["status"], "rejected")
+
+    def test_qualify_successive_families_after_ollama_and_gpu_release(self):
+        from dataclasses import replace
+        from scripts.agents.automation import ide_coordination as cas
+
+        gemma = replace(P32, id="local/station-gemma4", model="gemma4:26b-a4b-it-qat")
+        candidates = [fleet.Candidate(p, p.id, ollama_digest="digest") for p in (P32, gemma)]
+        state = {"loaded": None, "pending_release": 0}
+        timeline = []
+
+        def http(_port, path, *, payload=None, **_kw):
+            if path == "/api/generate":
+                self.assertIsNone(state["loaded"])
+                self.assertEqual(state["pending_release"], 0)
+                state["loaded"] = payload["model"]
+                timeline.append(("load", state["loaded"]))
+                return {"done": True}
+            self.assertEqual(path, "/api/ps")
+            name = state["loaded"] if state["pending_release"] != 1 else None
+            return {"models": [{"name": name, "digest": "digest", "context_length": 32768}] if name else []}
+
+        def unload(models, *, options):
+            self.assertEqual(models, [state["loaded"]])
+            self.assertEqual(options, {"num_ctx": 32768})
+            timeline.append(("unload-request", state["loaded"]))
+            state["pending_release"] = 2
+            return models
+
+        def progress(_delay):
+            if state["pending_release"]:
+                state["pending_release"] -= 1
+                if not state["pending_release"]:
+                    timeline.append(("gpu-free", state["loaded"]))
+                    state["loaded"] = None
+
+        def accepted(prompt, **kwargs):
+            marker = kwargs["qualify_marker"]
+            return {"status": "completed", "tool_marker": True, "answer": marker,
+                    "attempt": {"observation": {"tokens": 12}}}
+
+        def ready(_root):
+            self.assertIsNone(state["loaded"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lease = {"lease_id": "test", "actor": "engine:codex-collaboration"}
+            with patch.object(fleet, "_lease", return_value=nullcontext({"lease": lease})), patch.object(
+                fleet, "discover", return_value=candidates
+            ), patch.object(
+                fleet.team, "_owner_idle", side_effect=ready
+            ), patch.object(fleet.team, "_station_released", side_effect=lambda: state["pending_release"] == 0), patch.object(
+                station, "HTTP", side_effect=http
+            ), patch.object(fleet, "_ollama_tags", return_value={p.model: "digest" for p in (P32, gemma)}), patch.object(
+                fleet.local_model_routing, "available_memory_mib", return_value=4096
+            ), patch.object(fleet.ollama_native, "_wait_for_thermal_headroom"), patch.object(
+                cas, "unload_ollama_models", side_effect=unload
+            ), patch.object(cas, "renew_lease") as renew, patch.object(
+                cas.time, "sleep", side_effect=progress
+            ), patch.object(station, "run", side_effect=accepted):
+                rows = fleet.qualify(root, None, [])
+            self.assertGreaterEqual(renew.call_count, 4)
+        self.assertEqual([row["status"] for row in rows], ["qualified", "qualified"])
+        self.assertEqual(timeline, [
+            ("load", P32.model), ("unload-request", P32.model), ("gpu-free", P32.model),
+            ("load", gemma.model), ("unload-request", gemma.model), ("gpu-free", gemma.model),
+        ])
+
+    def test_release_timeout_keeps_successful_proof_and_stops_batch(self):
+        from dataclasses import replace
+        from scripts.agents.automation import ide_coordination as cas
+
+        first = fleet.Candidate(P32, "first")
+        second = fleet.Candidate(replace(P32, model="next"), "second")
+
+        @contextmanager
+        def delayed(*_args):
+            yield P32
+            raise cas.InferenceReleaseTimeout("GPU still occupied")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(fleet, "_lease", return_value=nullcontext({})), patch.object(
+                fleet, "discover", return_value=[first, second]
+            ), patch.object(fleet.team, "_owner_idle"), patch.object(
+                fleet, "activate", side_effect=delayed
+            ) as activate, patch.object(
+                station, "run", side_effect=lambda prompt, qualify_marker, **kw: {
+                    "status": "completed", "tool_marker": True, "answer": qualify_marker,
+                    "attempt": {"observation": {"tokens": 12}},
+                }
+            ):
+                rows = fleet.qualify(root, None, [])
+            self.assertEqual(rows[0]["status"], "blocked_release")
+            activate.assert_called_once()
+            registry = fleet._registry(root)
+            self.assertEqual(registry.read("responses/first")["status"], "qualified")
+            self.assertIsNone(registry.read("responses/second"))
+
+    def test_existing_fingerprint_is_reused_without_model_launch(self):
+        candidate = fleet.Candidate(P32, "existing")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry = fleet._registry(root)
+            proof = {"status": "qualified", "window": 32768, "model": P32.model, "seconds": 23.324}
+            registry.put("responses/existing", proof)
+            with patch.object(fleet, "_lease", return_value=nullcontext({})), patch.object(
+                fleet.team, "_owner_idle"
+            ), patch.object(fleet, "discover", return_value=[candidate]), patch.object(fleet, "activate") as activate:
+                rows = fleet.qualify(root, None, [])
+            activate.assert_not_called()
+            self.assertEqual(rows, [{**proof, "reused": True}])
+            self.assertEqual(registry.read("responses/existing"), proof)
+
+    def test_release_does_not_unload_an_external_ollama_model(self):
+        from scripts.agents.automation import ide_coordination as cas
+
+        lease = {"lease_id": "test", "actor": "engine:codex-collaboration"}
+        with patch.object(cas, "wait_for_inference_release", side_effect=lambda _root, _lease, probe: probe()), patch.object(
+            station, "HTTP", return_value={"models": [{"name": "external"}]}
+        ), patch.object(cas, "unload_ollama_models") as unload:
+            station._retire_failed_load(P32, root=Path("/state"), reservation={"lease": lease})
+        unload.assert_not_called()
+
+    def test_managed_llama_waits_for_gpu_after_owned_process_exits(self):
+        from unittest.mock import MagicMock
+        from scripts.agents.automation import ide_coordination as cas
+
+        server = MagicMock(pid=321)
+        server.__enter__.return_value = server
+        server.poll.return_value = None
+        release_observations = []
+        profile = station.Profile(station.FLASH_ID, "llama.cpp", "flash", 65536, True)
+
+        def available():
+            server.wait.assert_called_once_with(timeout=15)
+            release_observations.append("probe")
+            return len(release_observations) == 2
+
+        lease = {"lease_id": "test", "actor": "engine:codex-collaboration"}
+        with patch.object(fleet.team, "_owner_idle"), patch.object(
+            fleet.team, "_served", return_value=True
+        ), patch.object(
+            fleet.team.subprocess, "Popen", return_value=server
+        ), patch.object(
+            fleet.team.subprocess, "run",
+            return_value=SimpleNamespace(stdout='LISTEN 127.0.0.1:8080 users:(("llama-server",pid=321,fd=5))'),
+        ), patch.object(cas, "owner_interactive_priority_active", return_value=None), patch.object(
+            cas, "renew_lease"
+        ), patch.object(cas.time, "sleep"), patch.object(fleet.team, "_station_released", side_effect=available):
+            with fleet.team.managed_llama(["llama-server"], profile, Path("/state"), {"lease": lease}):
+                server.terminate.assert_not_called()
+        server.terminate.assert_called_once()
+        server.kill.assert_not_called()
+        self.assertEqual(len(release_observations), 2)
+
+    def test_release_wait_expires_under_same_cas_lease(self):
+        from scripts.agents.automation import ide_coordination as cas
+
+        lease = {"lease_id": "test", "actor": "engine:codex-collaboration"}
+        with patch.object(cas, "renew_lease") as renew, patch.object(
+            cas.time, "monotonic", side_effect=[0, 0, 0.5]
+        ), patch.object(cas.time, "sleep"):
+            with self.assertRaises(cas.InferenceReleaseTimeout):
+                cas.wait_for_inference_release(Path("/state"), lease, lambda: False, timeout=0.5)
+        renew.assert_called_once_with(Path("/state"), "test", actor=lease["actor"])
+
+    def test_cleanup_only_launcher_remains_compatible_with_station_proofs(self):
+        launcher_hash = fleet.signature(Path(station.__file__).read_text(encoding="utf-8"))
+        self.assertEqual(
+            fleet.CLEANUP_COMPATIBLE_FINGERPRINTS[launcher_hash],
+            "493da5914daaecfd11c01d8616759d57b6be6fdca4c7301c3e877fc34bb90b56",
+        )

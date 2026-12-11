@@ -87,6 +87,15 @@ def _idle():
         raise station.StationBlocked("Station occupée ou état incertain · aucun moteur ne sera arrêté.")
 
 
+def _station_released():
+    """Probe the same resources as admission without taking action on foreign engines."""
+    try:
+        _idle()
+    except (station.StationBlocked, OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def _served(profile):
     health = station.HTTP(profile.port, "/health")
     slots = station.HTTP(profile.port, "/slots")
@@ -106,40 +115,47 @@ def managed_llama(argv, profile, root, reservation):
     command = ["setpriv", "--pdeathsig", "TERM", "sh", "-c",
                'test "$PPID" = "$1" || exit 125; shift; exec "$@"',
                "tel99-llama", str(os.getpid()), *argv]
-    with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=None, start_new_session=True) as server:
-        try:
-            deadline = time.monotonic() + 360
-            while time.monotonic() < deadline:
-                owner = cas.owner_interactive_priority_active(root)
-                if owner and owner.get("pid") != os.getpid():
-                    from scripts.agents.automation.local_deterministic_tools import SessionYielded
-                    raise SessionYielded("owner priority while loading llama.cpp")
-                if server.poll() is not None:
-                    raise station.StationBlocked("Le processus llama.cpp s'est arrêté au démarrage.")
-                if _served(profile):
-                    listening = subprocess.run(
-                        ["ss", "-H", "-ltnp", "sport", "=", ":8080"],
-                        capture_output=True, text=True, timeout=5, check=True,
-                    ).stdout.splitlines()
-                    if (len(listening) != 1 or "127.0.0.1:8080" not in listening[0]
-                            or f"pid={server.pid}," not in listening[0]):
-                        raise station.StationBlocked("Le port llama.cpp n'appartient pas au processus lancé.")
-                    break
-                lease = reservation["lease"]
-                cas.renew_lease(root, lease["lease_id"], actor=lease["actor"])
-                time.sleep(2)
-            else:
-                raise station.StationBlocked("llama.cpp n’expose pas le profil attendu après démarrage.")
-            yield profile
-        finally:
-            if server.poll() is None:
-                server.terminate()
+    # DEVNULL gives us no pipe to close. Avoid Popen.__exit__'s unbounded
+    # wait if an owned process fails to exit even after SIGKILL.
+    server = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=None, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 360
+        while time.monotonic() < deadline:
+            owner = cas.owner_interactive_priority_active(root)
+            if owner and owner.get("pid") != os.getpid():
+                from scripts.agents.automation.local_deterministic_tools import SessionYielded
+                raise SessionYielded("owner priority while loading llama.cpp")
+            if server.poll() is not None:
+                raise station.StationBlocked("Le processus llama.cpp s'est arrêté au démarrage.")
+            if _served(profile):
+                listening = subprocess.run(
+                    ["ss", "-H", "-ltnp", "sport", "=", ":8080"],
+                    capture_output=True, text=True, timeout=5, check=True,
+                ).stdout.splitlines()
+                if (len(listening) != 1 or "127.0.0.1:8080" not in listening[0]
+                        or f"pid={server.pid}," not in listening[0]):
+                    raise station.StationBlocked("Le port llama.cpp n'appartient pas au processus lancé.")
+                break
+            lease = reservation["lease"]
+            cas.renew_lease(root, lease["lease_id"], actor=lease["actor"])
+            time.sleep(2)
+        else:
+            raise station.StationBlocked("llama.cpp n’expose pas le profil attendu après démarrage.")
+        yield profile
+    finally:
+        lease = reservation["lease"]
+        if server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                server.kill()
                 try:
-                    server.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired as exc:
+                    raise cas.InferenceReleaseTimeout("Processus llama.cpp géré toujours présent.") from exc
+        cas.wait_for_inference_release(root, lease, _station_released)
 
 
 
@@ -245,7 +261,7 @@ def collaborate(root, identifier, job=None, *, flash=None, flash_first=False):
                                        excluded=excluded, flash=flash,
                                        write=job["write"] and index == 0,
                                        force_flash=flash_first and index == 0)
-                except (station.StationBlocked, CASConflict, OSError, subprocess.SubprocessError) as exc:
+                except (station.StationBlocked, cas.InferenceReleaseTimeout, CASConflict, OSError, subprocess.SubprocessError) as exc:
                     state.update(status="uncertain", reason=str(exc))
                     ledger.put(key, state)
                     return state
@@ -297,16 +313,18 @@ def smoke(root, window):
         prompt = 'Exécute printf "TEL99_RECETTE_OK" avec le terminal et restitue le marqueur.'
         args = {"root": root, "cwd": station.ROOT, "reservation": reservation,
                 "allowed_model": profile.id, "minimum_window": profile.window}
-        first = station.run(prompt, **args)
-        if not (first["status"] == "completed" and first["tool_completed"]
-                and "TEL99_RECETTE_OK" in first["answer"]):
-            raise station.StationBlocked("Échec du premier tour de réception.")
-        second = station.run("Restitue le marqueur précédent sans outil.", resume=first["mission"], **args)
-        if not (second["status"] == "completed" and "TEL99_RECETTE_OK" in second["answer"]):
-            raise station.StationBlocked("Échec de la reprise native.")
-        station._retire_failed_load(profile)
-        return {"status": "completed", "model": profile.model, "window": profile.window,
-                "mission": second["mission"]}
+        try:
+            first = station.run(prompt, **args)
+            if not (first["status"] == "completed" and first["tool_completed"]
+                    and "TEL99_RECETTE_OK" in first["answer"]):
+                raise station.StationBlocked("Échec du premier tour de réception.")
+            second = station.run("Restitue le marqueur précédent sans outil.", resume=first["mission"], **args)
+            if not (second["status"] == "completed" and "TEL99_RECETTE_OK" in second["answer"]):
+                raise station.StationBlocked("Échec de la reprise native.")
+            return {"status": "completed", "model": profile.model, "window": profile.window,
+                    "mission": second["mission"]}
+        finally:
+            station._retire_failed_load(profile, root=root, reservation=reservation)
 
 
 def main():

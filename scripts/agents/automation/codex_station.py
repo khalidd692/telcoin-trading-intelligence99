@@ -370,13 +370,36 @@ def _revalidate(profile):
         raise StationBlocked("Mémoire vive disponible insuffisante ou inconnue.")
 
 
-def _retire_failed_load(profile):
-    """Retire only an Ollama load started by this attempt, under the CAS lease."""
+def _retire_failed_load(profile, *, root, reservation, ollama_digest=None):
+    """Release only this attempt's cold-loaded Ollama model under the GPU lease."""
     if profile.engine != "ollama" or profile.resident:
         return
-    loaded = _rows(HTTP(11434, "/api/ps"), "models")
-    if loaded is not None and [row.get("name") for row in loaded] == [profile.model]:
-        coordination.unload_ollama_models([profile.model])
+    from scripts.agents.automation.codex_collaboration import _station_released
+
+    requested = False
+
+    def released():
+        nonlocal requested
+        loaded = _rows(HTTP(11434, "/api/ps"), "models")
+        if loaded is None:
+            return False
+        if not loaded:
+            return _station_released()
+        if len(loaded) != 1 or loaded[0].get("name") != profile.model:
+            return False
+        digest = loaded[0].get("digest")
+        if ollama_digest and digest and ollama_digest != digest:
+            return False
+        if not requested:
+            requested = True
+            context = loaded[0].get("context_length")
+            coordination.unload_ollama_models(
+                [profile.model],
+                options={"num_ctx": context if type(context) is int and context > 0 else profile.window},
+            )
+        return False
+
+    coordination.wait_for_inference_release(root, reservation["lease"], released)
 
 
 def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
@@ -485,7 +508,7 @@ def run(mission, *, cwd, root, resume=None, inspect=False, reservation=None,
                 raise interruption
             if (retire and status in ("completed", "context_exceeded", "empty_or_one_token")
                     or not thread and not write and status in ("context_exceeded", "empty_or_one_token")):
-                _retire_failed_load(profile)
+                _retire_failed_load(profile, root=root, reservation=held)
         if status == "completed":
             return {"mission": key.split("/")[-1], "status": status, "answer": answer,
                     "attempt": finished, "tool_completed": meta.get("tool_completed", False),

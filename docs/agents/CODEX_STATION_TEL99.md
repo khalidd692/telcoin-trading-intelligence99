@@ -151,3 +151,9 @@ bash scripts/agents/automation/start_codex_academy.sh --once
 ```
 
 Le tableau de bord terminal, également exportable avec `--dashboard-json`, distingue pratique, succès sans aide, succès assistés, gains A/B, régressions, niveau franchi, généralisation testée, rétention et observations de missions réelles. Des compteurs à zéro indiquent une absence de preuve enregistrée. Les tests Cloud emploient des sorties moteur simulées, des fichiers d'état temporaires et le CAS local. Une première distillation sur la RTX, la libération lors d'une demande propriétaire et les échéances J+1 et J+7 constituent les validations station suivantes. Aucun service n'a été activé depuis le Cloud.
+
+### Reprise après un déchargement différé
+
+Après chaque tour géré, le bail GPU reste détenu pendant la demande de déchargement et l'attente de libération. Pour Ollama, le lanceur vérifie que le modèle qu'il a chargé est le seul résident avant de demander son expiration avec le contexte chargé. Il attend ensuite la disparition du modèle, l'absence de processus de calcul GPU et l'absence de processus ou de port llama.cpp encore actif. Après llama.cpp, le lanceur attend d'abord la sortie de son propre processus, puis utilise les mêmes sondes. Le délai de sondage est de 45 secondes, auquel peut s'ajouter la durée du dernier appel de sondage.
+
+Si cette libération demeure incertaine, le lot s'arrête sur le profil concerné. Le verdict Responses et outil obtenu avant ce blocage est conservé. La relance de `--all` saute les profils déjà qualifiés dont l'empreinte est compatible, notamment la qualification Qwen4 128K obtenue sur le lanceur précédent à version CLI, moteur et modèle identiques. Aucun moteur externe n'est arrêté par cette procédure.

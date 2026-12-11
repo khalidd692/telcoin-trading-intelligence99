@@ -361,6 +361,23 @@ def renew_lease(state_root, lease_id, *, actor, ttl_seconds=DEFAULT_INFERENCE_TT
         raise LeaseConflict("lease expired, lost or owned by another process")
 
 
+class InferenceReleaseTimeout(ResourceBusyError):
+    """The owned engine stopped responding or station release was not confirmed."""
+
+
+def wait_for_inference_release(state_root, lease, released, *, timeout=45.0, poll_interval=0.5):
+    """Keep the caller's GPU lease while waiting for read-only release evidence."""
+    deadline = time.monotonic() + timeout
+    renew_lease(state_root, lease["lease_id"], actor=lease["actor"])
+    while True:
+        if released():
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise InferenceReleaseTimeout("Libération Ollama/GPU/llama.cpp non confirmée après l’arrêt du moteur géré.")
+        time.sleep(min(poll_interval, remaining))
+
+
 def release_lease(
     state_root: Path | str,
     lease_id: str,
@@ -690,6 +707,7 @@ def unload_ollama_models(
     *,
     ollama_port: int = 11434,
     timeout: float = 8.0,
+    options: dict | None = None,
 ) -> list[str]:
     """Safely unload resident Ollama models via keep_alive=0 to reclaim host RAM."""
     if models is None:
@@ -701,11 +719,14 @@ def unload_ollama_models(
         ]
     unloaded: list[str] = []
     for name in list(models):
+        payload = {"model": name, "prompt": "", "keep_alive": 0, "stream": False}
+        if options is not None:
+            payload["options"] = options
         res = _loopback_http_json(
             ollama_port,
             "/api/generate",
             method="POST",
-            payload={"model": name, "prompt": "", "keep_alive": 0, "stream": False},
+            payload=payload,
             timeout=timeout,
         )
         if res is not None:

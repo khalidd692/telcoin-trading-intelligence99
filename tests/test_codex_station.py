@@ -111,7 +111,9 @@ class StationTests(unittest.TestCase):
                 station, "execute", side_effect=[(1, contexts), (0, events()), (0, events())]
             ) as launch:
                 result = station.run("analyse", cwd=root, root=root)
-                unload.assert_called_once_with(P32)
+                unload.assert_called_once()
+                self.assertEqual(unload.call_args.args, (P32,))
+                self.assertEqual(unload.call_args.kwargs["root"], root)
                 self.assertEqual(result["attempt"]["binding"][-1], 65536)
                 continued = station.run("continue", cwd=root, root=root, resume=result["mission"])
                 self.assertEqual(continued["mission"], result["mission"])
