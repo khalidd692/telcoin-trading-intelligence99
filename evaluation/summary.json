@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797177777,
-  "observations": 665,
-  "valid_observations": 600,
+  "generated_at": 1797183508,
+  "observations": 666,
+  "valid_observations": 601,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 467,
-              "mean_pct": 0.06084
+              "count": 468,
+              "mean_pct": 0.04865
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 232,
-              "mean_pct": 4.08075
+              "count": 233,
+              "mean_pct": 3.92053
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1796961464,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 volume"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1796984381,
       "previous_decision": "ATTENDRE",
@@ -343,6 +333,16 @@
       "data_valid": true,
       "changed_factors": [],
       "event": null
+    },
+    {
+      "observed_at": 1797183508,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -362,24 +362,24 @@
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 27,
+        "episodes": 28,
         "detected": 1,
         "missed": 3,
-        "unknown": 23,
+        "unknown": 24,
         "detection_fraction_known": 0.25,
-        "late_alerts": 9,
+        "late_alerts": 10,
         "median_lead_minutes": 12.216666666666667,
-        "median_late_minutes": 177.48333333333332
+        "median_late_minutes": 225.83333333333331
       },
       "5": {
-        "episodes": 23,
+        "episodes": 24,
         "detected": 0,
         "missed": 3,
-        "unknown": 20,
+        "unknown": 21,
         "detection_fraction_known": 0.0,
-        "late_alerts": 5,
+        "late_alerts": 6,
         "median_lead_minutes": null,
-        "median_late_minutes": 560.3333333333334
+        "median_late_minutes": 550.95
       },
       "10": {
         "episodes": 14,
