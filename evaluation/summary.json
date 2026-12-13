@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797105016,
-  "observations": 661,
-  "valid_observations": 597,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797128194,
+  "observations": 662,
+  "valid_observations": 598,
+  "latest_decision": "ALERTE PR\u00c9COCE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,14 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1796895355,
-      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": null
-    },
-    {
       "observed_at": 1796900020,
       "previous_decision": "ATTENDRE",
       "decision": "ATTENDRE",
@@ -270,6 +262,55 @@
       "data_valid": false,
       "changed_factors": [],
       "event": null
+    },
+    {
+      "observed_at": 1797128194,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ALERTE PR\u00c9COCE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ convergence",
+        "+ reclaim",
+        "+ structure",
+        "+ support",
+        "+ volume",
+        "+ zone"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797128100",
+        "market": "KRAKEN:TELUSD",
+        "type": "EARLY_ALERT",
+        "decision": "ALERTE PR\u00c9COCE",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001393,
+        "price_at": 1797128100,
+        "candle_closed_at": 1797128100,
+        "snapshot_at": 1797128158.842549,
+        "data_valid": true,
+        "watch": {
+          "level": 0.001385,
+          "unit": "15m"
+        },
+        "invalidation": {
+          "level": 0.00136,
+          "unit": "15m"
+        },
+        "factors": [
+          "structure",
+          "support",
+          "volume",
+          "convergence",
+          "reclaim",
+          "zone"
+        ],
+        "blockers": [
+          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -279,40 +320,40 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 27,
+        "episodes": 28,
         "detected": 2,
         "missed": 2,
-        "unknown": 23,
+        "unknown": 24,
         "detection_fraction_known": 0.5,
         "late_alerts": 6,
         "median_lead_minutes": 42.1,
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 26,
+        "episodes": 27,
         "detected": 1,
         "missed": 3,
-        "unknown": 22,
+        "unknown": 23,
         "detection_fraction_known": 0.25,
         "late_alerts": 9,
         "median_lead_minutes": 12.216666666666667,
         "median_late_minutes": 177.48333333333332
       },
       "5": {
-        "episodes": 22,
+        "episodes": 23,
         "detected": 0,
         "missed": 3,
-        "unknown": 19,
+        "unknown": 20,
         "detection_fraction_known": 0.0,
         "late_alerts": 5,
         "median_lead_minutes": null,
         "median_late_minutes": 560.3333333333334
       },
       "10": {
-        "episodes": 13,
+        "episodes": 14,
         "detected": 0,
         "missed": 1,
-        "unknown": 12,
+        "unknown": 13,
         "detection_fraction_known": 0.0,
         "late_alerts": 6,
         "median_lead_minutes": null,
@@ -322,7 +363,7 @@
     "false_positives": {
       "count": 27,
       "evaluable": 50,
-      "pending": 0,
+      "pending": 1,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
