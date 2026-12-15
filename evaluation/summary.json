@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797263065,
-  "observations": 670,
-  "valid_observations": 603,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797300100,
+  "observations": 671,
+  "valid_observations": 604,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 233,
-              "mean_pct": 3.92053
+              "count": 234,
+              "mean_pct": 3.74678
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797048983,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [
-        "\u2212 zone"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797071873,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -343,6 +333,14 @@
       "data_valid": false,
       "changed_factors": [],
       "event": null
+    },
+    {
+      "observed_at": 1797300100,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -352,40 +350,40 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 29,
+        "episodes": 30,
         "detected": 2,
         "missed": 2,
-        "unknown": 25,
+        "unknown": 26,
         "detection_fraction_known": 0.5,
         "late_alerts": 6,
         "median_lead_minutes": 42.1,
         "median_late_minutes": 154.86666666666667
       },
       "3": {
-        "episodes": 28,
+        "episodes": 29,
         "detected": 1,
         "missed": 3,
-        "unknown": 24,
+        "unknown": 25,
         "detection_fraction_known": 0.25,
         "late_alerts": 10,
         "median_lead_minutes": 12.216666666666667,
         "median_late_minutes": 225.83333333333331
       },
       "5": {
-        "episodes": 24,
+        "episodes": 25,
         "detected": 0,
         "missed": 3,
-        "unknown": 21,
+        "unknown": 22,
         "detection_fraction_known": 0.0,
         "late_alerts": 6,
         "median_lead_minutes": null,
         "median_late_minutes": 550.95
       },
       "10": {
-        "episodes": 14,
+        "episodes": 15,
         "detected": 0,
         "missed": 1,
-        "unknown": 13,
+        "unknown": 14,
         "detection_fraction_known": 0.0,
         "late_alerts": 6,
         "median_lead_minutes": null,
