@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797383447,
-  "observations": 675,
+  "generated_at": 1797403008,
+  "observations": 676,
   "valid_observations": 607,
-  "latest_decision": "ATTENDRE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,49 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1797130410,
-      "previous_decision": "ALERTE PR\u00c9COCE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 convergence",
-        "\u2212 reclaim",
-        "\u2212 structure",
-        "\u2212 support"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797129900",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001369,
-        "price_at": 1797129900,
-        "candle_closed_at": 1797129900,
-        "snapshot_at": 1797130367.558804,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001385,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001355,
-          "unit": "15m"
-        },
-        "factors": [
-          "volume",
-          "zone"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
-    {
       "observed_at": 1797151178,
       "previous_decision": "ALERTE PR\u00c9COCE",
       "decision": "DONN\u00c9ES INSUFFISANTES",
@@ -335,6 +292,16 @@
         "+ rsi",
         "\u2212 reclaim",
         "\u2212 structure"
+      ],
+      "event": null
+    },
+    {
+      "observed_at": 1797403008,
+      "previous_decision": "ATTENDRE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [
+        "\u2212 rsi"
       ],
       "event": null
     }
