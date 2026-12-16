@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797403008,
-  "observations": 676,
-  "valid_observations": 607,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797413613,
+  "observations": 677,
+  "valid_observations": 608,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 236,
-              "mean_pct": 3.46294
+              "count": 237,
+              "mean_pct": 3.3112
             }
           }
         }
@@ -159,17 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797151178,
-      "previous_decision": "ALERTE PR\u00c9COCE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [
-        "\u2212 volume",
-        "\u2212 zone"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797177777,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -304,6 +293,16 @@
         "\u2212 rsi"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797413613,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ rsi"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -343,10 +342,10 @@
         "median_late_minutes": 550.95
       },
       "10": {
-        "episodes": 15,
+        "episodes": 16,
         "detected": 0,
         "missed": 1,
-        "unknown": 14,
+        "unknown": 15,
         "detection_fraction_known": 0.0,
         "late_alerts": 6,
         "median_lead_minutes": null,
