@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797444001,
-  "observations": 679,
-  "valid_observations": 609,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797449850,
+  "observations": 680,
+  "valid_observations": 610,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,16 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1797210060,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [
-        "\u2212 volume"
-      ],
-      "event": null
-    },
-    {
       "observed_at": 1797229152,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
       "decision": "ATTENDRE",
@@ -306,6 +296,16 @@
         "\u2212 convergence"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797449850,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ convergence"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -315,14 +315,14 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 31,
+        "episodes": 32,
         "detected": 2,
         "missed": 2,
-        "unknown": 27,
+        "unknown": 28,
         "detection_fraction_known": 0.5,
-        "late_alerts": 6,
+        "late_alerts": 7,
         "median_lead_minutes": 42.1,
-        "median_late_minutes": 154.86666666666667
+        "median_late_minutes": 155.33333333333334
       },
       "3": {
         "episodes": 30,
