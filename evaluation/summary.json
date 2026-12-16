@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797449850,
-  "observations": 680,
-  "valid_observations": 610,
+  "generated_at": 1797457456,
+  "observations": 681,
+  "valid_observations": 611,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 471,
-              "mean_pct": 0.05028
+              "count": 472,
+              "mean_pct": 0.05017
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 430,
-              "mean_pct": 2.127
+              "count": 431,
+              "mean_pct": 2.11823
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 237,
-              "mean_pct": 3.3112
+              "count": 238,
+              "mean_pct": 3.14673
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797229152,
-      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1797263065,
       "previous_decision": "ATTENDRE",
@@ -306,6 +298,16 @@
         "+ convergence"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797457456,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 convergence"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -325,10 +327,10 @@
         "median_late_minutes": 155.33333333333334
       },
       "3": {
-        "episodes": 30,
+        "episodes": 31,
         "detected": 1,
         "missed": 3,
-        "unknown": 26,
+        "unknown": 27,
         "detection_fraction_known": 0.25,
         "late_alerts": 10,
         "median_lead_minutes": 12.216666666666667,
@@ -356,9 +358,9 @@
       }
     },
     "false_positives": {
-      "count": 27,
-      "evaluable": 52,
-      "pending": 1,
+      "count": 28,
+      "evaluable": 53,
+      "pending": 0,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
