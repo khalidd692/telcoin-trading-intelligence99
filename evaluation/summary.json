@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797633012,
-  "observations": 752,
-  "valid_observations": 673,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797633855,
+  "observations": 753,
+  "valid_observations": 674,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 524,
-              "mean_pct": 0.08609
+              "count": 525,
+              "mean_pct": 0.08826
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 525,
-              "mean_pct": 0.46331
+              "count": 526,
+              "mean_pct": 0.46439
             }
           }
         }
@@ -159,43 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797620101,
-      "previous_decision": "CONFIRMATION TECHNIQUE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1797619500",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001542,
-        "price_at": 1797619500,
-        "candle_closed_at": 1797619500,
-        "snapshot_at": 1797620026.107971,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001478,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.001354,
-          "unit": "4h"
-        },
-        "scenario_id": "reversal",
-        "technical_condition": "Cl\u00f4ture 4h au-dessus de l\u2019EMA20, puis retest tenu sur la cl\u00f4ture suivante ; RSI4h > 50, MACD en am\u00e9lioration, 1h > EMA20.",
-        "factors": [],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
     {
       "observed_at": 1797621212,
       "previous_decision": "CONFIRMATION TECHNIQUE",
@@ -367,6 +330,16 @@
         "\u2212 structure"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797633855,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ convergence"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -376,14 +349,14 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 33,
+        "episodes": 34,
         "detected": 2,
         "missed": 2,
-        "unknown": 29,
+        "unknown": 30,
         "detection_fraction_known": 0.5,
-        "late_alerts": 7,
+        "late_alerts": 8,
         "median_lead_minutes": 42.1,
-        "median_late_minutes": 155.33333333333334
+        "median_late_minutes": 155.40833333333333
       },
       "3": {
         "episodes": 32,
