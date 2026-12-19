@@ -1,8 +1,8 @@
 {
-  "generated_at": 1797682745,
-  "observations": 809,
-  "valid_observations": 729,
-  "latest_decision": "ALERTE PR\u00c9COCE",
+  "generated_at": 1797683584,
+  "observations": 810,
+  "valid_observations": 730,
+  "latest_decision": "INVALIDATION",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 580,
-              "mean_pct": 0.0815
+              "count": 581,
+              "mean_pct": 0.08102
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 580,
-              "mean_pct": 0.44761
+              "count": 581,
+              "mean_pct": 0.44063
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 457,
-              "mean_pct": 2.27538
+              "count": 458,
+              "mean_pct": 2.27619
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797659130,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [
-        "\u2212 convergence"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797659995,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -374,6 +364,42 @@
         ],
         "blockers": [
           "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
+    },
+    {
+      "observed_at": 1797683584,
+      "previous_decision": "ALERTE PR\u00c9COCE",
+      "decision": "INVALIDATION",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 structure"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:INVALIDATION:1797683400",
+        "market": "KRAKEN:TELUSD",
+        "type": "INVALIDATION",
+        "decision": "INVALIDATION",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001551,
+        "price_at": 1797683400,
+        "candle_closed_at": 1797683400,
+        "snapshot_at": 1797683530.416992,
+        "data_valid": true,
+        "watch": null,
+        "invalidation": {
+          "level": 0.001588,
+          "unit": "15m"
+        },
+        "factors": [
+          "volume"
+        ],
+        "blockers": [
+          "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
         ]
       }
     }
