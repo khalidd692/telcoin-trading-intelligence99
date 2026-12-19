@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-19T15:34:33.717633+00:00",
+  "generated_at": "2026-12-19T15:48:35.957806+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
-  "status": "ATTENDRE",
+  "status": "SURVEILLER",
   "collection_status": "VALID",
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001525,
-      "bid": 0.00152,
-      "ask": 0.001528,
-      "spread_pct": 0.5249343832020982,
-      "quote_volume_24h": 91349.333612,
-      "change_pct_24h": -0.0516,
+      "last": 0.001524,
+      "bid": 0.001521,
+      "ask": 0.001527,
+      "spread_pct": 0.3937007874015701,
+      "quote_volume_24h": 91557.02955,
+      "change_pct_24h": -0.0498,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-19T15:34:33.922497+00:00"
+      "observed_at": "2026-12-19T15:48:36.317650+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -24,10 +24,10 @@
     },
     "kucoin_level1": {
       "status": "OK",
-      "last": 0.001548,
-      "bid": 0.001536,
-      "ask": 0.001548,
-      "observed_at": "2026-12-19T15:34:34.258673+00:00"
+      "last": 0.001531,
+      "bid": 0.00153,
+      "ask": 0.001541,
+      "observed_at": "2026-12-19T15:48:36.745503+00:00"
     }
   },
   "checks": [
@@ -37,35 +37,31 @@
     },
     {
       "name": "MEXC spread",
-      "status": "FAIL",
-      "value_pct": 0.5249,
+      "status": "PASS",
+      "value_pct": 0.3937,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
-      "status": "FAIL",
-      "divergence_pct": 1.4969,
+      "status": "PASS",
+      "divergence_pct": 0.4583,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
-    "last_closed_candle_at": "2026-12-19T15:30:00+00:00",
-    "candle_age_seconds": 274,
-    "close": 0.001525,
-    "ema12": 0.001527286858010787,
-    "ema26": 0.0015396181747519017,
-    "ema50": 0.0015530799585150225,
-    "rsi14": 42.10526315789479,
-    "atr14": 7.5714285714285695e-06,
-    "atr_pct": 0.49648711943793894,
-    "volume_last_closed": 241968.49,
-    "volume_mean20": 434606.824,
+    "last_closed_candle_at": "2026-12-19T15:45:00+00:00",
+    "candle_age_seconds": 216,
+    "close": 0.001527,
+    "ema12": 0.0015272427276408185,
+    "ema26": 0.001538685160793948,
+    "ema50": 0.0015519820549632084,
+    "rsi14": 56.24999999999988,
+    "atr14": 7.071428571428581e-06,
+    "atr_pct": 0.4630928992422123,
+    "volume_last_closed": 332087.78,
+    "volume_mean20": 431675.68499999994,
     "close_series": [
-      {
-        "time": "2026-12-19T03:45:00+00:00",
-        "close": 0.001592
-      },
       {
         "time": "2026-12-19T04:00:00+00:00",
         "close": 0.001603
@@ -253,14 +249,18 @@
       {
         "time": "2026-12-19T15:30:00+00:00",
         "close": 0.001525
+      },
+      {
+        "time": "2026-12-19T15:45:00+00:00",
+        "close": 0.001527
       }
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "f51d076d-83c2-4568-a2be-93a4ea73a3b0",
+  "collection_id": "61b3b985-6006-45c1-b205-1634347de8e1",
   "cross_exchange": {
-    "last_price_divergence_pct": 1.4969,
-    "mid_price_divergence_pct": 1.1742,
+    "last_price_divergence_pct": 0.4583,
+    "mid_price_divergence_pct": 0.7518,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
@@ -268,5 +268,5 @@
       "mid_price_divergence_pct": "écart absolu entre les milieux (bid+ask)/2 MEXC et KuCoin, en pourcentage"
     }
   },
-  "interpretation": "At least one quality/confirmation check failed. Fail-closed: ATTENDRE."
+  "interpretation": "Feeds passed basic quality checks. SURVEILLER is not an entry instruction."
 }
