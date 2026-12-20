@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797797410,
-  "observations": 939,
-  "valid_observations": 856,
+  "generated_at": 1797798255,
+  "observations": 940,
+  "valid_observations": 857,
   "latest_decision": "INVALIDATION",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 707,
-              "mean_pct": 0.02904
+              "count": 708,
+              "mean_pct": 0.02919
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 707,
-              "mean_pct": 0.22296
+              "count": 708,
+              "mean_pct": 0.22189
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 583,
-              "mean_pct": 1.22482
+              "count": 584,
+              "mean_pct": 1.2142
             }
           }
         }
@@ -159,46 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797773830,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ support"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797773400",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001497,
-        "price_at": 1797773400,
-        "candle_closed_at": 1797773400,
-        "snapshot_at": 1797773772.971004,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001523,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001494,
-          "unit": "15m"
-        },
-        "factors": [
-          "support",
-          "volume"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
     {
       "observed_at": 1797774671,
       "previous_decision": "ALERTE PR\u00c9COCE",
@@ -394,6 +354,18 @@
           "Cl\u00f4ture 4 h sous le support structurel."
         ]
       }
+    },
+    {
+      "observed_at": 1797798255,
+      "previous_decision": "INVALIDATION",
+      "decision": "INVALIDATION",
+      "data_valid": true,
+      "changed_factors": [
+        "+ rsi",
+        "+ support",
+        "\u2212 volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
