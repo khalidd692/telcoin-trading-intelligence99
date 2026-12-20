@@ -2,8 +2,8 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-20T07:45:06.042825+00:00",
-  "source_generated_at": "2026-12-20T07:45:05.891000+00:00",
+  "generated_at": "2026-12-20T07:59:08.959407+00:00",
+  "source_generated_at": "2026-12-20T07:59:08.775000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
@@ -11,7 +11,7 @@
   "cross_check": {
     "independent_confirmation": "OUI",
     "venue_data_diagnostic": {
-      "status": "NON_SIGNALÉ",
+      "status": "SUSPECT_IDENTIQUE",
       "left_symbol": "MEXC:TELUSDT",
       "right_symbol": "KUCOIN:TEL-USDT",
       "checked_fields": [
@@ -20,11 +20,13 @@
         "ask"
       ],
       "matching_fields": [
-        "bid"
+        "mid",
+        "bid",
+        "ask"
       ],
-      "note": "Aucune identité complète suspecte détectée sur les champs comparables."
+      "note": "Alerte diagnostique seulement : des valeurs identiques ne prouvent pas une corruption. Vérifier l'instrument, la source et le cache."
     },
-    "divergence_bps": -6.585446163975628
+    "divergence_bps": 0.0
   },
   "timeframes": {
     "15m": {
@@ -32,37 +34,37 @@
       "reason": null,
       "candle_status": "OK",
       "candle_count": 300,
-      "last_closed_at": "2026-12-20T07:30:00+00:00",
-      "candle_age_seconds": 906,
-      "close": 0.001518,
-      "ema20": 0.001530164105941049,
-      "ema50": 0.0015395843053358257,
-      "sma10": 0.0015237,
-      "sma20": 0.00153225,
-      "sma50": 0.0015431,
-      "sma100": 0.0015488799999999999,
-      "sma200": 0.001548645,
-      "rsi14": 26.785714285714505,
-      "macd_histogram": -1.6085891372588482e-06,
-      "macd_histogram_previous": -1.9269555196198854e-06,
-      "atr14": 1.0722944661885225e-05,
-      "momentum10": -2.0000000000000052e-05,
-      "cci20": -103.17460317460386,
-      "stoch_k": 18.918918918919125,
-      "stoch_d": 18.06365464902068,
-      "di_plus": 7.399765650568261,
-      "di_minus": 20.269807269584696,
-      "adx14": 24.52932595616104,
-      "awesome_oscillator": -2.1632352941176446e-05,
-      "volume_last": 398837.18,
-      "volume_mean20": 444104.8685,
-      "volume_ratio_20": 0.8980698215426116,
+      "last_closed_at": "2026-12-20T07:45:00+00:00",
+      "candle_age_seconds": 849,
+      "close": 0.001519,
+      "ema20": 0.0015291008577561882,
+      "ema50": 0.0015387770938555488,
+      "sma10": 0.0015214999999999998,
+      "sma20": 0.0015313,
+      "sma50": 0.00154302,
+      "sma100": 0.0015481100000000001,
+      "sma200": 0.0015487349999999999,
+      "rsi14": 29.090909090909207,
+      "macd_histogram": -1.2035703853725e-06,
+      "macd_histogram_previous": -1.6085891372171547e-06,
+      "atr14": 1.0314162901559697e-05,
+      "momentum10": -2.20000000000001e-05,
+      "cci20": -94.01709401709151,
+      "stoch_k": 21.621621621621607,
+      "stoch_d": 21.20582120582137,
+      "di_plus": 7.143538030398986,
+      "di_minus": 20.26046480129105,
+      "adx14": 26.196159972998355,
+      "awesome_oscillator": -2.109117647058835e-05,
+      "volume_last": 504189.29,
+      "volume_mean20": 443527.129,
+      "volume_ratio_20": 1.1367721544717504,
       "trend": "BAISSIER",
       "flags": [
         "RSI_SURVENDU_NE_CONFIRME_PAS_UN_REBOND",
         "HISTOGRAMME_MACD_EN_AMELIORATION"
       ],
-      "change_30": -0.023794212218649524
+      "change_30": -0.022522522522522626
     },
     "1h": {
       "status": "OK",
@@ -70,7 +72,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T07:00:00+00:00",
-      "candle_age_seconds": 2706,
+      "candle_age_seconds": 3549,
       "close": 0.001516,
       "ema20": 0.0015432318123384235,
       "ema50": 0.0015407629508954225,
@@ -106,7 +108,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T04:00:00+00:00",
-      "candle_age_seconds": 13506,
+      "candle_age_seconds": 14349,
       "close": 0.001544,
       "ema20": 0.001522376316806977,
       "ema50": 0.0015106063449969174,
@@ -140,7 +142,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T00:00:00+00:00",
-      "candle_age_seconds": 27906,
+      "candle_age_seconds": 28749,
       "close": 0.001555,
       "ema20": 0.0015840913242439062,
       "ema50": 0.0016387173193506987,
@@ -176,7 +178,7 @@
       "candle_status": "OK",
       "candle_count": 108,
       "last_closed_at": "2026-12-14T00:00:00+00:00",
-      "candle_age_seconds": 546306,
+      "candle_age_seconds": 547149,
       "close": 0.001336,
       "ema20": 0.0017683228282248987,
       "ema50": 0.002403978120901067,
@@ -210,7 +212,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 1669506,
+      "candle_age_seconds": 1670349,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -295,26 +297,26 @@
     "objectives": {
       "resistance": {
         "level": 0.001552,
-        "distance_pct": 2.24,
-        "distance_atr": 3.17,
+        "distance_pct": 2.172,
+        "distance_atr": 3.2,
         "kind": "resistance (recent window)"
       },
       "support": {
         "level": 0.001511,
-        "distance_pct": 0.461,
-        "distance_atr": 0.65,
+        "distance_pct": 0.527,
+        "distance_atr": 0.78,
         "kind": "support (recent window)"
       },
       "short_term": {
         "level": 0.001552,
-        "distance_pct": 2.24,
-        "distance_atr": 3.17,
+        "distance_pct": 2.172,
+        "distance_atr": 3.2,
         "kind": "resistance (recent window)"
       },
       "swing": {
         "level": 0.001511,
-        "distance_pct": 0.461,
-        "distance_atr": 0.65,
+        "distance_pct": 0.527,
+        "distance_atr": 0.78,
         "kind": "support (recent window)"
       },
       "note": "Niveaux structurels informatifs : une localisation, pas une prediction. Aucun objectif n'entre dans la decision du detecteur."
@@ -337,10 +339,10 @@
       "direction": "INDETERMINE",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 0.9755970911764585,
-        "measured_ex_fees_pct": 0.9755970911764585,
-        "spread_pct": 0.32948929159802387,
-        "slippage_pct": 0.6466497227554051,
+        "round_trip_pct": 1.3576914361117929,
+        "measured_ex_fees_pct": 1.3576914361117929,
+        "spread_pct": 0.5930807248764345,
+        "slippage_pct": 0.7663642350605515,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
         "method": "liquidity_cost",
@@ -349,7 +351,7 @@
         "depth_failure": null
       },
       "objective": {
-        "move_pct": 2.24,
+        "move_pct": 2.172,
         "level": 0.001552,
         "kind": "resistance (recent window)",
         "source": "short_term"
@@ -373,6 +375,6 @@
       ]
     }
   },
-  "collection_id": "0a642096-eb5e-482d-9cbb-4b0587bd121b",
-  "snapshot_id": "295311264abe55b6fdd009507127a01253d98e637225c513c42e08bcf291d17b"
+  "collection_id": "c9336f9f-452b-4ae9-9488-9d353876fe20",
+  "snapshot_id": "129b82c4696e0ccd206f123fc12fe00db114cc59f47c0d80a112c48bea166e9b"
 }
