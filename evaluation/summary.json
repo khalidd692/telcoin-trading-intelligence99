@@ -1,9 +1,9 @@
 {
-  "generated_at": 1797805738,
-  "observations": 946,
-  "valid_observations": 862,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1797807528,
+  "observations": 947,
+  "valid_observations": 863,
+  "latest_decision": "INVALIDATION",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 715,
-              "mean_pct": 0.02625
+              "count": 716,
+              "mean_pct": 0.02382
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 715,
-              "mean_pct": 0.2115
+              "count": 718,
+              "mean_pct": 0.19747
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 591,
-              "mean_pct": 1.13696
+              "count": 594,
+              "mean_pct": 1.0909
             }
           }
         }
@@ -159,43 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797778029,
-      "previous_decision": "ALERTE PR\u00c9COCE",
-      "decision": "INVALIDATION",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 support",
-        "\u2212 volume"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:INVALIDATION:1797777900",
-        "market": "KRAKEN:TELUSD",
-        "type": "INVALIDATION",
-        "decision": "INVALIDATION",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.00149,
-        "price_at": 1797777900,
-        "candle_closed_at": 1797777900,
-        "snapshot_at": 1797777979.771551,
-        "data_valid": true,
-        "watch": null,
-        "invalidation": {
-          "level": 0.001492,
-          "unit": "15m"
-        },
-        "factors": [
-          "rsi"
-        ],
-        "blockers": [
-          "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
-        ]
-      }
-    },
     {
       "observed_at": 1797778883,
       "previous_decision": "INVALIDATION",
@@ -333,6 +296,14 @@
       "changed_factors": [
         "\u2212 reclaim"
       ],
+      "event": null
+    },
+    {
+      "observed_at": 1797807528,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "INVALIDATION",
+      "data_valid": true,
+      "changed_factors": [],
       "event": null
     }
   ],
