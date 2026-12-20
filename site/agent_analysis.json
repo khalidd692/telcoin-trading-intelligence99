@@ -2,8 +2,8 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-20T11:30:21.205140+00:00",
-  "source_generated_at": "2026-12-20T11:30:21.089000+00:00",
+  "generated_at": "2026-12-20T11:44:20.373734+00:00",
+  "source_generated_at": "2026-12-20T11:44:20.210000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
@@ -11,7 +11,7 @@
   "cross_check": {
     "independent_confirmation": "OUI",
     "venue_data_diagnostic": {
-      "status": "NON_SIGNALÉ",
+      "status": "SUSPECT_IDENTIQUE",
       "left_symbol": "MEXC:TELUSDT",
       "right_symbol": "KUCOIN:TEL-USDT",
       "checked_fields": [
@@ -19,10 +19,14 @@
         "bid",
         "ask"
       ],
-      "matching_fields": [],
-      "note": "Aucune identité complète suspecte détectée sur les champs comparables."
+      "matching_fields": [
+        "mid",
+        "bid",
+        "ask"
+      ],
+      "note": "Alerte diagnostique seulement : des valeurs identiques ne prouvent pas une corruption. Vérifier l'instrument, la source et le cache."
     },
-    "divergence_bps": 1.4412790594689325e-12
+    "divergence_bps": 0.0
   },
   "timeframes": {
     "15m": {
@@ -31,7 +35,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T11:30:00+00:00",
-      "candle_age_seconds": 21,
+      "candle_age_seconds": 860,
       "close": 0.001505,
       "ema20": 0.0015162243172429043,
       "ema50": 0.0015275523453159414,
@@ -65,7 +69,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T11:00:00+00:00",
-      "candle_age_seconds": 1821,
+      "candle_age_seconds": 2660,
       "close": 0.001506,
       "ema20": 0.0015337394862004912,
       "ema50": 0.0015369215344719733,
@@ -101,7 +105,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T08:00:00+00:00",
-      "candle_age_seconds": 12621,
+      "candle_age_seconds": 13460,
       "close": 0.001517,
       "ema20": 0.0015218642866348848,
       "ema50": 0.0015108570124859483,
@@ -135,7 +139,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-20T00:00:00+00:00",
-      "candle_age_seconds": 41421,
+      "candle_age_seconds": 42260,
       "close": 0.001555,
       "ema20": 0.0015840913242439062,
       "ema50": 0.0016387173193506987,
@@ -171,7 +175,7 @@
       "candle_status": "OK",
       "candle_count": 108,
       "last_closed_at": "2026-12-14T00:00:00+00:00",
-      "candle_age_seconds": 559821,
+      "candle_age_seconds": 560660,
       "close": 0.001336,
       "ema20": 0.0017683228282248987,
       "ema50": 0.002403978120901067,
@@ -205,7 +209,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 1683021,
+      "candle_age_seconds": 1683860,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -325,10 +329,10 @@
       "direction": "INDETERMINE",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 1.4496330155657422,
-        "measured_ex_fees_pct": 1.4496330155657422,
+        "round_trip_pct": 0.9818496036697297,
+        "measured_ex_fees_pct": 0.9818496036697297,
         "spread_pct": 0.3323363243602534,
-        "slippage_pct": 1.1178480122478913,
+        "slippage_pct": 0.6500646003518789,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
         "method": "liquidity_cost",
@@ -361,6 +365,6 @@
       ]
     }
   },
-  "collection_id": "36fb6e84-b6b7-45ad-8296-0e683d32a06d",
-  "snapshot_id": "405bdb6edfbd152e60b8fd576203ed88297e69f83dbc31903f744d89ecdf05cd"
+  "collection_id": "bcddc49a-c20c-447b-bacb-217a127360b0",
+  "snapshot_id": "74614662978b1669c44171387091348facd1405fc8daab7b6834fb3078f0f52c"
 }
