@@ -1,8 +1,8 @@
 {
-  "generated_at": 1797825477,
-  "observations": 966,
-  "valid_observations": 880,
-  "latest_decision": "INVALIDATION",
+  "generated_at": 1797826323,
+  "observations": 967,
+  "valid_observations": 881,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 731,
-              "mean_pct": 0.00739
+              "count": 732,
+              "mean_pct": 0.0071
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 734,
-              "mean_pct": 0.13596
+              "count": 735,
+              "mean_pct": 0.13559
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 614,
-              "mean_pct": 0.78372
+              "count": 615,
+              "mean_pct": 0.76955
             }
           }
         }
@@ -159,42 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797811736,
-      "previous_decision": "INVALIDATION",
-      "decision": "INVALIDATION",
-      "data_valid": true,
-      "changed_factors": [
-        "+ rsi"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:INVALIDATION:1797811200",
-        "market": "KRAKEN:TELUSD",
-        "type": "INVALIDATION",
-        "decision": "INVALIDATION",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.00143,
-        "price_at": 1797811200,
-        "candle_closed_at": 1797811200,
-        "snapshot_at": 1797811692.111862,
-        "data_valid": true,
-        "watch": null,
-        "invalidation": {
-          "level": 0.001461,
-          "unit": "4h"
-        },
-        "factors": [
-          "rsi"
-        ],
-        "blockers": [
-          "Cl\u00f4ture 4 h sous le support structurel."
-        ]
-      }
-    },
     {
       "observed_at": 1797812567,
       "previous_decision": "INVALIDATION",
@@ -301,6 +265,14 @@
       "changed_factors": [
         "\u2212 reclaim"
       ],
+      "event": null
+    },
+    {
+      "observed_at": 1797826323,
+      "previous_decision": "INVALIDATION",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [],
       "event": null
     }
   ],
