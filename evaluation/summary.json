@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797896454,
-  "observations": 1046,
-  "valid_observations": 959,
+  "generated_at": 1797897311,
+  "observations": 1047,
+  "valid_observations": 960,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 810,
-              "mean_pct": 0.00115
+              "count": 811,
+              "mean_pct": 0.00141
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 810,
-              "mean_pct": 0.09893
+              "count": 811,
+              "mean_pct": 0.0996
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 689,
-              "mean_pct": 0.06947
+              "count": 690,
+              "mean_pct": 0.06734
             }
           }
         }
@@ -159,48 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797877880,
-      "previous_decision": "CONFIRMATION TECHNIQUE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1797877800",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001423,
-        "price_at": 1797877800,
-        "candle_closed_at": 1797877800,
-        "snapshot_at": 1797877808.320699,
-        "data_valid": true,
-        "watch": {
-          "level": 0.00137,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.001328,
-          "unit": "4h"
-        },
-        "scenario_id": "support",
-        "technical_condition": "D\u00e9fense du support sur bougie 4h cl\u00f4tur\u00e9e, puis 1h et 15m au-dessus de leur EMA20, volume 15m non nul.",
-        "factors": [
-          "convergence",
-          "zone"
-        ],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
     {
       "observed_at": 1797879540,
       "previous_decision": "CONFIRMATION TECHNIQUE",
@@ -455,6 +413,16 @@
       "data_valid": true,
       "changed_factors": [
         "\u2212 reclaim"
+      ],
+      "event": null
+    },
+    {
+      "observed_at": 1797897311,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ reclaim"
       ],
       "event": null
     }
