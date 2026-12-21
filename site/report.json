@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-21T17:33:39.240174+00:00",
+  "generated_at": "2026-12-21T17:47:38.390586+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "SURVEILLER",
@@ -12,10 +12,10 @@
       "bid": 0.001413,
       "ask": 0.001418,
       "spread_pct": 0.35323207347227215,
-      "quote_volume_24h": 73045.010316,
-      "change_pct_24h": -0.0425,
+      "quote_volume_24h": 73043.424023,
+      "change_pct_24h": -0.0432,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-21T17:33:39.690666+00:00"
+      "observed_at": "2026-12-21T17:47:38.745351+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -24,10 +24,10 @@
     },
     "kucoin_level1": {
       "status": "OK",
-      "last": 0.001421,
-      "bid": 0.001421,
+      "last": 0.001419,
+      "bid": 0.001419,
       "ask": 0.00143,
-      "observed_at": "2026-12-21T17:33:40.093470+00:00"
+      "observed_at": "2026-12-21T17:47:39.179374+00:00"
     }
   },
   "checks": [
@@ -44,28 +44,24 @@
     {
       "name": "Cross-exchange price consistency",
       "status": "PASS",
-      "divergence_pct": 0.3525,
+      "divergence_pct": 0.2116,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
-    "last_closed_candle_at": "2026-12-21T17:30:00+00:00",
-    "candle_age_seconds": 219,
-    "close": 0.001414,
-    "ema12": 0.0014172104808613363,
-    "ema26": 0.0014140669037793524,
-    "ema50": 0.001416592907443646,
-    "rsi14": 54.237288135593055,
-    "atr14": 1.2500000000000002e-05,
-    "atr_pct": 0.8840169731258842,
-    "volume_last_closed": 317276.12,
-    "volume_mean20": 506206.12649999995,
+    "last_closed_candle_at": "2026-12-21T17:45:00+00:00",
+    "candle_age_seconds": 158,
+    "close": 0.001416,
+    "ema12": 0.0014170242531615493,
+    "ema26": 0.0014142133860158984,
+    "ema50": 0.001416528900741875,
+    "rsi14": 55.737704918032655,
+    "atr14": 1.2571428571428567e-05,
+    "atr_pct": 0.8878127522195316,
+    "volume_last_closed": 416241.56,
+    "volume_mean20": 510959.45,
     "close_series": [
-      {
-        "time": "2026-12-21T05:45:00+00:00",
-        "close": 0.001422
-      },
       {
         "time": "2026-12-21T06:00:00+00:00",
         "close": 0.001426
@@ -253,14 +249,18 @@
       {
         "time": "2026-12-21T17:30:00+00:00",
         "close": 0.001414
+      },
+      {
+        "time": "2026-12-21T17:45:00+00:00",
+        "close": 0.001416
       }
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "a64512a7-c5bc-4e0e-a423-9b3008a9c125",
+  "collection_id": "4dad88e6-f5d9-4796-ac8e-b91dd65ec6da",
   "cross_exchange": {
-    "last_price_divergence_pct": 0.3525,
-    "mid_price_divergence_pct": 0.704,
+    "last_price_divergence_pct": 0.2116,
+    "mid_price_divergence_pct": 0.6338,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
