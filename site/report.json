@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-21T03:00:36.580768+00:00",
+  "generated_at": "2026-12-21T03:14:40.842020+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "ATTENDRE",
@@ -8,14 +8,14 @@
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001429,
+      "last": 0.00143,
       "bid": 0.001421,
-      "ask": 0.001431,
-      "spread_pct": 0.7012622720897634,
-      "quote_volume_24h": 68993.180085,
-      "change_pct_24h": -0.069,
+      "ask": 0.001437,
+      "spread_pct": 1.119664100769766,
+      "quote_volume_24h": 68797.648105,
+      "change_pct_24h": -0.0677,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-21T03:00:36.768107+00:00"
+      "observed_at": "2026-12-21T03:14:41.242834+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -25,9 +25,9 @@
     "kucoin_level1": {
       "status": "OK",
       "last": 0.00146,
-      "bid": 0.001459,
-      "ask": 0.001463,
-      "observed_at": "2026-12-21T03:00:37.028576+00:00"
+      "bid": 0.00146,
+      "ask": 0.001464,
+      "observed_at": "2026-12-21T03:14:41.879128+00:00"
     }
   },
   "checks": [
@@ -38,20 +38,20 @@
     {
       "name": "MEXC spread",
       "status": "FAIL",
-      "value_pct": 0.7013,
+      "value_pct": 1.1197,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
       "status": "FAIL",
-      "divergence_pct": 2.1461,
+      "divergence_pct": 2.0761,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-21T03:00:00+00:00",
-    "candle_age_seconds": 36,
+    "candle_age_seconds": 881,
     "close": 0.001429,
     "ema12": 0.001420747896798476,
     "ema26": 0.001431506829587424,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "8fb5285a-dc14-4450-b5eb-7a242fd68051",
+  "collection_id": "e19703f6-7bf8-4c60-adc9-f950ecfea146",
   "cross_exchange": {
-    "last_price_divergence_pct": 2.1461,
-    "mid_price_divergence_pct": 2.4247,
+    "last_price_divergence_pct": 2.0761,
+    "mid_price_divergence_pct": 2.2829,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
