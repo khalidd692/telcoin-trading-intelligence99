@@ -1,8 +1,8 @@
 {
-  "generated_at": 1797944626,
-  "observations": 1100,
-  "valid_observations": 1013,
-  "latest_decision": "ATTENDRE",
+  "generated_at": 1797945485,
+  "observations": 1101,
+  "valid_observations": 1014,
+  "latest_decision": "ALERTE PR\u00c9COCE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 864,
-              "mean_pct": 0.00048
+              "count": 865,
+              "mean_pct": 0.00039
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 864,
-              "mean_pct": 0.10237
+              "count": 865,
+              "mean_pct": 0.1025
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 740,
-              "mean_pct": 0.0786
+              "count": 741,
+              "mean_pct": 0.08083
             }
           }
         }
@@ -159,51 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797931932,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ reclaim",
-        "+ support",
-        "+ volume",
-        "+ zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797931800",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001417,
-        "price_at": 1797931800,
-        "candle_closed_at": 1797931800,
-        "snapshot_at": 1797931885.602631,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001407,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001409,
-          "unit": "15m"
-        },
-        "factors": [
-          "support",
-          "volume",
-          "reclaim",
-          "zone"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
     {
       "observed_at": 1797932765,
       "previous_decision": "ALERTE PR\u00c9COCE",
@@ -342,6 +297,47 @@
         "\u2212 rsi"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797945485,
+      "previous_decision": "ATTENDRE",
+      "decision": "ALERTE PR\u00c9COCE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ reclaim",
+        "+ zone"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797945300",
+        "market": "KRAKEN:TELUSD",
+        "type": "EARLY_ALERT",
+        "decision": "ALERTE PR\u00c9COCE",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001413,
+        "price_at": 1797945300,
+        "candle_closed_at": 1797945300,
+        "snapshot_at": 1797945421.092077,
+        "data_valid": true,
+        "watch": {
+          "level": 0.001435,
+          "unit": "15m"
+        },
+        "invalidation": {
+          "level": 0.0014,
+          "unit": "15m"
+        },
+        "factors": [
+          "reclaim",
+          "zone"
+        ],
+        "blockers": [
+          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -394,7 +390,7 @@
     "false_positives": {
       "count": 38,
       "evaluable": 68,
-      "pending": 8,
+      "pending": 9,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
