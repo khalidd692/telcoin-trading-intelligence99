@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797974983,
-  "observations": 1134,
-  "valid_observations": 1046,
+  "generated_at": 1797975077,
+  "observations": 1135,
+  "valid_observations": 1047,
   "latest_decision": "CONFIRMATION TECHNIQUE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 897,
-              "mean_pct": 0.00587
+              "count": 898,
+              "mean_pct": 0.00625
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 897,
-              "mean_pct": 0.08418
+              "count": 898,
+              "mean_pct": 0.08607
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 773,
-              "mean_pct": 0.05323
+              "count": 774,
+              "mean_pct": 0.0549
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 251,
-              "mean_pct": 3.54921
+              "count": 252,
+              "mean_pct": 3.56435
             }
           }
         }
@@ -159,47 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797962373,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ support",
-        "\u2212 volume"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797961500",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001403,
-        "price_at": 1797961500,
-        "candle_closed_at": 1797961500,
-        "snapshot_at": 1797962309.167013,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001422,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001396,
-          "unit": "15m"
-        },
-        "factors": [
-          "support",
-          "rsi"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
     {
       "observed_at": 1797963193,
       "previous_decision": "ALERTE PR\u00c9COCE",
@@ -414,6 +373,45 @@
         "price_at": 1797974100,
         "candle_closed_at": 1797974100,
         "snapshot_at": 1797974169.157297,
+        "data_valid": true,
+        "watch": {
+          "level": 0.00137,
+          "unit": "4h"
+        },
+        "invalidation": {
+          "level": 0.001335,
+          "unit": "4h"
+        },
+        "scenario_id": "support",
+        "technical_condition": "D\u00e9fense du support sur bougie 4h cl\u00f4tur\u00e9e, puis 1h et 15m au-dessus de leur EMA20, volume 15m non nul.",
+        "factors": [
+          "convergence"
+        ],
+        "blockers": [
+          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
+        ]
+      }
+    },
+    {
+      "observed_at": 1797975077,
+      "previous_decision": "CONFIRMATION TECHNIQUE",
+      "decision": "CONFIRMATION TECHNIQUE",
+      "data_valid": true,
+      "changed_factors": [],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:CONFIRMATION:1797975000",
+        "market": "KRAKEN:TELUSD",
+        "type": "CONFIRMATION",
+        "decision": "CONFIRMATION TECHNIQUE",
+        "confirmed": true,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001429,
+        "price_at": 1797975000,
+        "candle_closed_at": 1797975000,
+        "snapshot_at": 1797975010.835807,
         "data_valid": true,
         "watch": {
           "level": 0.00137,
