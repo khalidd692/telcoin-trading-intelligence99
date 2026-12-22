@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-22T05:45:40.790695+00:00",
+  "generated_at": "2026-12-22T05:59:39.001167+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "ATTENDRE",
@@ -8,14 +8,14 @@
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.00141,
-      "bid": 0.001403,
-      "ask": 0.001415,
-      "spread_pct": 0.8516678495386851,
-      "quote_volume_24h": 66122.288736,
-      "change_pct_24h": -0.007,
+      "last": 0.001406,
+      "bid": 0.001402,
+      "ask": 0.001408,
+      "spread_pct": 0.42704626334519064,
+      "quote_volume_24h": 66236.115914,
+      "change_pct_24h": -0.0147,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-22T05:45:41.170531+00:00"
+      "observed_at": "2026-12-22T05:59:39.196096+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -24,10 +24,10 @@
     },
     "kucoin_level1": {
       "status": "OK",
-      "last": 0.001414,
-      "bid": 0.001414,
-      "ask": 0.001423,
-      "observed_at": "2026-12-22T05:45:41.576141+00:00"
+      "last": 0.001427,
+      "bid": 0.001418,
+      "ask": 0.001431,
+      "observed_at": "2026-12-22T05:59:39.509440+00:00"
     }
   },
   "checks": [
@@ -37,21 +37,21 @@
     },
     {
       "name": "MEXC spread",
-      "status": "FAIL",
-      "value_pct": 0.8517,
+      "status": "PASS",
+      "value_pct": 0.427,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
-      "status": "PASS",
-      "divergence_pct": 0.2833,
+      "status": "FAIL",
+      "divergence_pct": 1.4825,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-22T05:45:00+00:00",
-    "candle_age_seconds": 41,
+    "candle_age_seconds": 879,
     "close": 0.00141,
     "ema12": 0.0014243323967957078,
     "ema26": 0.0014202973998169968,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "13967ef1-dbf3-4bd7-9560-95f7dbc3c4fd",
+  "collection_id": "00041e75-5670-4546-8115-e059ab4ccd80",
   "cross_exchange": {
-    "last_price_divergence_pct": 0.2833,
-    "mid_price_divergence_pct": 0.672,
+    "last_price_divergence_pct": 1.4825,
+    "mid_price_divergence_pct": 1.3783,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
