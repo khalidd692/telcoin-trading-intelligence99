@@ -1,8 +1,8 @@
 {
-  "generated_at": 1797951405,
-  "observations": 1108,
-  "valid_observations": 1020,
-  "latest_decision": "INVALIDATION",
+  "generated_at": 1797952252,
+  "observations": 1109,
+  "valid_observations": 1021,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 871,
-              "mean_pct": -0.00132
+              "count": 872,
+              "mean_pct": -0.00115
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 871,
-              "mean_pct": 0.09854
+              "count": 872,
+              "mean_pct": 0.09754
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 747,
-              "mean_pct": 0.08306
+              "count": 748,
+              "mean_pct": 0.082
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797940402,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 reclaim"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797941239,
       "previous_decision": "ATTENDRE",
@@ -366,6 +356,16 @@
           "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
         ]
       }
+    },
+    {
+      "observed_at": 1797952252,
+      "previous_decision": "INVALIDATION",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
