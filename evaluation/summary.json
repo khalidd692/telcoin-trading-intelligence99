@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797900667,
-  "observations": 1051,
-  "valid_observations": 964,
+  "generated_at": 1797901475,
+  "observations": 1052,
+  "valid_observations": 965,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 815,
-              "mean_pct": 0.00054
+              "count": 816,
+              "mean_pct": 0.0001
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 815,
-              "mean_pct": 0.10271
+              "count": 816,
+              "mean_pct": 0.10364
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 694,
-              "mean_pct": 0.05948
+              "count": 695,
+              "mean_pct": 0.05788
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797882912,
-      "previous_decision": "INVALIDATION",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1797887172,
       "previous_decision": "ATTENDRE",
@@ -398,6 +390,16 @@
         "\u2212 volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797901475,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -407,11 +409,11 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 35,
+        "episodes": 36,
         "detected": 3,
-        "missed": 2,
+        "missed": 3,
         "unknown": 30,
-        "detection_fraction_known": 0.6,
+        "detection_fraction_known": 0.5,
         "late_alerts": 9,
         "median_lead_minutes": 35.083333333333336,
         "median_late_minutes": 155.33333333333334
