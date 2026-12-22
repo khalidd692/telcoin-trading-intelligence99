@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797939531,
-  "observations": 1094,
-  "valid_observations": 1007,
+  "generated_at": 1797940402,
+  "observations": 1095,
+  "valid_observations": 1008,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 858,
-              "mean_pct": 0.00384
+              "count": 859,
+              "mean_pct": 0.00458
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 858,
-              "mean_pct": 0.10043
+              "count": 859,
+              "mean_pct": 0.10205
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 734,
-              "mean_pct": 0.0765
+              "count": 735,
+              "mean_pct": 0.07621
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797921794,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ volume"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797922638,
       "previous_decision": "ATTENDRE",
@@ -344,6 +334,16 @@
         "+ reclaim"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797940402,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 reclaim"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -394,9 +394,9 @@
       }
     },
     "false_positives": {
-      "count": 37,
-      "evaluable": 67,
-      "pending": 9,
+      "count": 38,
+      "evaluable": 68,
+      "pending": 8,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
