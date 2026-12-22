@@ -1,18 +1,18 @@
 {
-  "action": "REPETITION",
-  "reason": "Le meme setup d'alerte est toujours ouvert : aucune nouvelle alerte.",
+  "action": "EVOLUTION",
+  "reason": "Le setup ouvert a evolutionne : CONFIRMATION -> INVALIDATION.",
   "alert": {
     "setup_id": "ad1dd6926c3f9126",
     "symbol": "TELUSDT",
     "direction": "HAUSSIER",
     "anchor": 0.001394,
-    "age_bars": 12,
-    "signal_status": "CONFIRMATION",
-    "reason": "Setup haussier confirme par momentum_sustained",
-    "confidence": 45,
-    "exploitable": true,
-    "exploitable_reason": "Retournement confirme et regime 1 jour neutre : criteres de la regle de recherche"
+    "age_bars": 13,
+    "signal_status": "INVALIDATION",
+    "reason": "Ancre structurelle du setup rompue (0.001394, tolerance 0.000003)",
+    "confidence": 30,
+    "exploitable": false,
+    "exploitable_reason": "Aucun signal de retournement confirme a ce stade"
   },
   "resolved": null,
-  "at": "2026-12-22T17:16:32.615642+00:00"
+  "at": "2026-12-22T17:30:30.522141+00:00"
 }
