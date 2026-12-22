@@ -1,7 +1,7 @@
 {
-  "generated_at": 1797966574,
-  "observations": 1125,
-  "valid_observations": 1037,
+  "generated_at": 1797967421,
+  "observations": 1126,
+  "valid_observations": 1038,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 888,
-              "mean_pct": -0.01075
+              "count": 889,
+              "mean_pct": -0.00928
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 888,
-              "mean_pct": 0.07804
+              "count": 889,
+              "mean_pct": 0.0782
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 764,
-              "mean_pct": 0.04411
+              "count": 765,
+              "mean_pct": 0.04423
             }
           }
         }
@@ -159,44 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797955622,
-      "previous_decision": "ALERTE PR\u00c9COCE",
-      "decision": "INVALIDATION",
-      "data_valid": true,
-      "changed_factors": [
-        "+ volume",
-        "\u2212 support"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:INVALIDATION:1797955200",
-        "market": "KRAKEN:TELUSD",
-        "type": "INVALIDATION",
-        "decision": "INVALIDATION",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001396,
-        "price_at": 1797955200,
-        "candle_closed_at": 1797955200,
-        "snapshot_at": 1797955557.405208,
-        "data_valid": true,
-        "watch": null,
-        "invalidation": {
-          "level": 0.001402,
-          "unit": "15m"
-        },
-        "factors": [
-          "rsi",
-          "volume"
-        ],
-        "blockers": [
-          "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
-        ]
-      }
-    },
     {
       "observed_at": 1797956504,
       "previous_decision": "INVALIDATION",
@@ -398,6 +360,16 @@
       "data_valid": true,
       "changed_factors": [
         "+ volume"
+      ],
+      "event": null
+    },
+    {
+      "observed_at": 1797967421,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ reclaim"
       ],
       "event": null
     }
