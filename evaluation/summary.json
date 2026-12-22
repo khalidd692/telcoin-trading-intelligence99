@@ -1,8 +1,8 @@
 {
-  "generated_at": 1797903193,
-  "observations": 1054,
-  "valid_observations": 967,
-  "latest_decision": "ATTENDRE",
+  "generated_at": 1797904040,
+  "observations": 1055,
+  "valid_observations": 968,
+  "latest_decision": "ALERTE PR\u00c9COCE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 818,
-              "mean_pct": -0.00033
+              "count": 819,
+              "mean_pct": 0.00028
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 818,
-              "mean_pct": 0.10296
+              "count": 819,
+              "mean_pct": 0.10361
             }
           }
         }
@@ -159,49 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797889694,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ reclaim",
-        "+ support",
-        "+ volume"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797889500",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.00142,
-        "price_at": 1797889500,
-        "candle_closed_at": 1797889500,
-        "snapshot_at": 1797889639.454586,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001428,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.00141,
-          "unit": "15m"
-        },
-        "factors": [
-          "support",
-          "volume",
-          "reclaim"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
     {
       "observed_at": 1797890513,
       "previous_decision": "ALERTE PR\u00c9COCE",
@@ -369,6 +326,49 @@
         "\u2212 volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1797904040,
+      "previous_decision": "ATTENDRE",
+      "decision": "ALERTE PR\u00c9COCE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ reclaim",
+        "+ support",
+        "+ volume"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:EARLY_ALERT:1797903900",
+        "market": "KRAKEN:TELUSD",
+        "type": "EARLY_ALERT",
+        "decision": "ALERTE PR\u00c9COCE",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001412,
+        "price_at": 1797903900,
+        "candle_closed_at": 1797903900,
+        "snapshot_at": 1797903978.072782,
+        "data_valid": true,
+        "watch": {
+          "level": 0.001416,
+          "unit": "15m"
+        },
+        "invalidation": {
+          "level": 0.00141,
+          "unit": "15m"
+        },
+        "factors": [
+          "support",
+          "volume",
+          "reclaim"
+        ],
+        "blockers": [
+          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -421,7 +421,7 @@
     "false_positives": {
       "count": 37,
       "evaluable": 67,
-      "pending": 6,
+      "pending": 7,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
