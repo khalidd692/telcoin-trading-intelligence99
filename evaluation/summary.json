@@ -1,7 +1,7 @@
 {
-  "generated_at": 1798017839,
-  "observations": 1160,
-  "valid_observations": 1071,
+  "generated_at": 1798018670,
+  "observations": 1161,
+  "valid_observations": 1072,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 918,
-              "mean_pct": 0.00101
+              "count": 919,
+              "mean_pct": 0.00242
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 810,
-              "mean_pct": 0.04987
+              "count": 811,
+              "mean_pct": 0.0498
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1797983527,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 volume"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1797985195,
       "previous_decision": "ATTENDRE",
@@ -280,6 +270,17 @@
         "+ volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1798018670,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ reclaim",
+        "\u2212 volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -330,9 +331,9 @@
       }
     },
     "false_positives": {
-      "count": 45,
-      "evaluable": 75,
-      "pending": 7,
+      "count": 46,
+      "evaluable": 76,
+      "pending": 6,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
