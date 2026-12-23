@@ -1,7 +1,7 @@
 {
-  "generated_at": 1798032990,
-  "observations": 1177,
-  "valid_observations": 1088,
+  "generated_at": 1798033847,
+  "observations": 1178,
+  "valid_observations": 1089,
   "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 935,
-              "mean_pct": 0.00459
+              "count": 936,
+              "mean_pct": 0.00467
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 928,
-              "mean_pct": 0.10673
+              "count": 929,
+              "mean_pct": 0.10585
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 827,
-              "mean_pct": 0.04603
+              "count": 828,
+              "mean_pct": 0.04486
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798022023,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 reclaim"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1798022912,
       "previous_decision": "ATTENDRE",
@@ -374,6 +364,16 @@
         "\u2212 reclaim"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1798033847,
+      "previous_decision": "ATTENDRE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -403,14 +403,14 @@
         "median_late_minutes": 177.48333333333332
       },
       "5": {
-        "episodes": 31,
-        "detected": 0,
+        "episodes": 32,
+        "detected": 1,
         "missed": 5,
         "unknown": 26,
-        "detection_fraction_known": 0.0,
-        "late_alerts": 9,
-        "median_lead_minutes": null,
-        "median_late_minutes": 541.5666666666667
+        "detection_fraction_known": 0.16666666666666666,
+        "late_alerts": 10,
+        "median_lead_minutes": 26.916666666666668,
+        "median_late_minutes": 440.51666666666665
       },
       "10": {
         "episodes": 18,
