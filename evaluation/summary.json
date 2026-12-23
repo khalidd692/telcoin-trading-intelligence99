@@ -1,9 +1,9 @@
 {
-  "generated_at": 1798038060,
-  "observations": 1183,
+  "generated_at": 1798038945,
+  "observations": 1184,
   "valid_observations": 1094,
-  "latest_decision": "ATTENDRE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,43 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1798027119,
-      "previous_decision": "ALERTE PR\u00c9COCE",
-      "decision": "INVALIDATION",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 convergence",
-        "\u2212 zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:INVALIDATION:1798026300",
-        "market": "KRAKEN:TELUSD",
-        "type": "INVALIDATION",
-        "decision": "INVALIDATION",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001399,
-        "price_at": 1798026300,
-        "candle_closed_at": 1798026300,
-        "snapshot_at": 1798027055.836717,
-        "data_valid": true,
-        "watch": null,
-        "invalidation": {
-          "level": 0.0014,
-          "unit": "15m"
-        },
-        "factors": [
-          "volume"
-        ],
-        "blockers": [
-          "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
-        ]
-      }
-    },
-    {
       "observed_at": 1798027928,
       "previous_decision": "INVALIDATION",
       "decision": "ATTENDRE",
@@ -310,6 +273,16 @@
       "data_valid": true,
       "changed_factors": [
         "+ volume"
+      ],
+      "event": null
+    },
+    {
+      "observed_at": 1798038945,
+      "previous_decision": "ATTENDRE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [
+        "\u2212 volume"
       ],
       "event": null
     }
