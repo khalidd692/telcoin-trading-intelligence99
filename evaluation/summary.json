@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798058403,
-  "observations": 1207,
-  "valid_observations": 1116,
-  "latest_decision": "ALERTE PR\u00c9COCE",
+  "generated_at": 1798059244,
+  "observations": 1208,
+  "valid_observations": 1117,
+  "latest_decision": "INVALIDATION",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 963,
-              "mean_pct": 0.00185
+              "count": 964,
+              "mean_pct": 0.00163
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 956,
-              "mean_pct": 0.0993
+              "count": 957,
+              "mean_pct": 0.0989
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 855,
-              "mean_pct": 0.05048
+              "count": 856,
+              "mean_pct": 0.04983
             }
           }
         }
@@ -159,48 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798045708,
-      "previous_decision": "ATTENDRE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ convergence",
-        "\u2212 reclaim"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1798045200",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001414,
-        "price_at": 1798045200,
-        "candle_closed_at": 1798045200,
-        "snapshot_at": 1798045652.873625,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001363,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.001332,
-          "unit": "4h"
-        },
-        "scenario_id": "support",
-        "technical_condition": "D\u00e9fense du support sur bougie 4h cl\u00f4tur\u00e9e, puis 1h et 15m au-dessus de leur EMA20, volume 15m non nul.",
-        "factors": [
-          "convergence"
-        ],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
     {
       "observed_at": 1798046246,
       "previous_decision": "CONFIRMATION TECHNIQUE",
@@ -491,6 +449,41 @@
         ],
         "blockers": [
           "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
+    },
+    {
+      "observed_at": 1798059244,
+      "previous_decision": "ALERTE PR\u00c9COCE",
+      "decision": "INVALIDATION",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 reclaim",
+        "\u2212 support"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:INVALIDATION:1798058700",
+        "market": "KRAKEN:TELUSD",
+        "type": "INVALIDATION",
+        "decision": "INVALIDATION",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001398,
+        "price_at": 1798058700,
+        "candle_closed_at": 1798058700,
+        "snapshot_at": 1798059182.801958,
+        "data_valid": true,
+        "watch": null,
+        "invalidation": {
+          "level": 0.0014,
+          "unit": "15m"
+        },
+        "factors": [],
+        "blockers": [
+          "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
         ]
       }
     }
