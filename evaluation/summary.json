@@ -1,9 +1,9 @@
 {
-  "generated_at": 1798147237,
-  "observations": 1312,
+  "generated_at": 1798148080,
+  "observations": 1313,
   "valid_observations": 1215,
-  "latest_decision": "ATTENDRE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,50 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1798130321,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ reclaim",
-        "+ structure",
-        "+ support"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1798129800",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001421,
-        "price_at": 1798129800,
-        "candle_closed_at": 1798129800,
-        "snapshot_at": 1798130243.218183,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001411,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001392,
-          "unit": "15m"
-        },
-        "factors": [
-          "structure",
-          "support",
-          "volume",
-          "reclaim"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
-    {
       "observed_at": 1798131145,
       "previous_decision": "ALERTE PR\u00c9COCE",
       "decision": "INVALIDATION",
@@ -333,6 +289,16 @@
       "data_valid": true,
       "changed_factors": [
         "+ volume"
+      ],
+      "event": null
+    },
+    {
+      "observed_at": 1798148080,
+      "previous_decision": "ATTENDRE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [
+        "\u2212 volume"
       ],
       "event": null
     }
