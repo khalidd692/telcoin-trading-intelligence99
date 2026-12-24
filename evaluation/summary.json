@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798082938,
-  "observations": 1236,
-  "valid_observations": 1143,
-  "latest_decision": "INVALIDATION",
+  "generated_at": 1798083769,
+  "observations": 1237,
+  "valid_observations": 1144,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 990,
-              "mean_pct": 0.00126
+              "count": 991,
+              "mean_pct": 0.00083
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 982,
-              "mean_pct": 0.09477
+              "count": 984,
+              "mean_pct": 0.09407
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798067708,
-      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1798070277,
       "previous_decision": "ATTENDRE",
@@ -460,6 +452,14 @@
           "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
         ]
       }
+    },
+    {
+      "observed_at": 1798083769,
+      "previous_decision": "INVALIDATION",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -469,10 +469,10 @@
     "start_at": 1794591900,
     "thresholds": {
       "2": {
-        "episodes": 37,
+        "episodes": 38,
         "detected": 3,
         "missed": 4,
-        "unknown": 30,
+        "unknown": 31,
         "detection_fraction_known": 0.42857142857142855,
         "late_alerts": 10,
         "median_lead_minutes": 35.083333333333336,
