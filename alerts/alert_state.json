@@ -1,27 +1,10 @@
 {
   "counters": {
     "alerts": 73,
-    "evaluations": 3392,
-    "resolutions": 43
+    "evaluations": 3393,
+    "resolutions": 44
   },
   "history": [
-    {
-      "action": "NOUVELLE_ALERTE",
-      "alert": {
-        "age_bars": 0,
-        "anchor": 0.001582,
-        "confidence": 35,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-        "reason": "Setup de retournement haussier a l'extreme, 1 famille(s) independante(s), non confirme",
-        "setup_id": "cf5e508070544973",
-        "signal_status": "ALERTE_PRÉCOCE",
-        "symbol": "TELUSDT"
-      },
-      "at": "2026-11-06T14:49:27.773539+00:00",
-      "resolved": null
-    },
     {
       "action": "RESOLUTION",
       "alert": null,
@@ -1015,23 +998,29 @@
       },
       "at": "2026-12-24T13:19:43.524164+00:00",
       "resolved": null
+    },
+    {
+      "action": "RESOLUTION",
+      "alert": null,
+      "at": "2026-12-24T17:19:55.139534+00:00",
+      "resolved": {
+        "age_bars": 15,
+        "anchor": 0.001379,
+        "confidence": 45,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-24T13:19:43.524164+00:00",
+        "last_seen": "2026-12-24T17:05:47.623303+00:00",
+        "reason": "Setup de retournement haussier a l'extreme, 3 famille(s) independante(s), non confirme",
+        "seen_count": 17,
+        "setup_id": "a51b6c8be2c19667",
+        "signal_status": "ALERTE_PRÉCOCE",
+        "symbol": "TELUSDT"
+      }
     }
   ],
-  "open_alert": {
-    "age_bars": 15,
-    "anchor": 0.001379,
-    "confidence": 45,
-    "direction": "HAUSSIER",
-    "exploitable": false,
-    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-24T13:19:43.524164+00:00",
-    "last_seen": "2026-12-24T17:05:47.623303+00:00",
-    "reason": "Setup de retournement haussier a l'extreme, 3 famille(s) independante(s), non confirme",
-    "seen_count": 17,
-    "setup_id": "a51b6c8be2c19667",
-    "signal_status": "ALERTE_PRÉCOCE",
-    "symbol": "TELUSDT"
-  },
+  "open_alert": null,
   "schema_version": 1,
-  "updated_at": "2026-12-24T17:05:47.623303+00:00"
+  "updated_at": "2026-12-24T17:19:55.139534+00:00"
 }
