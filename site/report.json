@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-24T22:15:52.309327+00:00",
+  "generated_at": "2026-12-24T22:29:55.741685+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "ATTENDRE",
@@ -8,14 +8,14 @@
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001368,
-      "bid": 0.001363,
-      "ask": 0.00137,
-      "spread_pct": 0.5122575923893044,
-      "quote_volume_24h": 83446.578902,
-      "change_pct_24h": -0.0304,
+      "last": 0.00138,
+      "bid": 0.001375,
+      "ask": 0.001385,
+      "spread_pct": 0.7246376811594222,
+      "quote_volume_24h": 83377.907692,
+      "change_pct_24h": -0.024,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-24T22:15:52.460087+00:00"
+      "observed_at": "2026-12-24T22:29:55.960488+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -25,9 +25,9 @@
     "kucoin_level1": {
       "status": "OK",
       "last": 0.001411,
-      "bid": 0.001404,
+      "bid": 0.001406,
       "ask": 0.001412,
-      "observed_at": "2026-12-24T22:15:52.755606+00:00"
+      "observed_at": "2026-12-24T22:29:56.467893+00:00"
     }
   },
   "checks": [
@@ -38,20 +38,20 @@
     {
       "name": "MEXC spread",
       "status": "FAIL",
-      "value_pct": 0.5123,
+      "value_pct": 0.7246,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
       "status": "FAIL",
-      "divergence_pct": 3.0946,
+      "divergence_pct": 2.2214,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-24T22:15:00+00:00",
-    "candle_age_seconds": 52,
+    "candle_age_seconds": 896,
     "close": 0.001368,
     "ema12": 0.0013542991091403322,
     "ema26": 0.0013592700820960197,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "cf81b5ad-ea6c-4550-815a-5743ca18b270",
+  "collection_id": "6884e3cd-d931-4d46-8167-123be2ba3edb",
   "cross_exchange": {
-    "last_price_divergence_pct": 3.0946,
-    "mid_price_divergence_pct": 2.9915,
+    "last_price_divergence_pct": 2.2214,
+    "mid_price_divergence_pct": 2.0796,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
