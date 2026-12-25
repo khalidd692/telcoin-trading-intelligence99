@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798162448,
-  "observations": 1331,
-  "valid_observations": 1230,
-  "latest_decision": "INVALIDATION",
+  "generated_at": 1798163324,
+  "observations": 1332,
+  "valid_observations": 1231,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1077,
-              "mean_pct": -0.01211
+              "count": 1078,
+              "mean_pct": -0.01412
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 948,
-              "mean_pct": -0.10316
+              "count": 949,
+              "mean_pct": -0.10746
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 267,
-              "mean_pct": 3.11497
+              "count": 268,
+              "mean_pct": 3.05709
             }
           }
         }
@@ -159,14 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798152336,
-      "previous_decision": "ATTENDRE",
-      "decision": "DONN\u00c9ES INSUFFISANTES",
-      "data_valid": false,
-      "changed_factors": [],
-      "event": null
-    },
     {
       "observed_at": 1798153148,
       "previous_decision": "DONN\u00c9ES INSUFFISANTES",
@@ -429,6 +421,14 @@
           "Cl\u00f4ture 15 min sous l\u2019invalidation de l\u2019alerte de la bougie pr\u00e9c\u00e9dente."
         ]
       }
+    },
+    {
+      "observed_at": 1798163324,
+      "previous_decision": "INVALIDATION",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -479,9 +479,9 @@
       }
     },
     "false_positives": {
-      "count": 55,
-      "evaluable": 87,
-      "pending": 13,
+      "count": 56,
+      "evaluable": 88,
+      "pending": 12,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
