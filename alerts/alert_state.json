@@ -1,30 +1,10 @@
 {
   "counters": {
-    "alerts": 76,
-    "evaluations": 3500,
+    "alerts": 77,
+    "evaluations": 3501,
     "resolutions": 45
   },
   "history": [
-    {
-      "action": "RESOLUTION",
-      "alert": null,
-      "at": "2026-11-08T06:19:15.624926+00:00",
-      "resolved": {
-        "age_bars": 15,
-        "anchor": 0.00156,
-        "confidence": 50,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-        "first_seen": "2026-11-08T02:28:04.027009+00:00",
-        "last_seen": "2026-11-08T06:05:37.832985+00:00",
-        "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
-        "seen_count": 17,
-        "setup_id": "68ce7ffd70c7b7f7",
-        "signal_status": "ALERTE_PRÉCOCE",
-        "symbol": "TELUSDT"
-      }
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1029,23 +1009,54 @@
       },
       "at": "2026-12-25T16:08:23.961686+00:00",
       "resolved": null
+    },
+    {
+      "action": "NOUVELLE_ALERTE",
+      "alert": {
+        "age_bars": 0,
+        "anchor": 0.001329,
+        "confidence": 20,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
+        "setup_id": "deb85e90edd56a51",
+        "signal_status": "ALERTE_PRÉCOCE",
+        "symbol": "TELUSDT"
+      },
+      "at": "2026-12-25T18:43:33.506676+00:00",
+      "resolved": {
+        "age_bars": 9,
+        "anchor": 0.001349,
+        "confidence": 20,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-25T16:08:23.961686+00:00",
+        "last_seen": "2026-12-25T18:29:32.084668+00:00",
+        "reason": "Ancre structurelle du setup rompue (0.001349, tolerance 0.000002)",
+        "seen_count": 11,
+        "setup_id": "f29e741c2a076c6a",
+        "signal_status": "INVALIDATION",
+        "symbol": "TELUSDT"
+      }
     }
   ],
   "open_alert": {
-    "age_bars": 9,
-    "anchor": 0.001349,
+    "age_bars": 0,
+    "anchor": 0.001329,
     "confidence": 20,
     "direction": "HAUSSIER",
     "exploitable": false,
     "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-25T16:08:23.961686+00:00",
-    "last_seen": "2026-12-25T18:29:32.084668+00:00",
-    "reason": "Ancre structurelle du setup rompue (0.001349, tolerance 0.000002)",
-    "seen_count": 11,
-    "setup_id": "f29e741c2a076c6a",
-    "signal_status": "INVALIDATION",
+    "first_seen": "2026-12-25T18:43:33.506676+00:00",
+    "last_seen": "2026-12-25T18:43:33.506676+00:00",
+    "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
+    "seen_count": 1,
+    "setup_id": "deb85e90edd56a51",
+    "signal_status": "ALERTE_PRÉCOCE",
     "symbol": "TELUSDT"
   },
   "schema_version": 1,
-  "updated_at": "2026-12-25T18:29:32.084668+00:00"
+  "updated_at": "2026-12-25T18:43:33.506676+00:00"
 }
