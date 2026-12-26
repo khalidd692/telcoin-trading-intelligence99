@@ -1,30 +1,10 @@
 {
   "counters": {
-    "alerts": 77,
-    "evaluations": 3552,
+    "alerts": 78,
+    "evaluations": 3553,
     "resolutions": 46
   },
   "history": [
-    {
-      "action": "RESOLUTION",
-      "alert": null,
-      "at": "2026-11-08T13:07:40.126984+00:00",
-      "resolved": {
-        "age_bars": 15,
-        "anchor": 0.001591,
-        "confidence": 50,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-        "first_seen": "2026-11-08T09:02:34.834928+00:00",
-        "last_seen": "2026-11-08T12:54:00.830990+00:00",
-        "reason": "Ancre structurelle du setup rompue (0.001591, tolerance 0.000003)",
-        "seen_count": 18,
-        "setup_id": "9a37d3a785263957",
-        "signal_status": "INVALIDATION",
-        "symbol": "TELUSDT"
-      }
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1043,9 +1023,40 @@
         "signal_status": "CONFIRMATION",
         "symbol": "TELUSDT"
       }
+    },
+    {
+      "action": "NOUVELLE_ALERTE",
+      "alert": {
+        "age_bars": 0,
+        "anchor": 0.001331,
+        "confidence": 30,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
+        "setup_id": "62f82d9c38f9ac40",
+        "signal_status": "ALERTE_PRÉCOCE",
+        "symbol": "TELUSDT"
+      },
+      "at": "2026-12-26T06:58:28.723335+00:00",
+      "resolved": null
     }
   ],
-  "open_alert": null,
+  "open_alert": {
+    "age_bars": 0,
+    "anchor": 0.001331,
+    "confidence": 30,
+    "direction": "HAUSSIER",
+    "exploitable": false,
+    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+    "first_seen": "2026-12-26T06:58:28.723335+00:00",
+    "last_seen": "2026-12-26T06:58:28.723335+00:00",
+    "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
+    "seen_count": 1,
+    "setup_id": "62f82d9c38f9ac40",
+    "signal_status": "ALERTE_PRÉCOCE",
+    "symbol": "TELUSDT"
+  },
   "schema_version": 1,
-  "updated_at": "2026-12-26T06:44:30.082418+00:00"
+  "updated_at": "2026-12-26T06:58:28.723335+00:00"
 }
