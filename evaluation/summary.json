@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798269206,
-  "observations": 1456,
-  "valid_observations": 1344,
-  "latest_decision": "ALERTE PR\u00c9COCE",
+  "generated_at": 1798270032,
+  "observations": 1457,
+  "valid_observations": 1345,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1185,
-              "mean_pct": 0.01235
+              "count": 1186,
+              "mean_pct": 0.01184
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1064,
-              "mean_pct": -0.31793
+              "count": 1065,
+              "mean_pct": -0.31937
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 353,
-              "mean_pct": -0.95798
+              "count": 354,
+              "mean_pct": -1.00323
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798249690,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 reclaim"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1798252267,
       "previous_decision": "ATTENDRE",
@@ -395,6 +385,18 @@
           "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
         ]
       }
+    },
+    {
+      "observed_at": 1798270032,
+      "previous_decision": "ALERTE PR\u00c9COCE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "\u2212 rsi",
+        "\u2212 support",
+        "\u2212 volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
