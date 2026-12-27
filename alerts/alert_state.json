@@ -1,30 +1,10 @@
 {
   "counters": {
     "alerts": 81,
-    "evaluations": 3659,
-    "resolutions": 47
+    "evaluations": 3660,
+    "resolutions": 48
   },
   "history": [
-    {
-      "action": "RESOLUTION",
-      "alert": null,
-      "at": "2026-11-09T12:58:18.431513+00:00",
-      "resolved": {
-        "age_bars": 15,
-        "anchor": 0.001436,
-        "confidence": 70,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Retournement confirme mais regime en tendance (variation 1j 30 j hors zone neutre) : contre-tendance non exploitable",
-        "first_seen": "2026-11-09T08:53:01.829684+00:00",
-        "last_seen": "2026-11-09T12:44:42.168464+00:00",
-        "reason": "Setup haussier confirme par intermediate_timeframe_turn, momentum_sustained",
-        "seen_count": 18,
-        "setup_id": "d5f0d23c7757ba5c",
-        "signal_status": "CONFIRMATION",
-        "symbol": "TELUSDT"
-      }
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1054,23 +1034,29 @@
         "signal_status": "ALERTE_PRÉCOCE",
         "symbol": "TELUSDT"
       }
+    },
+    {
+      "action": "RESOLUTION",
+      "alert": null,
+      "at": "2026-12-27T08:10:08.941252+00:00",
+      "resolved": {
+        "age_bars": 15,
+        "anchor": 0.001271,
+        "confidence": 5,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-27T04:09:53.754266+00:00",
+        "last_seen": "2026-12-27T07:56:01.982800+00:00",
+        "reason": "Ancre structurelle du setup rompue (0.001271, tolerance 0.000004)",
+        "seen_count": 17,
+        "setup_id": "1f3e75cafdd8a335",
+        "signal_status": "INVALIDATION",
+        "symbol": "TELUSDT"
+      }
     }
   ],
-  "open_alert": {
-    "age_bars": 15,
-    "anchor": 0.001271,
-    "confidence": 5,
-    "direction": "HAUSSIER",
-    "exploitable": false,
-    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-27T04:09:53.754266+00:00",
-    "last_seen": "2026-12-27T07:56:01.982800+00:00",
-    "reason": "Ancre structurelle du setup rompue (0.001271, tolerance 0.000004)",
-    "seen_count": 17,
-    "setup_id": "1f3e75cafdd8a335",
-    "signal_status": "INVALIDATION",
-    "symbol": "TELUSDT"
-  },
+  "open_alert": null,
   "schema_version": 1,
-  "updated_at": "2026-12-27T07:56:01.982800+00:00"
+  "updated_at": "2026-12-27T08:10:08.941252+00:00"
 }
