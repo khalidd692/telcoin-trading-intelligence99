@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-27T23:30:10.640972+00:00",
+  "generated_at": "2026-12-27T23:44:16.839575+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "ATTENDRE",
@@ -8,14 +8,14 @@
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001257,
-      "bid": 0.001253,
-      "ask": 0.001257,
-      "spread_pct": 0.31872509960160134,
-      "quote_volume_24h": 109019.939315,
-      "change_pct_24h": -0.0477,
+      "last": 0.001255,
+      "bid": 0.00125,
+      "ask": 0.001259,
+      "spread_pct": 0.7174172977281701,
+      "quote_volume_24h": 109390.892884,
+      "change_pct_24h": -0.0492,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-27T23:30:11.022918+00:00"
+      "observed_at": "2026-12-27T23:44:17.223685+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -24,10 +24,10 @@
     },
     "kucoin_level1": {
       "status": "OK",
-      "last": 0.001274,
-      "bid": 0.001264,
-      "ask": 0.001276,
-      "observed_at": "2026-12-27T23:30:12.216190+00:00"
+      "last": 0.00126,
+      "bid": 0.00126,
+      "ask": 0.001269,
+      "observed_at": "2026-12-27T23:44:18.070619+00:00"
     }
   },
   "checks": [
@@ -37,21 +37,21 @@
     },
     {
       "name": "MEXC spread",
-      "status": "PASS",
-      "value_pct": 0.3187,
+      "status": "FAIL",
+      "value_pct": 0.7174,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
-      "status": "FAIL",
-      "divergence_pct": 1.3433,
+      "status": "PASS",
+      "divergence_pct": 0.3976,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-27T23:30:00+00:00",
-    "candle_age_seconds": 11,
+    "candle_age_seconds": 857,
     "close": 0.001257,
     "ema12": 0.001256326883344451,
     "ema26": 0.0012535776350946473,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "a1273424-46a2-4f3e-b98f-5a8c0d8cddba",
+  "collection_id": "547cee55-7df3-4b3b-b738-2e2824e1cc59",
   "cross_exchange": {
-    "last_price_divergence_pct": 1.3433,
-    "mid_price_divergence_pct": 1.1881,
+    "last_price_divergence_pct": 0.3976,
+    "mid_price_divergence_pct": 0.794,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
