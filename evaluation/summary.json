@@ -1,9 +1,9 @@
 {
-  "generated_at": 1798430525,
-  "observations": 1645,
+  "generated_at": 1798431350,
+  "observations": 1646,
   "valid_observations": 1517,
-  "latest_decision": "ATTENDRE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -160,47 +160,6 @@
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
     {
-      "observed_at": 1798414293,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ reclaim",
-        "+ support"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1798414200",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001261,
-        "price_at": 1798414200,
-        "candle_closed_at": 1798414200,
-        "snapshot_at": 1798414243.831406,
-        "data_valid": true,
-        "watch": {
-          "level": 0.00132,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001252,
-          "unit": "15m"
-        },
-        "factors": [
-          "support",
-          "reclaim"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
-    {
       "observed_at": 1798415176,
       "previous_decision": "ALERTE PR\u00c9COCE",
       "decision": "DONN\u00c9ES INSUFFISANTES",
@@ -308,6 +267,14 @@
       "changed_factors": [
         "\u2212 reclaim"
       ],
+      "event": null
+    },
+    {
+      "observed_at": 1798431350,
+      "previous_decision": "ATTENDRE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [],
       "event": null
     }
   ],
