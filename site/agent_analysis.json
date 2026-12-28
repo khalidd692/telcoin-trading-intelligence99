@@ -2,14 +2,14 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-28T11:45:25.972066+00:00",
-  "source_generated_at": "2026-12-28T11:45:25.817000+00:00",
+  "generated_at": "2026-12-28T11:59:25.579920+00:00",
+  "source_generated_at": "2026-12-28T11:59:25.429000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
   "reason": null,
   "cross_check": {
-    "independent_confirmation": "OUI",
+    "independent_confirmation": "NON ÉTABLIE",
     "venue_data_diagnostic": {
       "status": "NON_SIGNALÉ",
       "left_symbol": "MEXC:TELUSDT",
@@ -22,7 +22,7 @@
       "matching_fields": [],
       "note": "Aucune identité complète suspecte détectée sur les champs comparables."
     },
-    "divergence_bps": 29.411764705882607
+    "divergence_bps": 54.62184873949575
   },
   "timeframes": {
     "15m": {
@@ -31,7 +31,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-28T11:45:00+00:00",
-      "candle_age_seconds": 26,
+      "candle_age_seconds": 866,
       "close": 0.001195,
       "ema20": 0.0012035809041610012,
       "ema50": 0.001219504714796327,
@@ -67,7 +67,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-28T11:00:00+00:00",
-      "candle_age_seconds": 2726,
+      "candle_age_seconds": 3566,
       "close": 0.001193,
       "ema20": 0.0012307463055681003,
       "ema50": 0.0012645459845516756,
@@ -103,7 +103,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-28T08:00:00+00:00",
-      "candle_age_seconds": 13526,
+      "candle_age_seconds": 14366,
       "close": 0.001203,
       "ema20": 0.0012960726281577085,
       "ema50": 0.001361029139763188,
@@ -139,7 +139,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-28T00:00:00+00:00",
-      "candle_age_seconds": 42326,
+      "candle_age_seconds": 43166,
       "close": 0.001254,
       "ema20": 0.0014613508662570055,
       "ema50": 0.0015646051829331935,
@@ -173,7 +173,7 @@
       "candle_status": "OK",
       "candle_count": 110,
       "last_closed_at": "2026-12-28T00:00:00+00:00",
-      "candle_age_seconds": 42326,
+      "candle_age_seconds": 43166,
       "close": 0.001254,
       "ema20": 0.0016895839931727627,
       "ema50": 0.0023219198263296666,
@@ -207,7 +207,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 2375126,
+      "candle_age_seconds": 2375966,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -397,13 +397,13 @@
       "direction": "HAUSSIER",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 1.4622862195285884,
-        "measured_ex_fees_pct": 1.4622862195285884,
-        "spread_pct": 0.4189359028068716,
-        "slippage_pct": 1.044226018859691,
+        "round_trip_pct": 1.4468676313001272,
+        "measured_ex_fees_pct": 1.4468676313001272,
+        "spread_pct": 0.5850396991224275,
+        "slippage_pct": 0.8635342979668068,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
-        "method": "liquidity_cost",
+        "method": "order_book",
         "is_lower_bound": true,
         "depth_complete": true,
         "depth_failure": null
@@ -414,12 +414,12 @@
         "kind": "opposing structural level (recent window)",
         "source": "short_term"
       },
-      "coverage_ratio": 1.8888231066626704,
-      "net_edge_pct": 1.2997137804714116,
+      "coverage_ratio": 1.9089514066453477,
+      "net_edge_pct": 1.3151323686998728,
       "economic_validity": "COUVERT_MINORANT",
-      "reason": "le mouvement visé couvre le minorant de coût (1.89x) ; le coût réel (frais non vérifiés ou profondeur non mesurée) peut réduire cette marge",
+      "reason": "le mouvement visé couvre le minorant de coût (1.91x) ; le coût réel (frais non vérifiés ou profondeur non mesurée) peut réduire cette marge",
       "provenance": [
-        "coût: liquidity_cost (scénario 300 USDT)",
+        "coût: order_book (scénario 300 USDT)",
         "profondeur: carnet public observé",
         "frais: NOT_VERIFIED (exclus ; coût réel >= coût publié)",
         "objectif: objectives.short_term"
@@ -433,6 +433,6 @@
       ]
     }
   },
-  "collection_id": "ed0a9ff9-6028-46fc-a989-ec85dd3f7eae",
-  "snapshot_id": "22d8e7e9634d6af1d24e04eb07116b161ec5406c843e2c21c6ff4e95a55208b5"
+  "collection_id": "d22a5ed0-c3bc-48eb-bfc1-376b798e61cc",
+  "snapshot_id": "48cedfdc8ab37ebae8979a35e35d10076d076f68d7623af9edc9548e7a6c5e24"
 }
