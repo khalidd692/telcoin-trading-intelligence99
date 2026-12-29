@@ -1,9 +1,9 @@
 {
-  "generated_at": 1798509329,
-  "observations": 1737,
+  "generated_at": 1798509639,
+  "observations": 1738,
   "valid_observations": 1604,
-  "latest_decision": "CONFIRMATION TECHNIQUE",
-  "latest_valid": "true",
+  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
+  "latest_valid": "false",
   "horizons": {
     "1h": {
       "count": 20,
@@ -159,47 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798493279,
-      "previous_decision": "ATTENDRE",
-      "decision": "ALERTE PR\u00c9COCE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ reclaim",
-        "+ zone"
-      ],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:EARLY_ALERT:1798492500",
-        "market": "KRAKEN:TELUSD",
-        "type": "EARLY_ALERT",
-        "decision": "ALERTE PR\u00c9COCE",
-        "confirmed": false,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001207,
-        "price_at": 1798492500,
-        "candle_closed_at": 1798492500,
-        "snapshot_at": 1798493193.60037,
-        "data_valid": true,
-        "watch": {
-          "level": 0.00121,
-          "unit": "15m"
-        },
-        "invalidation": {
-          "level": 0.001191,
-          "unit": "15m"
-        },
-        "factors": [
-          "reclaim",
-          "zone"
-        ],
-        "blockers": [
-          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
-        ]
-      }
-    },
     {
       "observed_at": 1798493504,
       "previous_decision": "ALERTE PR\u00c9COCE",
@@ -470,6 +429,16 @@
           "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
         ]
       }
+    },
+    {
+      "observed_at": 1798509639,
+      "previous_decision": "CONFIRMATION TECHNIQUE",
+      "decision": "DONN\u00c9ES INSUFFISANTES",
+      "data_valid": false,
+      "changed_factors": [
+        "\u2212 convergence"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
