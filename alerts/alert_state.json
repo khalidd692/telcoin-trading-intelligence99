@@ -1,30 +1,10 @@
 {
   "counters": {
-    "alerts": 82,
-    "evaluations": 3849,
+    "alerts": 83,
+    "evaluations": 3850,
     "resolutions": 49
   },
   "history": [
-    {
-      "action": "RESOLUTION",
-      "alert": null,
-      "at": "2026-11-11T09:22:04.072259+00:00",
-      "resolved": {
-        "age_bars": 8,
-        "anchor": 0.001386,
-        "confidence": 55,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Retournement confirme mais regime en tendance (variation 1j 30 j hors zone neutre) : contre-tendance non exploitable",
-        "first_seen": "2026-11-11T00:18:03.067861+00:00",
-        "last_seen": "2026-11-11T02:20:37.656087+00:00",
-        "reason": "Setup haussier confirme par intermediate_timeframe_turn, momentum_sustained",
-        "seen_count": 10,
-        "setup_id": "1710b05d4adaf1dd",
-        "signal_status": "CONFIRMATION",
-        "symbol": "TELUSDT"
-      }
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1043,9 +1023,40 @@
         "signal_status": "CONFIRMATION",
         "symbol": "TELUSDT"
       }
+    },
+    {
+      "action": "NOUVELLE_ALERTE",
+      "alert": {
+        "age_bars": 0,
+        "anchor": 0.001256,
+        "confidence": 50,
+        "direction": "BAISSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "reason": "Setup de retournement baissier a l'extreme, 2 famille(s) independante(s), non confirme",
+        "setup_id": "72f4151113c7b16f",
+        "signal_status": "ALERTE_PRÉCOCE",
+        "symbol": "TELUSDT"
+      },
+      "at": "2026-12-29T05:03:10.225811+00:00",
+      "resolved": null
     }
   ],
-  "open_alert": null,
+  "open_alert": {
+    "age_bars": 0,
+    "anchor": 0.001256,
+    "confidence": 50,
+    "direction": "BAISSIER",
+    "exploitable": false,
+    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+    "first_seen": "2026-12-29T05:03:10.225811+00:00",
+    "last_seen": "2026-12-29T05:03:10.225811+00:00",
+    "reason": "Setup de retournement baissier a l'extreme, 2 famille(s) independante(s), non confirme",
+    "seen_count": 1,
+    "setup_id": "72f4151113c7b16f",
+    "signal_status": "ALERTE_PRÉCOCE",
+    "symbol": "TELUSDT"
+  },
   "schema_version": 1,
-  "updated_at": "2026-12-29T04:48:35.224345+00:00"
+  "updated_at": "2026-12-29T05:03:10.225811+00:00"
 }
