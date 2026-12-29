@@ -2,8 +2,8 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-29T08:06:49.632497+00:00",
-  "source_generated_at": "2026-12-29T08:06:49.481000+00:00",
+  "generated_at": "2026-12-29T08:21:03.158052+00:00",
+  "source_generated_at": "2026-12-29T08:21:02.979000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
@@ -11,7 +11,7 @@
   "cross_check": {
     "independent_confirmation": "OUI",
     "venue_data_diagnostic": {
-      "status": "SUSPECT_IDENTIQUE",
+      "status": "NON_SIGNALÉ",
       "left_symbol": "MEXC:TELUSDT",
       "right_symbol": "KUCOIN:TEL-USDT",
       "checked_fields": [
@@ -19,14 +19,10 @@
         "bid",
         "ask"
       ],
-      "matching_fields": [
-        "mid",
-        "bid",
-        "ask"
-      ],
-      "note": "Alerte diagnostique seulement : des valeurs identiques ne prouvent pas une corruption. Vérifier l'instrument, la source et le cache."
+      "matching_fields": [],
+      "note": "Aucune identité complète suspecte détectée sur les champs comparables."
     },
-    "divergence_bps": 0.0
+    "divergence_bps": 50.34856700232375
   },
   "timeframes": {
     "15m": {
@@ -34,38 +30,39 @@
       "reason": null,
       "candle_status": "OK",
       "candle_count": 300,
-      "last_closed_at": "2026-12-29T08:00:00+00:00",
-      "candle_age_seconds": 410,
-      "close": 0.001289,
-      "ema20": 0.0012608337496800455,
-      "ema50": 0.0012403287565031335,
-      "sma10": 0.0012698,
-      "sma20": 0.001258,
-      "sma50": 0.00123194,
-      "sma100": 0.00121506,
-      "sma200": 0.001228055,
-      "rsi14": 87.30158730158732,
-      "macd_histogram": 2.3969820150913455e-06,
-      "macd_histogram_previous": 2.2147648677015297e-06,
-      "atr14": 1.010896623368257e-05,
-      "momentum10": 3.600000000000001e-05,
-      "cci20": 161.9895049053175,
-      "stoch_k": 94.3396226415095,
-      "stoch_d": 97.30019941708842,
-      "di_plus": 33.26455414417104,
-      "di_minus": 5.04146092420396,
-      "adx14": 54.108705816610886,
-      "awesome_oscillator": 3.1423529411764685e-05,
-      "volume_last": 653001.94,
-      "volume_mean20": 606829.076,
-      "volume_ratio_20": 1.0760887469406624,
+      "last_closed_at": "2026-12-29T08:15:00+00:00",
+      "candle_age_seconds": 363,
+      "close": 0.001301,
+      "ema20": 0.0012646591068533742,
+      "ema50": 0.001242708021842999,
+      "sma10": 0.0012745,
+      "sma20": 0.00126085,
+      "sma50": 0.0012339999999999999,
+      "sma100": 0.00121592,
+      "sma200": 0.00122825,
+      "rsi14": 89.04109589041099,
+      "macd_histogram": 3.0402740768624997e-06,
+      "macd_histogram_previous": 2.3969820150585738e-06,
+      "atr14": 1.0672611502715527e-05,
+      "momentum10": 4.700000000000017e-05,
+      "cci20": 173.30026376914225,
+      "stoch_k": 98.33333333333347,
+      "stoch_d": 97.55765199161432,
+      "di_plus": 35.94991929151936,
+      "di_minus": 4.434123316819814,
+      "adx14": 55.81809971491545,
+      "awesome_oscillator": 3.292352941176467e-05,
+      "volume_last": 1413737.61,
+      "volume_mean20": 644405.4924999999,
+      "volume_ratio_20": 2.193863377103354,
       "trend": "HAUSSIER",
       "flags": [
         "RSI_EN_HAUSSE_SUR_LES_DERNIERES_CLOTURES",
         "TROIS_CLOTURES_EN_HAUSSE",
+        "REPRISE_AVEC_VOLUME_SUPERIEUR_A_1_5X",
         "HISTOGRAMME_MACD_EN_AMELIORATION"
       ],
-      "change_30": 0.060032894736842035
+      "change_30": 0.06639344262295088
     },
     "1h": {
       "status": "OK",
@@ -73,7 +70,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T08:00:00+00:00",
-      "candle_age_seconds": 410,
+      "candle_age_seconds": 1263,
       "close": 0.001289,
       "ema20": 0.0012355225187727795,
       "ema50": 0.0012429373856621237,
@@ -110,7 +107,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T08:00:00+00:00",
-      "candle_age_seconds": 410,
+      "candle_age_seconds": 1263,
       "close": 0.001289,
       "ema20": 0.001265241204876976,
       "ema50": 0.0013319298263115553,
@@ -148,7 +145,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T00:00:00+00:00",
-      "candle_age_seconds": 29210,
+      "candle_age_seconds": 30063,
       "close": 0.001208,
       "ema20": 0.001437222212327774,
       "ema50": 0.0015506207415033448,
@@ -182,7 +179,7 @@
       "candle_status": "OK",
       "candle_count": 110,
       "last_closed_at": "2026-12-28T00:00:00+00:00",
-      "candle_age_seconds": 115610,
+      "candle_age_seconds": 116463,
       "close": 0.001254,
       "ema20": 0.0016895839931727627,
       "ema50": 0.0023219198263296666,
@@ -216,7 +213,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 2448410,
+      "candle_age_seconds": 2449263,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -254,6 +251,10 @@
     {
       "timeframe": "15m",
       "flag": "TROIS_CLOTURES_EN_HAUSSE"
+    },
+    {
+      "timeframe": "15m",
+      "flag": "REPRISE_AVEC_VOLUME_SUPERIEUR_A_1_5X"
     },
     {
       "timeframe": "15m",
@@ -305,13 +306,13 @@
         "type": "rsi_turn",
         "amplitude": 10.407,
         "timeframe": "15m",
-        "setup_index": 287
+        "setup_index": 286
       },
       {
         "category": "structure",
         "type": "bearish_rsi_divergence",
         "timeframe": "15m",
-        "setup_index": 287
+        "setup_index": 286
       },
       {
         "category": "context",
@@ -347,20 +348,20 @@
     "setup": {
       "direction": "BAISSIER",
       "anchor": 0.001256,
-      "age_bars": 12,
+      "age_bars": 13,
       "note": "age_bars : nombre de bougies entre la creation du setup et la barre courante. L'index du setup est relatif a la fenetre analysee et n'est donc pas publie."
     },
     "objectives": {
       "short_term": {
         "level": 0.001237,
-        "distance_pct": 4.034,
-        "distance_atr": 5.14,
+        "distance_pct": 4.919,
+        "distance_atr": 6.0,
         "kind": "opposing structural level (recent window)"
       },
       "swing": {
         "level": 0.001154,
-        "distance_pct": 10.473,
-        "distance_atr": 13.35,
+        "distance_pct": 11.299,
+        "distance_atr": 13.77,
         "kind": "opposing structural level (swing window)"
       },
       "note": "Niveaux structurels informatifs : une localisation, pas une prediction. Aucun objectif n'entre dans la decision du detecteur."
@@ -389,10 +390,10 @@
       "direction": "BAISSIER",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 1.2529469995384375,
-        "measured_ex_fees_pct": 1.2529469995384375,
-        "spread_pct": 0.4665629860031049,
-        "slippage_pct": 0.7874698854965501,
+        "round_trip_pct": 0.8591500302044889,
+        "measured_ex_fees_pct": 0.8591500302044889,
+        "spread_pct": 0.3853564547206176,
+        "slippage_pct": 0.47453464558910324,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
         "method": "liquidity_cost",
@@ -401,15 +402,15 @@
         "depth_failure": null
       },
       "objective": {
-        "move_pct": 4.034,
+        "move_pct": 4.919,
         "level": 0.001237,
         "kind": "opposing structural level (recent window)",
         "source": "short_term"
       },
-      "coverage_ratio": 3.2196094499496395,
-      "net_edge_pct": 2.7810530004615623,
+      "coverage_ratio": 5.725426092145063,
+      "net_edge_pct": 4.05984996979551,
       "economic_validity": "COUVERT_MINORANT",
-      "reason": "le mouvement visé couvre le minorant de coût (3.22x) ; le coût réel (frais non vérifiés ou profondeur non mesurée) peut réduire cette marge",
+      "reason": "le mouvement visé couvre le minorant de coût (5.73x) ; le coût réel (frais non vérifiés ou profondeur non mesurée) peut réduire cette marge",
       "provenance": [
         "coût: liquidity_cost (scénario 300 USDT)",
         "profondeur: carnet public observé",
@@ -425,6 +426,6 @@
       ]
     }
   },
-  "collection_id": "2a73c857-28d3-4570-8c80-6e155445b426",
-  "snapshot_id": "a8c6dc5553b89590aa2047efda77aff047c89ccff4957120c5ccbddd126e165a"
+  "collection_id": "e3e8181a-919d-4d7b-974f-001ea45db93c",
+  "snapshot_id": "1bb5409a8b5dcbe9ca48982f3dc0dd9ac26b2091f1da4afe755867f7556eb2c8"
 }
