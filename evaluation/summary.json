@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798525728,
-  "observations": 1757,
-  "valid_observations": 1622,
-  "latest_decision": "ATTENDRE",
+  "generated_at": 1798526584,
+  "observations": 1758,
+  "valid_observations": 1623,
+  "latest_decision": "ALERTE PR\u00c9COCE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1469,
-              "mean_pct": -0.0247
+              "count": 1470,
+              "mean_pct": -0.02393
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1462,
-              "mean_pct": -0.05404
+              "count": 1463,
+              "mean_pct": -0.05297
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1338,
-              "mean_pct": -0.97672
+              "count": 1339,
+              "mean_pct": -0.9743
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 631,
-              "mean_pct": -7.22843
+              "count": 632,
+              "mean_pct": -7.23304
             }
           }
         }
@@ -159,45 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798512162,
-      "previous_decision": "CONFIRMATION TECHNIQUE",
-      "decision": "CONFIRMATION TECHNIQUE",
-      "data_valid": true,
-      "changed_factors": [],
-      "event": {
-        "schema_version": 1,
-        "id": "KRAKEN:TELUSD:CONFIRMATION:1798511400",
-        "market": "KRAKEN:TELUSD",
-        "type": "CONFIRMATION",
-        "decision": "CONFIRMATION TECHNIQUE",
-        "confirmed": true,
-        "risk_checked_buy": false,
-        "rule_version": "tel99-radar-v1",
-        "source": "Kraken public REST / OHLC",
-        "price": 0.001235,
-        "price_at": 1798511400,
-        "candle_closed_at": 1798511400,
-        "snapshot_at": 1798512106.75194,
-        "data_valid": true,
-        "watch": {
-          "level": 0.001151,
-          "unit": "4h"
-        },
-        "invalidation": {
-          "level": 0.001118,
-          "unit": "4h"
-        },
-        "scenario_id": "support",
-        "technical_condition": "D\u00e9fense du support sur bougie 4h cl\u00f4tur\u00e9e, puis 1h et 15m au-dessus de leur EMA20, volume 15m non nul.",
-        "factors": [
-          "convergence"
-        ],
-        "blockers": [
-          "Confirmation technique uniquement : frais personnels, spread, liquidit\u00e9 et RR net restent \u00e0 v\u00e9rifier."
-        ]
-      }
-    },
     {
       "observed_at": 1798513003,
       "previous_decision": "CONFIRMATION TECHNIQUE",
@@ -424,6 +385,50 @@
         "+ convergence"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1798526584,
+      "previous_decision": "ATTENDRE",
+      "decision": "ALERTE PR\u00c9COCE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ structure",
+        "+ volume",
+        "+ zone"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:EARLY_ALERT:1798525800",
+        "market": "KRAKEN:TELUSD",
+        "type": "EARLY_ALERT",
+        "decision": "ALERTE PR\u00c9COCE",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001267,
+        "price_at": 1798525800,
+        "candle_closed_at": 1798525800,
+        "snapshot_at": 1798526514.490433,
+        "data_valid": true,
+        "watch": {
+          "level": 0.001259,
+          "unit": "15m"
+        },
+        "invalidation": {
+          "level": 0.001233,
+          "unit": "15m"
+        },
+        "factors": [
+          "structure",
+          "volume",
+          "convergence",
+          "zone"
+        ],
+        "blockers": [
+          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -476,7 +481,7 @@
     "false_positives": {
       "count": 93,
       "evaluable": 126,
-      "pending": 5,
+      "pending": 6,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
