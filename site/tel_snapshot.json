@@ -2,8 +2,8 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_PUBLIC_DATA",
-  "generated_at": "2026-12-29T00:20:01.736Z",
-  "collection_id": "93cc038c-314a-4f9d-8285-7a2d5c12768c",
+  "generated_at": "2026-12-29T00:34:25.981Z",
+  "collection_id": "3d9ee857-71af-46da-8355-f699c582ee65",
   "collection_status": "VALID",
   "collector": {
     "name": "collector/tel_collector.py",
@@ -29,76 +29,76 @@
     ]
   },
   "collection": {
-    "start_utc": "2026-12-29T00:19:29.866Z",
-    "end_utc": "2026-12-29T00:20:01.736Z",
-    "start_paris": "2026-12-29T01:19:29+01:00",
-    "end_paris": "2026-12-29T01:20:01+01:00",
+    "start_utc": "2026-12-29T00:33:52.905Z",
+    "end_utc": "2026-12-29T00:34:25.981Z",
+    "start_paris": "2026-12-29T01:33:52+01:00",
+    "end_paris": "2026-12-29T01:34:25+01:00",
     "book_age_at_publication_ms": {
-      "mexc": 23419,
-      "kucoin": 7235
+      "mexc": 21064,
+      "kucoin": 1115
     }
   },
   "sources": {
     "mexc": {
       "status": {
         "book": {
-          "verdict": "VÉRIFIÉ",
-          "reason": "horodatage source de la dernière passe, âge 0.8s"
+          "verdict": "PÉRIMÉ",
+          "reason": "horodatage source de la dernière passe, âge 11.2s"
         },
         "trades": {
-          "verdict": "VÉRIFIÉ",
-          "reason": "dernière transaction il y a 56s"
+          "verdict": "NON VÉRIFIÉ",
+          "reason": "aucune transaction horodatée exploitable"
         }
       },
       "quality_diagnostics": {
         "order_book_shape": {
           "status": "VERIFIED",
           "problems": [],
-          "best_bid": 0.001217,
-          "best_ask": 0.001224
+          "best_bid": 0.001218,
+          "best_ask": 0.001222
         }
       },
-      "server_time_utc": "2026-12-29T00:19:39.142Z",
-      "mid": 0.0012205,
+      "server_time_utc": "2026-12-29T00:34:16.119Z",
+      "mid": 0.0012209999999999999,
       "best": {
-        "bid": 0.001217,
-        "bid_qty": 14041.59,
+        "bid": 0.001218,
+        "bid_qty": 12209.72,
         "ask": 0.001224,
         "ask_qty": 656.78,
-        "last": 0.001222
+        "last": null
       },
       "spread": {
-        "absolute": 7.000000000000062e-06,
-        "pct_mid": 0.5735354362966048,
-        "mid": 0.0012205
+        "absolute": 6.000000000000146e-06,
+        "pct_mid": 0.49140049140050335,
+        "mid": 0.0012209999999999999
       },
       "spread_passes": {
         "count": 3,
         "valid_count": 3,
         "complete": true,
-        "min_pct": 0.5735354362966048,
-        "median_pct": 0.5735354362966048,
-        "max_pct": 0.5735354362966048,
+        "min_pct": 0.32786885245902436,
+        "median_pct": 0.32786885245902436,
+        "max_pct": 0.49140049140050335,
         "passes": [
           {
-            "observed_at": "2026-12-29T00:19:30.870Z",
-            "best_bid": 0.001217,
-            "best_ask": 0.001224,
-            "spread_pct_mid": 0.5735354362966048,
+            "observed_at": "2026-12-29T00:33:55.198Z",
+            "best_bid": 0.001218,
+            "best_ask": 0.001222,
+            "spread_pct_mid": 0.32786885245902436,
             "valid": true
           },
           {
-            "observed_at": "2026-12-29T00:19:35.085Z",
-            "best_bid": 0.001217,
-            "best_ask": 0.001224,
-            "spread_pct_mid": 0.5735354362966048,
+            "observed_at": "2026-12-29T00:34:00.129Z",
+            "best_bid": 0.001218,
+            "best_ask": 0.001222,
+            "spread_pct_mid": 0.32786885245902436,
             "valid": true
           },
           {
-            "observed_at": "2026-12-29T00:19:39.117Z",
-            "best_bid": 0.001217,
+            "observed_at": "2026-12-29T00:34:15.910Z",
+            "best_bid": 0.001218,
             "best_ask": 0.001224,
-            "spread_pct_mid": 0.5735354362966048,
+            "spread_pct_mid": 0.49140049140050335,
             "valid": true
           }
         ]
@@ -106,56 +106,60 @@
       "book": {
         "bids": [
           [
+            0.001218,
+            12209.72
+          ],
+          [
             0.001217,
-            14041.59
+            1109.52
           ],
           [
             0.001216,
-            29538.46
+            51224.69
           ],
           [
             0.001215,
-            63430.51
+            48366.6
           ],
           [
             0.001214,
-            67861.18
+            100955.64
           ],
           [
             0.001213,
-            82290.08
+            58472.38
           ],
           [
             0.001212,
-            144838.56
+            59787.37
           ],
           [
             0.001211,
-            65372.84
+            77077.03
           ],
           [
             0.00121,
-            62701.19
+            602465.07
           ],
           [
             0.001209,
-            19008.68
+            64877.76
           ],
           [
             0.001208,
-            37637.73
+            23809.38
           ],
           [
             0.001207,
-            69270.71
+            83110.51
           ],
           [
             0.001206,
-            77218.11
+            77145.76
           ],
           [
             0.001205,
-            75158.06
+            1094.05
           ],
           [
             0.001204,
@@ -163,7 +167,7 @@
           ],
           [
             0.001203,
-            357117.51
+            57117.51
           ],
           [
             0.001202,
@@ -171,7 +175,7 @@
           ],
           [
             0.001201,
-            999.17
+            41486.93
           ],
           [
             0.0012,
@@ -179,83 +183,79 @@
           ],
           [
             0.001199,
-            1019.69
+            217473.85
           ],
           [
             0.001198,
-            1001.67
+            301001.67
           ],
           [
-            0.001197,
-            1002.51
+            0.001194,
+            13400.34
           ],
           [
-            0.001196,
-            14520.76
+            0.001193,
+            13411.57
           ],
           [
             0.001192,
-            13422.82
+            41322.15
           ],
           [
             0.001191,
-            231837.17
+            12486.51
           ],
           [
             0.00119,
-            353379.8
-          ],
-          [
-            0.001189,
-            74838.03
+            48209.18
           ],
           [
             0.001188,
-            74838.03
-          ],
-          [
-            0.001187,
-            96220.33
+            55096.21
           ],
           [
             0.001186,
-            85529.18
-          ],
-          [
-            0.001185,
-            64146.89
+            61983.23
           ],
           [
             0.001184,
-            96220.33
-          ],
-          [
-            0.001183,
-            85529.18
+            68870.26
           ],
           [
             0.001182,
-            69925.74
+            332345.97
           ],
           [
             0.001181,
-            106911.48
+            12592.24
+          ],
+          [
+            0.00118,
+            48014.73
           ],
           [
             0.001179,
             2906.72
           ],
           [
+            0.001178,
+            54873.97
+          ],
+          [
+            0.001176,
+            61733.22
+          ],
+          [
+            0.001174,
+            68592.47
+          ],
+          [
             0.001151,
             1082.64
           ],
           [
-            0.001132,
-            17667.84
-          ],
-          [
-            0.001131,
-            17683.47
+            0.00113,
+            17699.12
           ],
           [
             0.001127,
@@ -308,6 +308,14 @@
         ],
         "asks": [
           [
+            0.001222,
+            21223.28
+          ],
+          [
+            0.001223,
+            41657.99
+          ],
+          [
             0.001224,
             656.78
           ],
@@ -317,51 +325,51 @@
           ],
           [
             0.001226,
-            14581.54
+            14215.92
           ],
           [
             0.001227,
-            55230.89
+            1629.99
           ],
           [
             0.001228,
-            11577.52
+            84493.94
           ],
           [
             0.001229,
-            73610.68
+            122871.76
           ],
           [
             0.00123,
-            271876.28
+            248528.13
           ],
           [
             0.001231,
-            101015.97
+            372773.89
           ],
           [
             0.001232,
-            334159.27
+            65741.83
           ],
           [
             0.001233,
-            84950.22
+            973.24
           ],
           [
-            0.001234,
-            972.45
+            0.001235,
+            971.66
           ],
           [
             0.001236,
-            1065.42
+            69464.95
           ],
           [
             0.001237,
-            22686.83
+            21716.74
           ],
           [
             0.001238,
-            47428.28
+            46458.97
           ],
           [
             0.001239,
@@ -373,15 +381,11 @@
           ],
           [
             0.001242,
-            23443.66
+            975.95
           ],
           [
             0.001243,
             1609.01
-          ],
-          [
-            0.001245,
-            963.86
           ],
           [
             0.001247,
@@ -500,32 +504,28 @@
             37286.71
           ],
           [
-            0.001307,
-            75325.13
-          ],
-          [
-            0.001312,
-            47398.78
+            0.001303,
+            1071.74
           ]
         ],
         "bid_levels": 68,
         "ask_levels": 100,
         "depth_usdt_by_band": {
           "0.5%": {
-            "bids": 130.07545204000002,
-            "asks": 20.680863010000003
+            "bids": 137.27636684,
+            "asks": 99.11518054999999
           },
           "1%": {
-            "bids": 665.83756958,
-            "asks": 1063.57658943
+            "bids": 1303.9860330499998,
+            "asks": 1200.65132988
           },
           "2%": {
-            "bids": 1515.43588369,
-            "asks": 1323.03241808
+            "bids": 2369.70428594,
+            "asks": 1409.60045022
           },
           "5%": {
-            "bids": 3142.44554281,
-            "asks": 1484.31137039
+            "bids": 3429.2655908399997,
+            "asks": 1571.6793937500001
           }
         },
         "anomalies": []
@@ -535,43 +535,43 @@
         "filled_usdt": 300.0,
         "remaining_usdt": 0.0,
         "complete": true,
-        "qty_tel": 244173.08006504067,
-        "avg_price": 0.0012286366700214808,
-        "worst_price": 0.00123,
-        "levels_used": 7,
-        "best_price": 0.001224,
-        "slippage_vs_best_ask_pct": 0.3788129102517024,
+        "qty_tel": 244539.24091131001,
+        "avg_price": 0.0012267969708338329,
+        "worst_price": 0.001229,
+        "levels_used": 8,
+        "best_price": 0.001222,
+        "slippage_vs_best_ask_pct": 0.3925508047326387,
         "fees": "EXCLUDED_NOT_VERIFIED"
       },
       "liquidity_cost": {
         "schema_version": 1,
         "read_only": true,
         "orders_sent": 0,
-        "calculated_at_utc": "2026-12-29T00:19:40.495Z",
+        "calculated_at_utc": "2026-12-29T00:34:17.657Z",
         "transport_reason": null,
         "book": {
-          "source_time": "2026-12-29T00:19:38.317Z",
-          "source_time_ms": 1798503578317,
-          "age_at_calculation_ms": 2178,
-          "age_at_calculation_seconds": 2.178,
+          "source_time": "2026-12-29T00:34:04.917Z",
+          "source_time_ms": 1798504444917,
+          "age_at_calculation_ms": 12740,
+          "age_at_calculation_seconds": 12.74,
           "max_age_seconds": 10.0,
-          "fresh": true,
-          "verdict": "VÉRIFIÉ",
+          "fresh": false,
+          "verdict": "PÉRIMÉ",
           "anomalies": [],
           "shape_problems": [],
-          "age_at_publication_ms": 23419,
+          "age_at_publication_ms": 21064,
           "fresh_at_publication": false
         },
         "initial_spread": {
-          "absolute": 7.000000000000062e-06,
-          "pct_mid": 0.5735354362966048,
-          "mid": 0.0012205
+          "absolute": 4.000000000000097e-06,
+          "pct_mid": 0.32786885245902436,
+          "mid": 0.00122
         },
         "depth_usdt_by_band": {
-          "bids_0_5pct": 130.07545204000002,
-          "asks_0_5pct": 20.680863010000003,
-          "bids_1pct": 665.83756958,
-          "asks_1pct": 1063.57658943
+          "bids_0_5pct": 259.8365138,
+          "asks_0_5pct": 97.11518281999999,
+          "bids_1pct": 1332.74776409,
+          "asks_1pct": 1199.45132496
         },
         "default_amounts_usdt": [
           50.0,
@@ -587,281 +587,10 @@
           500.0,
           1000.0
         ],
-        "usable": true,
-        "reason": null,
-        "reason_detail": "Mesure valide au calcul, mais non utilisable à la publication: Carnet périmé au moment de la publication; ne pas utiliser comme estimation courante.",
-        "scenarios": [
-          {
-            "amount_usdt": 50.0,
-            "initial_spread_pct": 0.5735354362966048,
-            "buy": {
-              "target_usdt": 50.0,
-              "filled_usdt": 50.0,
-              "remaining_usdt": 0.0,
-              "complete": true,
-              "qty_tel": 40765.94717196414,
-              "avg_price": 0.0012265138790737182,
-              "worst_price": 0.001227,
-              "levels_used": 4,
-              "best_price": 0.001224,
-              "slippage_vs_best_ask_pct": 0.20538227726454306,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "sell": {
-              "target_qty_tel": 40765.94717196414,
-              "filled_qty_tel": 40765.94717196414,
-              "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 49.58543335110839,
-              "complete": true,
-              "avg_price": 0.0012163444441003852,
-              "worst_price": 0.001216,
-              "levels_used": 2,
-              "best_price": 0.001217,
-              "slippage_vs_best_bid_pct": 0.053866548859060615,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "round_trip": {
-              "cost_usdt": 0.41456664889160777,
-              "cost_pct": 0.8291332977832155,
-              "return_pct": -0.8291332977832155,
-              "fees_verified": false,
-              "fees_pct_per_side": null,
-              "fees_usdt": null,
-              "net_cost_usdt": null,
-              "net_cost_pct": null,
-              "net_return_pct": null
-            },
-            "depth_sufficient": true,
-            "insufficient_depth": false,
-            "execution_status": "COMPLET",
-            "reason": null,
-            "fees": {
-              "verified": false,
-              "pct_per_side": null,
-              "provided_pct": null,
-              "value": null,
-              "note": "frais non vérifiés; coût réel >= estimation hors frais",
-              "provenance": null,
-              "provenance_status": "NOT_DECLARED"
-            }
-          },
-          {
-            "amount_usdt": 100.0,
-            "initial_spread_pct": 0.5735354362966048,
-            "buy": {
-              "target_usdt": 100.0,
-              "filled_usdt": 100.0,
-              "remaining_usdt": 0.0,
-              "complete": true,
-              "qty_tel": 81508.07739413681,
-              "avg_price": 0.0012268722707866667,
-              "worst_price": 0.001228,
-              "levels_used": 5,
-              "best_price": 0.001224,
-              "slippage_vs_best_ask_pct": 0.2346626459694967,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "sell": {
-              "target_qty_tel": 81508.07739413681,
-              "filled_qty_tel": 81508.07739413681,
-              "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 99.08993567387623,
-              "complete": true,
-              "avg_price": 0.0012157069439231326,
-              "worst_price": 0.001215,
-              "levels_used": 3,
-              "best_price": 0.001217,
-              "slippage_vs_best_bid_pct": 0.10624947221589132,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "round_trip": {
-              "cost_usdt": 0.9100643261237735,
-              "cost_pct": 0.9100643261237735,
-              "return_pct": -0.9100643261237735,
-              "fees_verified": false,
-              "fees_pct_per_side": null,
-              "fees_usdt": null,
-              "net_cost_usdt": null,
-              "net_cost_pct": null,
-              "net_return_pct": null
-            },
-            "depth_sufficient": true,
-            "insufficient_depth": false,
-            "execution_status": "COMPLET",
-            "reason": null,
-            "fees": {
-              "verified": false,
-              "pct_per_side": null,
-              "provided_pct": null,
-              "value": null,
-              "note": "frais non vérifiés; coût réel >= estimation hors frais",
-              "provenance": null,
-              "provenance_status": "NOT_DECLARED"
-            }
-          },
-          {
-            "amount_usdt": 300.0,
-            "initial_spread_pct": 0.5735354362966048,
-            "buy": {
-              "target_usdt": 300.0,
-              "filled_usdt": 300.0,
-              "remaining_usdt": 0.0,
-              "complete": true,
-              "qty_tel": 244173.08006504067,
-              "avg_price": 0.0012286366700214808,
-              "worst_price": 0.00123,
-              "levels_used": 7,
-              "best_price": 0.001224,
-              "slippage_vs_best_ask_pct": 0.3788129102517024,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "sell": {
-              "target_qty_tel": 244173.08006504067,
-              "filled_qty_tel": 244173.08006504067,
-              "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 296.5214500588944,
-              "complete": true,
-              "avg_price": 0.0012143904233010028,
-              "worst_price": 0.001213,
-              "levels_used": 5,
-              "best_price": 0.001217,
-              "slippage_vs_best_bid_pct": 0.21442700895621947,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "round_trip": {
-              "cost_usdt": 3.478549941105598,
-              "cost_pct": 1.1595166470351994,
-              "return_pct": -1.1595166470351994,
-              "fees_verified": false,
-              "fees_pct_per_side": null,
-              "fees_usdt": null,
-              "net_cost_usdt": null,
-              "net_cost_pct": null,
-              "net_return_pct": null
-            },
-            "depth_sufficient": true,
-            "insufficient_depth": false,
-            "execution_status": "COMPLET",
-            "reason": null,
-            "fees": {
-              "verified": false,
-              "pct_per_side": null,
-              "provided_pct": null,
-              "value": null,
-              "note": "frais non vérifiés; coût réel >= estimation hors frais",
-              "provenance": null,
-              "provenance_status": "NOT_DECLARED"
-            }
-          },
-          {
-            "amount_usdt": 500.0,
-            "initial_spread_pct": 0.5735354362966048,
-            "buy": {
-              "target_usdt": 500.0,
-              "filled_usdt": 500.0,
-              "remaining_usdt": 0.0,
-              "complete": true,
-              "qty_tel": 406774.70608130086,
-              "avg_price": 0.0012291816391849755,
-              "worst_price": 0.00123,
-              "levels_used": 7,
-              "best_price": 0.001224,
-              "slippage_vs_best_ask_pct": 0.42333653472022004,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "sell": {
-              "target_qty_tel": 406774.70608130086,
-              "filled_qty_tel": 406774.7060813008,
-              "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 493.6028352044553,
-              "complete": true,
-              "avg_price": 0.0012134550841659275,
-              "worst_price": 0.001211,
-              "levels_used": 7,
-              "best_price": 0.001217,
-              "slippage_vs_best_bid_pct": 0.29128314166577685,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "round_trip": {
-              "cost_usdt": 6.397164795544711,
-              "cost_pct": 1.2794329591089422,
-              "return_pct": -1.2794329591089422,
-              "fees_verified": false,
-              "fees_pct_per_side": null,
-              "fees_usdt": null,
-              "net_cost_usdt": null,
-              "net_cost_pct": null,
-              "net_return_pct": null
-            },
-            "depth_sufficient": true,
-            "insufficient_depth": false,
-            "execution_status": "COMPLET",
-            "reason": null,
-            "fees": {
-              "verified": false,
-              "pct_per_side": null,
-              "provided_pct": null,
-              "value": null,
-              "note": "frais non vérifiés; coût réel >= estimation hors frais",
-              "provenance": null,
-              "provenance_status": "NOT_DECLARED"
-            }
-          },
-          {
-            "amount_usdt": 1000.0,
-            "initial_spread_pct": 0.5735354362966048,
-            "buy": {
-              "target_usdt": 1000.0,
-              "filled_usdt": 1000.0,
-              "remaining_usdt": 0.0,
-              "complete": true,
-              "qty_tel": 812737.2054626624,
-              "avg_price": 0.0012304100184889846,
-              "worst_price": 0.001232,
-              "levels_used": 9,
-              "best_price": 0.001224,
-              "slippage_vs_best_ask_pct": 0.5236943209954603,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "sell": {
-              "target_qty_tel": 812737.2054626624,
-              "filled_qty_tel": 812737.2054626625,
-              "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 983.8650819270457,
-              "complete": true,
-              "avg_price": 0.0012105574536445225,
-              "worst_price": 0.001204,
-              "levels_used": 14,
-              "best_price": 0.001217,
-              "slippage_vs_best_bid_pct": 0.5293793225536136,
-              "fees": "EXCLUDED_NOT_VERIFIED"
-            },
-            "round_trip": {
-              "cost_usdt": 16.134918072954292,
-              "cost_pct": 1.6134918072954294,
-              "return_pct": -1.6134918072954294,
-              "fees_verified": false,
-              "fees_pct_per_side": null,
-              "fees_usdt": null,
-              "net_cost_usdt": null,
-              "net_cost_pct": null,
-              "net_return_pct": null
-            },
-            "depth_sufficient": true,
-            "insufficient_depth": false,
-            "execution_status": "COMPLET",
-            "reason": null,
-            "fees": {
-              "verified": false,
-              "pct_per_side": null,
-              "provided_pct": null,
-              "value": null,
-              "note": "frais non vérifiés; coût réel >= estimation hors frais",
-              "provenance": null,
-              "provenance_status": "NOT_DECLARED"
-            }
-          }
-        ],
+        "usable": false,
+        "reason": "STALE_DATA",
+        "reason_detail": "Horodatage du carnet trop ancien; données périmées.",
+        "scenarios": [],
         "fees": {
           "verified": false,
           "pct_per_side": null,
@@ -879,7 +608,7 @@
           "Spread initial et slippages sont mesurés séparément; le total est recalculé sur les flux réels.",
           "La fraîcheur est évaluée à l'heure de calcul; la publication peut être plus tardive."
         ],
-        "all_scenarios_deep_enough": true,
+        "all_scenarios_deep_enough": false,
         "percentiles": {
           "status": "UNAVAILABLE",
           "reason": "historique non fourni ou insuffisant; aucun percentile calculé"
@@ -888,808 +617,7 @@
         "usable_at_publication": false,
         "publication_warning": "Carnet périmé au moment de la publication; ne pas utiliser comme estimation courante."
       },
-      "trades": [
-        {
-          "time_ms": 1798503523338,
-          "price": 0.001222,
-          "qty": 29842.86,
-          "quote_qty": 36.46797492,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503519339,
-          "price": 0.00122,
-          "qty": 32784.77,
-          "quote_qty": 39.9974194,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503465839,
-          "price": 0.001222,
-          "qty": 23047.85,
-          "quote_qty": 28.1644727,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503460839,
-          "price": 0.001221,
-          "qty": 19578.06,
-          "quote_qty": 23.90481126,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503405338,
-          "price": 0.00122,
-          "qty": 25346.35,
-          "quote_qty": 30.922547,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503404340,
-          "price": 0.001223,
-          "qty": 27321.83,
-          "quote_qty": 33.41459809,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503346839,
-          "price": 0.001222,
-          "qty": 23482.79,
-          "quote_qty": 28.69596938,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503345841,
-          "price": 0.001221,
-          "qty": 25135.85,
-          "quote_qty": 30.69087285,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503291341,
-          "price": 0.001222,
-          "qty": 22505.51,
-          "quote_qty": 27.50173322,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503290339,
-          "price": 0.001221,
-          "qty": 18515.13,
-          "quote_qty": 22.60697373,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503234813,
-          "price": 0.001218,
-          "qty": 27760.9,
-          "quote_qty": 33.8127762,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503234813,
-          "price": 0.001219,
-          "qty": 13416.14,
-          "quote_qty": 16.35427466,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503196339,
-          "price": 0.001223,
-          "qty": 26453.53,
-          "quote_qty": 32.35266719,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503195341,
-          "price": 0.001222,
-          "qty": 20836.07,
-          "quote_qty": 25.46167754,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503137876,
-          "price": 0.001221,
-          "qty": 25991.12,
-          "quote_qty": 31.73515752,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503137339,
-          "price": 0.001223,
-          "qty": 22013.5,
-          "quote_qty": 26.9225105,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503081841,
-          "price": 0.001221,
-          "qty": 18767.47,
-          "quote_qty": 22.91508087,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503080840,
-          "price": 0.001222,
-          "qty": 22217.28,
-          "quote_qty": 27.14951616,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503024907,
-          "price": 0.001219,
-          "qty": 6343.0,
-          "quote_qty": 7.732117,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503024896,
-          "price": 0.001219,
-          "qty": 11556.0,
-          "quote_qty": 14.086764,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798503024859,
-          "price": 0.001224,
-          "qty": 977.2,
-          "quote_qty": 1.1960928,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503010199,
-          "price": 0.001222,
-          "qty": 654.66,
-          "quote_qty": 0.79999452,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798503010157,
-          "price": 0.001222,
-          "qty": 982.0,
-          "quote_qty": 1.200004,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502969339,
-          "price": 0.001211,
-          "qty": 24792.63,
-          "quote_qty": 30.02387493,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502959338,
-          "price": 0.001213,
-          "qty": 23067.83,
-          "quote_qty": 27.98127779,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502909338,
-          "price": 0.001212,
-          "qty": 25813.33,
-          "quote_qty": 31.28575596,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502903839,
-          "price": 0.001213,
-          "qty": 33332.86,
-          "quote_qty": 40.43275918,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502853339,
-          "price": 0.001212,
-          "qty": 29773.68,
-          "quote_qty": 36.08570016,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502848341,
-          "price": 0.001213,
-          "qty": 24817.29,
-          "quote_qty": 30.10337277,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792938,
-          "price": 0.00122,
-          "qty": 11556.0,
-          "quote_qty": 14.09832,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792933,
-          "price": 0.00122,
-          "qty": 9514.01,
-          "quote_qty": 11.6070922,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792933,
-          "price": 0.001219,
-          "qty": 2041.99,
-          "quote_qty": 2.48918581,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792931,
-          "price": 0.001219,
-          "qty": 6343.0,
-          "quote_qty": 7.732117,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792921,
-          "price": 0.001219,
-          "qty": 14727.5,
-          "quote_qty": 17.9528225,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502792476,
-          "price": 0.00122,
-          "qty": 13081.0,
-          "quote_qty": 15.95882,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789495,
-          "price": 0.00122,
-          "qty": 10806.0,
-          "quote_qty": 13.18332,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789482,
-          "price": 0.00122,
-          "qty": 10806.0,
-          "quote_qty": 13.18332,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789473,
-          "price": 0.001221,
-          "qty": 1738.0,
-          "quote_qty": 2.122098,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789468,
-          "price": 0.001221,
-          "qty": 34404.0,
-          "quote_qty": 42.007284,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.001221,
-          "qty": 3763.24,
-          "quote_qty": 4.59491604,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.00122,
-          "qty": 983.61,
-          "quote_qty": 1.2000042,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.00122,
-          "qty": 16488.05,
-          "quote_qty": 20.115421,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.00122,
-          "qty": 1639.34,
-          "quote_qty": 1.9999948,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.001217,
-          "qty": 1643.38,
-          "quote_qty": 1.99999346,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502789461,
-          "price": 0.001217,
-          "qty": 1643.38,
-          "quote_qty": 1.99999346,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502746578,
-          "price": 0.001216,
-          "qty": 11641.0,
-          "quote_qty": 14.155456,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502746578,
-          "price": 0.001216,
-          "qty": 11641.0,
-          "quote_qty": 14.155456,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502723838,
-          "price": 0.001214,
-          "qty": 15277.31,
-          "quote_qty": 18.54665434,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502720341,
-          "price": 0.001213,
-          "qty": 19596.39,
-          "quote_qty": 23.77042107,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502668340,
-          "price": 0.001212,
-          "qty": 24315.28,
-          "quote_qty": 29.47011936,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502664339,
-          "price": 0.001213,
-          "qty": 20201.61,
-          "quote_qty": 24.50455293,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502611339,
-          "price": 0.001215,
-          "qty": 22340.4,
-          "quote_qty": 27.143586,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502607339,
-          "price": 0.001211,
-          "qty": 21067.78,
-          "quote_qty": 25.51308158,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502553339,
-          "price": 0.001212,
-          "qty": 17073.31,
-          "quote_qty": 20.69285172,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502551841,
-          "price": 0.001211,
-          "qty": 14429.49,
-          "quote_qty": 17.47411239,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502497346,
-          "price": 0.001212,
-          "qty": 13573.64,
-          "quote_qty": 16.45125168,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502495339,
-          "price": 0.001213,
-          "qty": 16268.8,
-          "quote_qty": 19.7340544,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439552,
-          "price": 0.001212,
-          "qty": 17937.74,
-          "quote_qty": 21.74054088,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439550,
-          "price": 0.001212,
-          "qty": 30095.0,
-          "quote_qty": 36.47514,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439547,
-          "price": 0.001212,
-          "qty": 967.26,
-          "quote_qty": 1.17231912,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439547,
-          "price": 0.001211,
-          "qty": 18008.74,
-          "quote_qty": 21.80858414,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439543,
-          "price": 0.001211,
-          "qty": 6491.26,
-          "quote_qty": 7.86091586,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502439543,
-          "price": 0.00121,
-          "qty": 18223.74,
-          "quote_qty": 22.0507254,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502436839,
-          "price": 0.001209,
-          "qty": 18000.56,
-          "quote_qty": 21.76267704,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502387339,
-          "price": 0.001208,
-          "qty": 12697.26,
-          "quote_qty": 15.33829008,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502381339,
-          "price": 0.001207,
-          "qty": 13918.83,
-          "quote_qty": 16.80002781,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502330838,
-          "price": 0.001208,
-          "qty": 6775.68,
-          "quote_qty": 8.18502144,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502325339,
-          "price": 0.001206,
-          "qty": 9410.63,
-          "quote_qty": 11.34921978,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502274838,
-          "price": 0.001208,
-          "qty": 7607.92,
-          "quote_qty": 9.19036736,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502265838,
-          "price": 0.001206,
-          "qty": 6788.81,
-          "quote_qty": 8.18730486,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502217840,
-          "price": 0.00121,
-          "qty": 6449.06,
-          "quote_qty": 7.8033626,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502207837,
-          "price": 0.001207,
-          "qty": 6848.15,
-          "quote_qty": 8.26571705,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502159840,
-          "price": 0.001208,
-          "qty": 8564.99,
-          "quote_qty": 10.34650792,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502152342,
-          "price": 0.001206,
-          "qty": 8136.62,
-          "quote_qty": 9.81276372,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502104346,
-          "price": 0.001207,
-          "qty": 11287.63,
-          "quote_qty": 13.62416941,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502096842,
-          "price": 0.001208,
-          "qty": 9324.96,
-          "quote_qty": 11.26455168,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798502048838,
-          "price": 0.001209,
-          "qty": 11292.68,
-          "quote_qty": 13.65285012,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798502040839,
-          "price": 0.001207,
-          "qty": 11152.54,
-          "quote_qty": 13.46111578,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501993339,
-          "price": 0.001208,
-          "qty": 8703.98,
-          "quote_qty": 10.51440784,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501984339,
-          "price": 0.001209,
-          "qty": 10814.14,
-          "quote_qty": 13.07429526,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501931839,
-          "price": 0.001208,
-          "qty": 9803.83,
-          "quote_qty": 11.84302664,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501928839,
-          "price": 0.00121,
-          "qty": 6304.45,
-          "quote_qty": 7.6283845,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501876339,
-          "price": 0.001208,
-          "qty": 7139.63,
-          "quote_qty": 8.62467304,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501873338,
-          "price": 0.001209,
-          "qty": 8700.07,
-          "quote_qty": 10.51838463,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501818838,
-          "price": 0.001208,
-          "qty": 8394.82,
-          "quote_qty": 10.14094256,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501816840,
-          "price": 0.00121,
-          "qty": 7575.71,
-          "quote_qty": 9.1666091,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501763670,
-          "price": 0.001208,
-          "qty": 24441.98,
-          "quote_qty": 29.52591184,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501758839,
-          "price": 0.001209,
-          "qty": 8331.05,
-          "quote_qty": 10.07223945,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501757863,
-          "price": 0.001211,
-          "qty": 8072.53,
-          "quote_qty": 9.77583383,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501702839,
-          "price": 0.001209,
-          "qty": 14871.85,
-          "quote_qty": 17.98006665,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501702340,
-          "price": 0.00121,
-          "qty": 18106.1,
-          "quote_qty": 21.908381,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501646839,
-          "price": 0.001209,
-          "qty": 16506.15,
-          "quote_qty": 19.95593535,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501644840,
-          "price": 0.00121,
-          "qty": 21828.55,
-          "quote_qty": 26.4125455,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501590840,
-          "price": 0.001211,
-          "qty": 20581.89,
-          "quote_qty": 24.92466879,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501588840,
-          "price": 0.00121,
-          "qty": 18050.69,
-          "quote_qty": 21.8413349,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501534838,
-          "price": 0.001208,
-          "qty": 31422.04,
-          "quote_qty": 37.95782432,
-          "side": "buy",
-          "id": null
-        },
-        {
-          "time_ms": 1798501532343,
-          "price": 0.001207,
-          "qty": 32453.17,
-          "quote_qty": 39.17097619,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501477339,
-          "price": 0.001206,
-          "qty": 30017.47,
-          "quote_qty": 36.20106882,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501476843,
-          "price": 0.001207,
-          "qty": 27038.07,
-          "quote_qty": 32.63495049,
-          "side": "sell",
-          "id": null
-        },
-        {
-          "time_ms": 1798501420339,
-          "price": 0.001208,
-          "qty": 23367.8,
-          "quote_qty": 28.2283024,
-          "side": "buy",
-          "id": null
-        }
-      ],
+      "trades": null,
       "candles": {
         "15m": {
           "status": "OK",
@@ -1700,16 +628,8 @@
           "zero_volume_count": 0,
           "contiguous_tail_count": 499,
           "week_anchor_utc": null,
-          "last_closed_at": "2026-12-29T00:15:00.000Z",
+          "last_closed_at": "2026-12-29T00:30:00.000Z",
           "rows": [
-            {
-              "open_time": "2026-12-25T21:15:00.000Z",
-              "open": 0.001343,
-              "high": 0.001345,
-              "low": 0.001342,
-              "close": 0.001345,
-              "volume": 566461.56
-            },
             {
               "open_time": "2026-12-25T21:30:00.000Z",
               "open": 0.001345,
@@ -4101,6 +3021,14 @@
               "low": 0.001208,
               "close": 0.001222,
               "volume": 858915.94
+            },
+            {
+              "open_time": "2026-12-29T00:15:00.000Z",
+              "open": 0.001222,
+              "high": 0.001223,
+              "low": 0.001216,
+              "close": 0.001216,
+              "volume": 487644.58
             }
           ],
           "sufficient_for": {
@@ -12499,52 +11427,52 @@
       },
       "observations": [
         {
-          "observed_at": "2026-12-29T00:19:30.870Z",
-          "observed_at_ms": 1798503570870,
-          "server_time": "2026-12-29T00:19:30.893Z",
-          "clock_skew_ms": 23,
-          "book_sequence": 4310948331,
-          "book_source_time": "2026-12-29T00:19:26.017Z",
-          "book_source_time_ms": 1798503566017,
-          "book_age_ms": 4876,
-          "book_hash": "df397482099850b1",
-          "best_bid": 0.001217,
-          "best_ask": 0.001224,
-          "spread_pct_mid": 0.5735354362966048,
-          "newest_trade_ms": 1798503523338,
-          "newest_trade_age_ms": 47555
+          "observed_at": "2026-12-29T00:33:55.198Z",
+          "observed_at_ms": 1798504435198,
+          "server_time": "2026-12-29T00:33:55.103Z",
+          "clock_skew_ms": -95,
+          "book_sequence": 4310961821,
+          "book_source_time": "2026-12-29T00:33:53.217Z",
+          "book_source_time_ms": 1798504433217,
+          "book_age_ms": 1886,
+          "book_hash": "b9ca5c5e153235e9",
+          "best_bid": 0.001218,
+          "best_ask": 0.001222,
+          "spread_pct_mid": 0.32786885245902436,
+          "newest_trade_ms": 1798504428339,
+          "newest_trade_age_ms": 6764
         },
         {
-          "observed_at": "2026-12-29T00:19:35.085Z",
-          "observed_at_ms": 1798503575085,
-          "server_time": "2026-12-29T00:19:35.106Z",
-          "clock_skew_ms": 21,
-          "book_sequence": 4310948331,
-          "book_source_time": "2026-12-29T00:19:26.017Z",
-          "book_source_time_ms": 1798503566017,
-          "book_age_ms": 9089,
-          "book_hash": "df397482099850b1",
-          "best_bid": 0.001217,
-          "best_ask": 0.001224,
-          "spread_pct_mid": 0.5735354362966048,
-          "newest_trade_ms": 1798503523338,
-          "newest_trade_age_ms": 51768
+          "observed_at": "2026-12-29T00:34:00.129Z",
+          "observed_at_ms": 1798504440129,
+          "server_time": "2026-12-29T00:34:00.135Z",
+          "clock_skew_ms": 6,
+          "book_sequence": 4310961901,
+          "book_source_time": "2026-12-29T00:33:58.217Z",
+          "book_source_time_ms": 1798504438217,
+          "book_age_ms": 1918,
+          "book_hash": "19d14d7f00cfe01f",
+          "best_bid": 0.001218,
+          "best_ask": 0.001222,
+          "spread_pct_mid": 0.32786885245902436,
+          "newest_trade_ms": 1798504428339,
+          "newest_trade_age_ms": 11796
         },
         {
-          "observed_at": "2026-12-29T00:19:39.117Z",
-          "observed_at_ms": 1798503579117,
-          "server_time": "2026-12-29T00:19:39.142Z",
-          "clock_skew_ms": 25,
-          "book_sequence": 4310948333,
-          "book_source_time": "2026-12-29T00:19:38.317Z",
-          "book_source_time_ms": 1798503578317,
-          "book_age_ms": 825,
-          "book_hash": "df397482099850b1",
-          "best_bid": 0.001217,
+          "observed_at": "2026-12-29T00:34:15.910Z",
+          "observed_at_ms": 1798504455910,
+          "server_time": "2026-12-29T00:34:16.119Z",
+          "clock_skew_ms": 209,
+          "book_sequence": 4310962106,
+          "book_source_time": "2026-12-29T00:34:04.917Z",
+          "book_source_time_ms": 1798504444917,
+          "book_age_ms": 11202,
+          "book_hash": "285ea72a13b3a51d",
+          "best_bid": 0.001218,
           "best_ask": 0.001224,
-          "spread_pct_mid": 0.5735354362966048,
-          "newest_trade_ms": 1798503523338,
-          "newest_trade_age_ms": 55804
+          "spread_pct_mid": 0.49140049140050335,
+          "newest_trade_ms": null,
+          "newest_trade_age_ms": null
         }
       ],
       "best_ask_source": "mexc"
@@ -12553,63 +11481,63 @@
       "status": {
         "book": {
           "verdict": "VÉRIFIÉ",
-          "reason": "horodatage source de la dernière passe, âge 1.6s"
+          "reason": "horodatage source de la dernière passe, âge 0.3s"
         },
         "trades": {
           "verdict": "VÉRIFIÉ",
-          "reason": "dernière transaction il y a 18s"
+          "reason": "dernière transaction il y a 267s"
         }
       },
       "quality_diagnostics": {
         "order_book_shape": {
           "status": "VERIFIED",
           "problems": [],
-          "best_bid": 0.001218,
-          "best_ask": 0.001225
+          "best_bid": 0.00122,
+          "best_ask": 0.001223
         }
       },
-      "server_time_utc": "2026-12-29T00:19:56.126Z",
+      "server_time_utc": "2026-12-29T00:34:25.132Z",
       "mid": 0.0012215,
       "best": {
-        "bid": 0.001218,
-        "bid_qty": 46489.0,
-        "ask": 0.001225,
-        "ask_qty": 10400.0,
-        "last": 0.001226,
-        "level1_time_ms": 1798503578041
+        "bid": 0.00122,
+        "bid_qty": 71329.0,
+        "ask": 0.001223,
+        "ask_qty": 15660.0,
+        "last": 0.001219,
+        "level1_time_ms": 1798504197906
       },
       "spread": {
-        "absolute": 7.000000000000062e-06,
-        "pct_mid": 0.5730659025788016,
+        "absolute": 2.9999999999999645e-06,
+        "pct_mid": 0.24559967253376708,
         "mid": 0.0012215
       },
       "spread_passes": {
         "count": 3,
         "valid_count": 3,
         "complete": true,
-        "min_pct": 0.5730659025788016,
-        "median_pct": 0.5730659025788016,
-        "max_pct": 0.6546644844517344,
+        "min_pct": 0.24559967253376708,
+        "median_pct": 0.3276003276003178,
+        "max_pct": 0.408997955010226,
         "passes": [
           {
-            "observed_at": "2026-12-29T00:19:43.859Z",
-            "best_bid": 0.001218,
-            "best_ask": 0.001226,
-            "spread_pct_mid": 0.6546644844517344,
+            "observed_at": "2026-12-29T00:34:18.106Z",
+            "best_bid": 0.00122,
+            "best_ask": 0.001225,
+            "spread_pct_mid": 0.408997955010226,
             "valid": true
           },
           {
-            "observed_at": "2026-12-29T00:19:49.961Z",
-            "best_bid": 0.001218,
-            "best_ask": 0.001225,
-            "spread_pct_mid": 0.5730659025788016,
+            "observed_at": "2026-12-29T00:34:21.609Z",
+            "best_bid": 0.001219,
+            "best_ask": 0.001223,
+            "spread_pct_mid": 0.3276003276003178,
             "valid": true
           },
           {
-            "observed_at": "2026-12-29T00:19:55.966Z",
-            "best_bid": 0.001218,
-            "best_ask": 0.001225,
-            "spread_pct_mid": 0.5730659025788016,
+            "observed_at": "2026-12-29T00:34:25.121Z",
+            "best_bid": 0.00122,
+            "best_ask": 0.001223,
+            "spread_pct_mid": 0.24559967253376708,
             "valid": true
           }
         ]
@@ -12617,32 +11545,32 @@
       "book": {
         "bids": [
           [
-            0.001218,
-            46489.0
+            0.00122,
+            71329.0
           ],
           [
             0.001217,
             4927.0
           ],
           [
+            0.001216,
+            16096.0
+          ],
+          [
             0.001215,
-            226306.0
+            226336.0
           ],
           [
             0.001214,
             5273.0
           ],
           [
-            0.001211,
-            160878.0
+            0.001213,
+            17768.0
           ],
           [
             0.00121,
-            51416.0
-          ],
-          [
-            0.001209,
-            48462.0
+            49600.0
           ],
           [
             0.001207,
@@ -12658,7 +11586,7 @@
           ],
           [
             0.001204,
-            210000.0
+            257819.0
           ],
           [
             0.001203,
@@ -12666,23 +11594,31 @@
           ],
           [
             0.0012,
-            317364.0
+            17364.0
           ],
           [
             0.001199,
-            3868.0
+            213868.0
+          ],
+          [
+            0.001198,
+            10000.0
           ],
           [
             0.001196,
-            4927.0
+            34822.0
           ],
           [
-            0.001192,
-            16086.0
+            0.001195,
+            310000.0
+          ],
+          [
+            0.001194,
+            10000.0
           ],
           [
             0.001191,
-            388633.0
+            278933.0
           ],
           [
             0.00119,
@@ -12690,7 +11626,7 @@
           ],
           [
             0.001189,
-            14927.0
+            466127.0
           ],
           [
             0.001188,
@@ -12698,11 +11634,11 @@
           ],
           [
             0.001187,
-            331700.0
+            184700.0
           ],
           [
             0.001186,
-            36781.0
+            26781.0
           ],
           [
             0.001185,
@@ -12714,7 +11650,7 @@
           ],
           [
             0.001183,
-            129500.0
+            147000.0
           ],
           [
             0.001182,
@@ -12722,19 +11658,15 @@
           ],
           [
             0.001181,
-            459584.0
+            330084.0
           ],
           [
             0.00118,
-            455085.0
+            445085.0
           ],
           [
             0.001179,
             182545.0
-          ],
-          [
-            0.001178,
-            10000.0
           ],
           [
             0.001175,
@@ -12750,11 +11682,11 @@
           ],
           [
             0.001171,
-            252329.0
+            14236.0
           ],
           [
             0.00117,
-            215785.0
+            324582.0
           ],
           [
             0.001169,
@@ -12762,7 +11694,7 @@
           ],
           [
             0.001168,
-            320127.0
+            310127.0
           ],
           [
             0.001167,
@@ -12770,11 +11702,11 @@
           ],
           [
             0.001161,
-            7023.0
+            274034.0
           ],
           [
             0.00116,
-            107136.0
+            374377.0
           ],
           [
             0.001159,
@@ -12782,15 +11714,15 @@
           ],
           [
             0.001158,
-            428435.0
+            160733.0
           ],
           [
             0.001157,
-            367634.0
+            99700.0
           ],
           [
             0.001156,
-            224376.0
+            27476.0
           ],
           [
             0.001155,
@@ -12798,11 +11730,11 @@
           ],
           [
             0.001154,
-            77006.0
+            12006.0
           ],
           [
             0.001153,
-            186035.0
+            65135.0
           ],
           [
             0.001151,
@@ -12811,60 +11743,60 @@
           [
             0.00115,
             31677.0
-          ],
-          [
-            0.001148,
-            1018.0
           ]
         ],
         "asks": [
           [
+            0.001223,
+            15660.0
+          ],
+          [
             0.001225,
-            10400.0
+            5870.0
           ],
           [
             0.001226,
-            33082.0
+            46455.0
           ],
           [
             0.001228,
-            20372.0
+            21372.0
           ],
           [
             0.001229,
-            33061.0
+            17471.0
           ],
           [
             0.00123,
-            55900.0
+            326360.0
           ],
           [
             0.001231,
-            600206.0
+            283206.0
           ],
           [
             0.001232,
-            1916525.0
+            2425025.0
           ],
           [
             0.001233,
-            100000.0
+            7157221.0
           ],
           [
             0.001234,
-            214500.0
+            129500.0
           ],
           [
             0.001235,
-            148372.0
+            1372.0
           ],
           [
             0.001236,
-            7342374.0
+            113580.0
           ],
           [
             0.001237,
-            170188.0
+            108188.0
           ],
           [
             0.001238,
@@ -12872,7 +11804,7 @@
           ],
           [
             0.001239,
-            246516.0
+            146816.0
           ],
           [
             0.00124,
@@ -12888,7 +11820,7 @@
           ],
           [
             0.001245,
-            104627.0
+            4927.0
           ],
           [
             0.001248,
@@ -12900,7 +11832,7 @@
           ],
           [
             0.00125,
-            159148.0
+            196848.0
           ],
           [
             0.001251,
@@ -12932,15 +11864,11 @@
           ],
           [
             0.001262,
-            276500.0
+            199400.0
           ],
           [
             0.001263,
             250473.0
-          ],
-          [
-            0.001265,
-            274508.0
           ],
           [
             0.001266,
@@ -12964,11 +11892,11 @@
           ],
           [
             0.001273,
-            4927.0
+            46028.0
           ],
           [
             0.001274,
-            131272.0
+            281336.0
           ],
           [
             0.001275,
@@ -12984,7 +11912,7 @@
           ],
           [
             0.001284,
-            277872.0
+            148372.0
           ],
           [
             0.001285,
@@ -13023,66 +11951,66 @@
         "ask_levels": 100,
         "depth_usdt_by_band": {
           "0.5%": {
-            "bids": 62.619761,
-            "asks": 53.298532
+            "bids": 112.59027499999999,
+            "asks": 83.29676
           },
           "1%": {
-            "bids": 601.019591,
-            "asks": 3411.0167030000002
+            "bids": 475.558521,
+            "asks": 12693.547113999999
           },
           "2%": {
-            "bids": 1573.874151,
-            "asks": 13654.289553999999
+            "bids": 1351.1665990000001,
+            "asks": 13391.246780999998
           },
           "5%": {
-            "bids": 5800.98753,
-            "asks": 15697.472550999999
+            "bids": 6187.713344,
+            "asks": 15280.505066999998
           }
         },
         "anomalies": []
       },
       "buy_cost_300_usdt": {
         "target_usdt": 300.0,
-        "filled_usdt": 300.0,
+        "filled_usdt": 300.00000000000006,
         "remaining_usdt": 0.0,
         "complete": true,
-        "qty_tel": 244038.13809910638,
-        "avg_price": 0.0012293160500928216,
-        "worst_price": 0.001231,
+        "qty_tel": 244215.45121951224,
+        "avg_price": 0.0012284235026978128,
+        "worst_price": 0.00123,
         "levels_used": 6,
-        "best_price": 0.001225,
-        "slippage_vs_best_ask_pct": 0.35233061982218317,
+        "best_price": 0.001223,
+        "slippage_vs_best_ask_pct": 0.4434589286846258,
         "fees": "EXCLUDED_NOT_VERIFIED"
       },
       "liquidity_cost": {
         "schema_version": 1,
         "read_only": true,
         "orders_sent": 0,
-        "calculated_at_utc": "2026-12-29T00:20:01.735Z",
+        "calculated_at_utc": "2026-12-29T00:34:25.981Z",
         "transport_reason": null,
         "book": {
-          "source_time": "2026-12-29T00:19:54.501Z",
-          "source_time_ms": 1798503594501,
-          "age_at_calculation_ms": 7234,
-          "age_at_calculation_seconds": 7.234,
+          "source_time": "2026-12-29T00:34:24.866Z",
+          "source_time_ms": 1798504464866,
+          "age_at_calculation_ms": 1115,
+          "age_at_calculation_seconds": 1.115,
           "max_age_seconds": 10.0,
           "fresh": true,
           "verdict": "VÉRIFIÉ",
           "anomalies": [],
           "shape_problems": [],
-          "age_at_publication_ms": 7235,
+          "age_at_publication_ms": 1115,
           "fresh_at_publication": true
         },
         "initial_spread": {
-          "absolute": 7.000000000000062e-06,
-          "pct_mid": 0.5730659025788016,
+          "absolute": 2.9999999999999645e-06,
+          "pct_mid": 0.24559967253376708,
           "mid": 0.0012215
         },
         "depth_usdt_by_band": {
-          "bids_0_5pct": 62.619761,
-          "asks_0_5pct": 53.298532,
-          "bids_1pct": 601.019591,
-          "asks_1pct": 3411.0167030000002
+          "bids_0_5pct": 112.59027499999999,
+          "asks_0_5pct": 83.29676,
+          "bids_1pct": 475.558521,
+          "asks_1pct": 12693.547113999999
         },
         "default_amounts_usdt": [
           50.0,
@@ -13104,37 +12032,37 @@
         "scenarios": [
           {
             "amount_usdt": 50.0,
-            "initial_spread_pct": 0.5730659025788016,
+            "initial_spread_pct": 0.24559967253376708,
             "buy": {
               "target_usdt": 50.0,
               "filled_usdt": 50.0,
               "remaining_usdt": 0.0,
               "complete": true,
-              "qty_tel": 40791.51712887439,
-              "avg_price": 0.0012257450450306336,
+              "qty_tel": 40826.141924959215,
+              "avg_price": 0.00122470548630098,
               "worst_price": 0.001226,
-              "levels_used": 2,
-              "best_price": 0.001225,
-              "slippage_vs_best_ask_pct": 0.06082000250071662,
+              "levels_used": 3,
+              "best_price": 0.001223,
+              "slippage_vs_best_ask_pct": 0.13945104668684483,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "sell": {
-              "target_qty_tel": 40791.51712887439,
-              "filled_qty_tel": 40791.51712887439,
+              "target_qty_tel": 40826.141924959215,
+              "filled_qty_tel": 40826.141924959215,
               "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 49.684067862969,
+              "proceeds_usdt": 49.80789314845024,
               "complete": true,
-              "avg_price": 0.001218,
-              "worst_price": 0.001218,
+              "avg_price": 0.00122,
+              "worst_price": 0.00122,
               "levels_used": 1,
-              "best_price": 0.001218,
+              "best_price": 0.00122,
               "slippage_vs_best_bid_pct": 0.0,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "round_trip": {
-              "cost_usdt": 0.3159321370309982,
-              "cost_pct": 0.6318642740619964,
-              "return_pct": -0.6318642740619964,
+              "cost_usdt": 0.19210685154975948,
+              "cost_pct": 0.38421370309951897,
+              "return_pct": -0.38421370309951897,
               "fees_verified": false,
               "fees_pct_per_side": null,
               "fees_usdt": null,
@@ -13158,37 +12086,37 @@
           },
           {
             "amount_usdt": 100.0,
-            "initial_spread_pct": 0.5730659025788016,
+            "initial_spread_pct": 0.24559967253376708,
             "buy": {
               "target_usdt": 100.0,
               "filled_usdt": 100.0,
               "remaining_usdt": 0.0,
               "complete": true,
-              "qty_tel": 81498.14320585842,
-              "avg_price": 0.0012270218199622932,
-              "worst_price": 0.001229,
+              "qty_tel": 81586.98697068404,
+              "avg_price": 0.0012256856603361532,
+              "worst_price": 0.001228,
               "levels_used": 4,
-              "best_price": 0.001225,
-              "slippage_vs_best_ask_pct": 0.16504652753412952,
+              "best_price": 0.001223,
+              "slippage_vs_best_ask_pct": 0.2195961027108062,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "sell": {
-              "target_qty_tel": 81498.14320585842,
-              "filled_qty_tel": 81498.14320585842,
+              "target_qty_tel": 81586.98697068404,
+              "filled_qty_tel": 81586.98697068404,
               "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 99.16956499511798,
+              "proceeds_usdt": 99.5000191563518,
               "complete": true,
-              "avg_price": 0.001216832201251786,
-              "worst_price": 0.001215,
+              "avg_price": 0.0012195574668311295,
+              "worst_price": 0.001216,
               "levels_used": 3,
-              "best_price": 0.001218,
-              "slippage_vs_best_bid_pct": 0.09587838655286118,
+              "best_price": 0.00122,
+              "slippage_vs_best_bid_pct": 0.03627321056314248,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "round_trip": {
-              "cost_usdt": 0.8304350048820197,
-              "cost_pct": 0.8304350048820196,
-              "return_pct": -0.8304350048820196,
+              "cost_usdt": 0.4999808436482027,
+              "cost_pct": 0.4999808436482027,
+              "return_pct": -0.4999808436482027,
               "fees_verified": false,
               "fees_pct_per_side": null,
               "fees_usdt": null,
@@ -13212,37 +12140,37 @@
           },
           {
             "amount_usdt": 300.0,
-            "initial_spread_pct": 0.5730659025788016,
+            "initial_spread_pct": 0.24559967253376708,
             "buy": {
               "target_usdt": 300.0,
-              "filled_usdt": 300.0,
+              "filled_usdt": 300.00000000000006,
               "remaining_usdt": 0.0,
               "complete": true,
-              "qty_tel": 244038.13809910638,
-              "avg_price": 0.0012293160500928216,
-              "worst_price": 0.001231,
+              "qty_tel": 244215.45121951224,
+              "avg_price": 0.0012284235026978128,
+              "worst_price": 0.00123,
               "levels_used": 6,
-              "best_price": 0.001225,
-              "slippage_vs_best_ask_pct": 0.35233061982218317,
+              "best_price": 0.001223,
+              "slippage_vs_best_ask_pct": 0.4434589286846258,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "sell": {
-              "target_qty_tel": 244038.13809910638,
-              "filled_qty_tel": 244038.13809910638,
+              "target_qty_tel": 244215.45121951224,
+              "filled_qty_tel": 244215.45121951224,
               "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 296.65565879041424,
+              "proceeds_usdt": 297.1043682317074,
               "complete": true,
-              "avg_price": 0.001215611875673053,
+              "avg_price": 0.0012165666289667156,
               "worst_price": 0.001215,
-              "levels_used": 3,
-              "best_price": 0.001218,
-              "slippage_vs_best_bid_pct": 0.19606932076738914,
+              "levels_used": 4,
+              "best_price": 0.00122,
+              "slippage_vs_best_bid_pct": 0.2814238551872461,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "round_trip": {
-              "cost_usdt": 3.344341209585764,
-              "cost_pct": 1.1147804031952546,
-              "return_pct": -1.1147804031952546,
+              "cost_usdt": 2.8956317682926738,
+              "cost_pct": 0.9652105894308911,
+              "return_pct": -0.9652105894308911,
               "fees_verified": false,
               "fees_pct_per_side": null,
               "fees_usdt": null,
@@ -13266,37 +12194,37 @@
           },
           {
             "amount_usdt": 500.0,
-            "initial_spread_pct": 0.5730659025788016,
+            "initial_spread_pct": 0.24559967253376708,
             "buy": {
               "target_usdt": 500.0,
-              "filled_usdt": 499.99999999999994,
+              "filled_usdt": 500.00000000000006,
               "remaining_usdt": 0.0,
               "complete": true,
-              "qty_tel": 406507.675060926,
-              "avg_price": 0.0012299890768976542,
-              "worst_price": 0.001231,
+              "qty_tel": 406817.0772357724,
+              "avg_price": 0.0012290536164248167,
+              "worst_price": 0.00123,
               "levels_used": 6,
-              "best_price": 0.001225,
-              "slippage_vs_best_ask_pct": 0.4072715834819718,
+              "best_price": 0.001223,
+              "slippage_vs_best_ask_pct": 0.4949809014568096,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "sell": {
-              "target_qty_tel": 406507.675060926,
-              "filled_qty_tel": 406507.675060926,
+              "target_qty_tel": 406817.0772357724,
+              "filled_qty_tel": 406817.0772357724,
               "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 493.5568224987814,
+              "proceeds_usdt": 494.2502611463416,
               "complete": true,
-              "avg_price": 0.0012141390010036311,
-              "worst_price": 0.001211,
-              "levels_used": 5,
-              "best_price": 0.001218,
-              "slippage_vs_best_bid_pct": 0.3169949914916925,
+              "avg_price": 0.0012149201417616423,
+              "worst_price": 0.001206,
+              "levels_used": 9,
+              "best_price": 0.00122,
+              "slippage_vs_best_bid_pct": 0.41638182281620306,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "round_trip": {
-              "cost_usdt": 6.443177501218543,
-              "cost_pct": 1.2886355002437087,
-              "return_pct": -1.2886355002437087,
+              "cost_usdt": 5.749738853658471,
+              "cost_pct": 1.149947770731694,
+              "return_pct": -1.149947770731694,
               "fees_verified": false,
               "fees_pct_per_side": null,
               "fees_usdt": null,
@@ -13320,37 +12248,37 @@
           },
           {
             "amount_usdt": 1000.0,
-            "initial_spread_pct": 0.5730659025788016,
+            "initial_spread_pct": 0.24559967253376708,
             "buy": {
               "target_usdt": 1000.0,
-              "filled_usdt": 1000.0000000000001,
+              "filled_usdt": 999.9999999999999,
               "remaining_usdt": 0.0,
               "complete": true,
-              "qty_tel": 812633.0917207792,
-              "avg_price": 0.0012305676573943906,
+              "qty_tel": 812933.9180194804,
+              "avg_price": 0.0012301122856778585,
               "worst_price": 0.001232,
-              "levels_used": 7,
-              "best_price": 0.001225,
-              "slippage_vs_best_ask_pct": 0.45450264444004684,
+              "levels_used": 8,
+              "best_price": 0.001223,
+              "slippage_vs_best_ask_pct": 0.5815442091462453,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "sell": {
-              "target_qty_tel": 812633.0917207792,
-              "filled_qty_tel": 812633.0917207792,
+              "target_qty_tel": 812933.9180194804,
+              "filled_qty_tel": 812933.9180194804,
               "remaining_qty_tel": 0.0,
-              "proceeds_usdt": 983.4289803400974,
+              "proceeds_usdt": 983.150731377435,
               "complete": true,
-              "avg_price": 0.0012101758965508676,
+              "avg_price": 0.001209385793340555,
               "worst_price": 0.001203,
               "levels_used": 12,
-              "best_price": 0.001218,
-              "slippage_vs_best_bid_pct": 0.6423730253803162,
+              "best_price": 0.00122,
+              "slippage_vs_best_bid_pct": 0.8700169392987678,
               "fees": "EXCLUDED_NOT_VERIFIED"
             },
             "round_trip": {
-              "cost_usdt": 16.57101965990273,
-              "cost_pct": 1.6571019659902728,
-              "return_pct": -1.6571019659902728,
+              "cost_usdt": 16.849268622564864,
+              "cost_pct": 1.6849268622564866,
+              "return_pct": -1.6849268622564866,
               "fees_verified": false,
               "fees_pct_per_side": null,
               "fees_usdt": null,
@@ -13399,6 +12327,14 @@
         "usable_at_publication": true
       },
       "trades": [
+        {
+          "time_ms": 1798504197906,
+          "price": 0.001219,
+          "qty": 9812.0,
+          "quote_qty": null,
+          "side": "sell",
+          "id": "11286884882853888"
+        },
         {
           "time_ms": 1798503578041,
           "price": 0.001226,
@@ -14121,14 +13057,6 @@
         },
         {
           "time_ms": 1798502439517,
-          "price": 0.001223,
-          "qty": 10000.0,
-          "quote_qty": null,
-          "side": "buy",
-          "id": "11286012730552342"
-        },
-        {
-          "time_ms": 1798502439517,
           "price": 0.001224,
           "qty": 2477.0,
           "quote_qty": null,
@@ -14203,23 +13131,15 @@
       "candles": {
         "15m": {
           "status": "PARTIEL",
-          "count_received": 500,
+          "count_received": 499,
           "closed_count": 499,
           "duplicates_dropped": 0,
           "gaps": [],
           "zero_volume_count": 73,
           "contiguous_tail_count": 499,
           "week_anchor_utc": null,
-          "last_closed_at": "2026-12-29T00:15:00.000Z",
+          "last_closed_at": "2026-12-29T00:30:00.000Z",
           "rows": [
-            {
-              "open_time": "2026-12-25T21:15:00.000Z",
-              "open": 0.001361,
-              "high": 0.001371,
-              "low": 0.001361,
-              "close": 0.001371,
-              "volume": 50800.0
-            },
             {
               "open_time": "2026-12-25T21:30:00.000Z",
               "open": 0.001374,
@@ -16611,6 +15531,14 @@
               "low": 0.001214,
               "close": 0.001226,
               "volume": 2568352.0
+            },
+            {
+              "open_time": "2026-12-29T00:15:00.000Z",
+              "open": 0.001218,
+              "high": 0.001226,
+              "low": 0.001218,
+              "close": 0.001219,
+              "volume": 22473.0
             }
           ],
           "sufficient_for": {
@@ -27068,66 +25996,66 @@
       },
       "observations": [
         {
-          "observed_at": "2026-12-29T00:19:43.859Z",
-          "observed_at_ms": 1798503583859,
-          "server_time": "2026-12-29T00:19:44.150Z",
-          "clock_skew_ms": 291,
-          "book_sequence": "6287064553",
-          "book_source_time": "2026-12-29T00:19:42.014Z",
-          "book_source_time_ms": 1798503582014,
-          "book_age_ms": 2136,
-          "book_hash": "c11321c621adf96d",
-          "best_bid": 0.001218,
-          "best_ask": 0.001226,
-          "spread_pct_mid": 0.6546644844517344,
-          "newest_trade_ms": 1798503578041,
-          "newest_trade_age_ms": 6109
+          "observed_at": "2026-12-29T00:34:18.106Z",
+          "observed_at_ms": 1798504458106,
+          "server_time": "2026-12-29T00:34:18.113Z",
+          "clock_skew_ms": 7,
+          "book_sequence": "6287070131",
+          "book_source_time": "2026-12-29T00:34:17.857Z",
+          "book_source_time_ms": 1798504457857,
+          "book_age_ms": 256,
+          "book_hash": "5586bc0ba28a086f",
+          "best_bid": 0.00122,
+          "best_ask": 0.001225,
+          "spread_pct_mid": 0.408997955010226,
+          "newest_trade_ms": 1798504197906,
+          "newest_trade_age_ms": 260207
         },
         {
-          "observed_at": "2026-12-29T00:19:49.961Z",
-          "observed_at_ms": 1798503589961,
-          "server_time": "2026-12-29T00:19:50.113Z",
-          "clock_skew_ms": 152,
-          "book_sequence": "6287064583",
-          "book_source_time": "2026-12-29T00:19:48.640Z",
-          "book_source_time_ms": 1798503588640,
-          "book_age_ms": 1473,
-          "book_hash": "f1685b650a69d85a",
-          "best_bid": 0.001218,
-          "best_ask": 0.001225,
-          "spread_pct_mid": 0.5730659025788016,
-          "newest_trade_ms": 1798503578041,
-          "newest_trade_age_ms": 12072
+          "observed_at": "2026-12-29T00:34:21.609Z",
+          "observed_at_ms": 1798504461609,
+          "server_time": "2026-12-29T00:34:21.618Z",
+          "clock_skew_ms": 9,
+          "book_sequence": "6287070162",
+          "book_source_time": "2026-12-29T00:34:21.363Z",
+          "book_source_time_ms": 1798504461363,
+          "book_age_ms": 255,
+          "book_hash": "1f1fd1f9d688e89f",
+          "best_bid": 0.001219,
+          "best_ask": 0.001223,
+          "spread_pct_mid": 0.3276003276003178,
+          "newest_trade_ms": 1798504197906,
+          "newest_trade_age_ms": 263712
         },
         {
-          "observed_at": "2026-12-29T00:19:55.966Z",
-          "observed_at_ms": 1798503595966,
-          "server_time": "2026-12-29T00:19:56.126Z",
-          "clock_skew_ms": 160,
-          "book_sequence": "6287064594",
-          "book_source_time": "2026-12-29T00:19:54.501Z",
-          "book_source_time_ms": 1798503594501,
-          "book_age_ms": 1625,
-          "book_hash": "796aadb43f43dbc0",
-          "best_bid": 0.001218,
-          "best_ask": 0.001225,
-          "spread_pct_mid": 0.5730659025788016,
-          "newest_trade_ms": 1798503578041,
-          "newest_trade_age_ms": 18085
+          "observed_at": "2026-12-29T00:34:25.121Z",
+          "observed_at_ms": 1798504465121,
+          "server_time": "2026-12-29T00:34:25.132Z",
+          "clock_skew_ms": 11,
+          "book_sequence": "6287070227",
+          "book_source_time": "2026-12-29T00:34:24.866Z",
+          "book_source_time_ms": 1798504464866,
+          "book_age_ms": 266,
+          "book_hash": "ca2bcbb7c6eb41f1",
+          "best_bid": 0.00122,
+          "best_ask": 0.001223,
+          "spread_pct_mid": 0.24559967253376708,
+          "newest_trade_ms": 1798504197906,
+          "newest_trade_age_ms": 267226
         }
       ],
       "best_ask_source": "kucoin"
     }
   },
   "cross_check": {
-    "mid_mexc": 0.0012205,
+    "mid_mexc": 0.0012209999999999999,
     "mid_kucoin": 0.0012215,
-    "divergence_bps": -8.186655751124977,
+    "divergence_bps": -4.093327875563376,
     "divergence_basis": "mid",
-    "divergence_mid_pct": -0.08186655751124977,
-    "last_mexc": 0.001222,
-    "last_kucoin": 0.001226,
-    "last_price_divergence_pct": 0.326797385620923,
+    "divergence_mid_pct": -0.04093327875563376,
+    "last_mexc": null,
+    "last_kucoin": 0.001219,
+    "last_price_divergence_pct": null,
     "definitions": {
       "divergence_bps": "écart signé entre les mid(s) (MEXC - KuCoin), en points de base",
       "divergence_mid_pct": "écart signé entre les mid(s), en pourcentage",
@@ -27146,8 +26074,8 @@
       "matching_fields": [],
       "note": "Aucune identité complète suspecte détectée sur les champs comparables."
     },
-    "both_books_usable": true,
-    "independent_confirmation": "OUI"
+    "both_books_usable": false,
+    "independent_confirmation": "NON ÉTABLIE"
   },
   "request_log": [
     {
@@ -27156,17 +26084,17 @@
       "params": {
         "symbol": "TELUSDT"
       },
-      "t_request_utc": "2026-12-29T00:19:29.866Z",
-      "t_request_paris": "2026-12-29T01:19:29+01:00",
+      "t_request_utc": "2026-12-29T00:33:52.905Z",
+      "t_request_paris": "2026-12-29T01:33:52+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 463,
-      "t_response_utc": "2026-12-29T00:19:30.329Z",
-      "bytes": 102,
-      "body_sha256_16": "402f289a0c152d82",
+      "latency_ms": 1288,
+      "t_response_utc": "2026-12-29T00:33:54.193Z",
+      "bytes": 104,
+      "body_sha256_16": "870002cbc0517832",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:30 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:54 GMT",
         "X-Cache": "Miss from child, Miss from parent"
       }
     },
@@ -27177,17 +26105,17 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:30.330Z",
-      "t_request_paris": "2026-12-29T01:19:30+01:00",
+      "t_request_utc": "2026-12-29T00:33:54.193Z",
+      "t_request_paris": "2026-12-29T01:33:54+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 227,
-      "t_response_utc": "2026-12-29T00:19:30.557Z",
-      "bytes": 4098,
-      "body_sha256_16": "59cc472ca00d8d33",
+      "latency_ms": 506,
+      "t_response_utc": "2026-12-29T00:33:54.699Z",
+      "bytes": 4097,
+      "body_sha256_16": "781006d2a5d73617",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:30 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:54 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27198,17 +26126,17 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:30.557Z",
-      "t_request_paris": "2026-12-29T01:19:30+01:00",
+      "t_request_utc": "2026-12-29T00:33:54.699Z",
+      "t_request_paris": "2026-12-29T01:33:54+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 218,
-      "t_response_utc": "2026-12-29T00:19:30.775Z",
-      "bytes": 16382,
-      "body_sha256_16": "2836c15af6f1f757",
+      "latency_ms": 229,
+      "t_response_utc": "2026-12-29T00:33:54.928Z",
+      "bytes": 16364,
+      "body_sha256_16": "fb1e445180231d5b",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:30 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:54 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27216,17 +26144,17 @@
       "source": "mexc",
       "endpoint": "/api/v3/time",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:30.775Z",
-      "t_request_paris": "2026-12-29T01:19:30+01:00",
+      "t_request_utc": "2026-12-29T00:33:54.928Z",
+      "t_request_paris": "2026-12-29T01:33:54+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 191,
-      "t_response_utc": "2026-12-29T00:19:30.966Z",
+      "latency_ms": 540,
+      "t_response_utc": "2026-12-29T00:33:55.468Z",
       "bytes": 28,
-      "body_sha256_16": "5daa113a8889ee16",
+      "body_sha256_16": "fe1213e3b0c3c184",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:30 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:55 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27236,17 +26164,17 @@
       "params": {
         "symbol": "TELUSDT"
       },
-      "t_request_utc": "2026-12-29T00:19:33.967Z",
-      "t_request_paris": "2026-12-29T01:19:33+01:00",
+      "t_request_utc": "2026-12-29T00:33:58.468Z",
+      "t_request_paris": "2026-12-29T01:33:58+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 566,
-      "t_response_utc": "2026-12-29T00:19:34.533Z",
-      "bytes": 102,
-      "body_sha256_16": "402f289a0c152d82",
+      "latency_ms": 298,
+      "t_response_utc": "2026-12-29T00:33:58.766Z",
+      "bytes": 104,
+      "body_sha256_16": "870002cbc0517832",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:34 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:58 GMT",
         "X-Cache": "Miss from child, Miss from parent"
       }
     },
@@ -27257,17 +26185,17 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:34.533Z",
-      "t_request_paris": "2026-12-29T01:19:34+01:00",
+      "t_request_utc": "2026-12-29T00:33:58.766Z",
+      "t_request_paris": "2026-12-29T01:33:58+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 220,
-      "t_response_utc": "2026-12-29T00:19:34.753Z",
-      "bytes": 4098,
-      "body_sha256_16": "59cc472ca00d8d33",
+      "latency_ms": 649,
+      "t_response_utc": "2026-12-29T00:33:59.415Z",
+      "bytes": 4102,
+      "body_sha256_16": "7baf9efe94a55a85",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:34 GMT",
+        "Date": "Tue, 29 Dec 2026 00:33:59 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27278,17 +26206,17 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:34.753Z",
-      "t_request_paris": "2026-12-29T01:19:34+01:00",
+      "t_request_utc": "2026-12-29T00:33:59.415Z",
+      "t_request_paris": "2026-12-29T01:33:59+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 242,
-      "t_response_utc": "2026-12-29T00:19:34.995Z",
-      "bytes": 16382,
-      "body_sha256_16": "2836c15af6f1f757",
+      "latency_ms": 635,
+      "t_response_utc": "2026-12-29T00:34:00.050Z",
+      "bytes": 16364,
+      "body_sha256_16": "fb1e445180231d5b",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:34 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:00 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27296,17 +26224,17 @@
       "source": "mexc",
       "endpoint": "/api/v3/time",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:34.995Z",
-      "t_request_paris": "2026-12-29T01:19:34+01:00",
+      "t_request_utc": "2026-12-29T00:34:00.051Z",
+      "t_request_paris": "2026-12-29T01:34:00+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 181,
-      "t_response_utc": "2026-12-29T00:19:35.176Z",
+      "latency_ms": 156,
+      "t_response_utc": "2026-12-29T00:34:00.207Z",
       "bytes": 28,
-      "body_sha256_16": "0e95a5cc47c86bf6",
+      "body_sha256_16": "411931115c6f082d",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:35 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:00 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27316,18 +26244,18 @@
       "params": {
         "symbol": "TELUSDT"
       },
-      "t_request_utc": "2026-12-29T00:19:38.176Z",
-      "t_request_paris": "2026-12-29T01:19:38+01:00",
+      "t_request_utc": "2026-12-29T00:34:03.207Z",
+      "t_request_paris": "2026-12-29T01:34:03+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 394,
-      "t_response_utc": "2026-12-29T00:19:38.570Z",
+      "latency_ms": 2039,
+      "t_response_utc": "2026-12-29T00:34:05.246Z",
       "bytes": 102,
-      "body_sha256_16": "402f289a0c152d82",
+      "body_sha256_16": "dccfbe85bc016564",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:38 GMT",
-        "X-Cache": "Miss from child, Miss from parent"
+        "Date": "Tue, 29 Dec 2026 00:34:05 GMT",
+        "X-Cache": "Miss from child"
       }
     },
     {
@@ -27337,17 +26265,17 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:38.571Z",
-      "t_request_paris": "2026-12-29T01:19:38+01:00",
+      "t_request_utc": "2026-12-29T00:34:05.246Z",
+      "t_request_paris": "2026-12-29T01:34:05+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 221,
-      "t_response_utc": "2026-12-29T00:19:38.792Z",
+      "latency_ms": 186,
+      "t_response_utc": "2026-12-29T00:34:05.432Z",
       "bytes": 4098,
-      "body_sha256_16": "8993af500f3332c6",
+      "body_sha256_16": "f9ea73ce2a8c2e30",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:38 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:05 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27358,35 +26286,28 @@
         "symbol": "TELUSDT",
         "limit": 100
       },
-      "t_request_utc": "2026-12-29T00:19:38.792Z",
-      "t_request_paris": "2026-12-29T01:19:38+01:00",
-      "http_status": 200,
-      "error": null,
-      "latency_ms": 217,
-      "t_response_utc": "2026-12-29T00:19:39.009Z",
-      "bytes": 16382,
-      "body_sha256_16": "2836c15af6f1f757",
-      "cache_headers": {
-        "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:39 GMT",
-        "X-Cache": "NotCacheable from child"
-      }
+      "t_request_utc": "2026-12-29T00:34:05.432Z",
+      "t_request_paris": "2026-12-29T01:34:05+01:00",
+      "http_status": null,
+      "error": "TIMEOUT",
+      "error_detail": "<urlopen error _ssl.c:994: The handshake operation timed out>",
+      "latency_ms": 10019
     },
     {
       "source": "mexc",
       "endpoint": "/api/v3/time",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:39.009Z",
-      "t_request_paris": "2026-12-29T01:19:39+01:00",
+      "t_request_utc": "2026-12-29T00:34:15.451Z",
+      "t_request_paris": "2026-12-29T01:34:15+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 215,
-      "t_response_utc": "2026-12-29T00:19:39.224Z",
+      "latency_ms": 919,
+      "t_response_utc": "2026-12-29T00:34:16.370Z",
       "bytes": 28,
-      "body_sha256_16": "371dd22e159c9d05",
+      "body_sha256_16": "96681911501ab22d",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:39 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:16 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27398,17 +26319,17 @@
         "interval": "15m",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:39.225Z",
-      "t_request_paris": "2026-12-29T01:19:39+01:00",
+      "t_request_utc": "2026-12-29T00:34:16.371Z",
+      "t_request_paris": "2026-12-29T01:34:16+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 242,
-      "t_response_utc": "2026-12-29T00:19:39.467Z",
-      "bytes": 49332,
-      "body_sha256_16": "b5bcd88bae56abeb",
+      "latency_ms": 148,
+      "t_response_utc": "2026-12-29T00:34:16.519Z",
+      "bytes": 49333,
+      "body_sha256_16": "801cffcd5cb6c795",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:39 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:16 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27420,17 +26341,17 @@
         "interval": "60m",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:39.470Z",
-      "t_request_paris": "2026-12-29T01:19:39+01:00",
+      "t_request_utc": "2026-12-29T00:34:16.521Z",
+      "t_request_paris": "2026-12-29T01:34:16+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 189,
-      "t_response_utc": "2026-12-29T00:19:39.659Z",
-      "bytes": 50167,
-      "body_sha256_16": "bb821fc0f6e96826",
+      "latency_ms": 168,
+      "t_response_utc": "2026-12-29T00:34:16.689Z",
+      "bytes": 50168,
+      "body_sha256_16": "c03f25ee90e189d4",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:39 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:16 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27442,17 +26363,17 @@
         "interval": "4h",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:39.662Z",
-      "t_request_paris": "2026-12-29T01:19:39+01:00",
+      "t_request_utc": "2026-12-29T00:34:16.691Z",
+      "t_request_paris": "2026-12-29T01:34:16+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 209,
-      "t_response_utc": "2026-12-29T00:19:39.871Z",
-      "bytes": 50776,
-      "body_sha256_16": "ced524f4babcfad4",
+      "latency_ms": 361,
+      "t_response_utc": "2026-12-29T00:34:17.052Z",
+      "bytes": 50777,
+      "body_sha256_16": "e62ca9831853e5e4",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:39 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27464,17 +26385,17 @@
         "interval": "1d",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:39.874Z",
-      "t_request_paris": "2026-12-29T01:19:39+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.054Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 244,
-      "t_response_utc": "2026-12-29T00:19:40.118Z",
-      "bytes": 51389,
-      "body_sha256_16": "c95d753021bd7738",
+      "latency_ms": 166,
+      "t_response_utc": "2026-12-29T00:34:17.220Z",
+      "bytes": 51391,
+      "body_sha256_16": "46713d43bbc3f082",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:40 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27486,17 +26407,17 @@
         "interval": "1W",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:40.121Z",
-      "t_request_paris": "2026-12-29T01:19:40+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.222Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 196,
-      "t_response_utc": "2026-12-29T00:19:40.317Z",
-      "bytes": 11557,
-      "body_sha256_16": "32150f521e802c22",
+      "latency_ms": 139,
+      "t_response_utc": "2026-12-29T00:34:17.361Z",
+      "bytes": 11558,
+      "body_sha256_16": "59f52666fd984c69",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:40 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27508,17 +26429,17 @@
         "interval": "1M",
         "limit": 500
       },
-      "t_request_utc": "2026-12-29T00:19:40.319Z",
-      "t_request_paris": "2026-12-29T01:19:40+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.361Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 176,
-      "t_response_utc": "2026-12-29T00:19:40.495Z",
-      "bytes": 2736,
-      "body_sha256_16": "7698ac9c417d8e59",
+      "latency_ms": 296,
+      "t_response_utc": "2026-12-29T00:34:17.657Z",
+      "bytes": 2737,
+      "body_sha256_16": "3cfcf241a8fd72ef",
       "cache_headers": {
         "Cache-Control": "max-age=0, no-cache, no-store",
-        "Date": "Tue, 29 Dec 2026 00:19:40 GMT",
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
         "X-Cache": "NotCacheable from child"
       }
     },
@@ -27528,17 +26449,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:40.496Z",
-      "t_request_paris": "2026-12-29T01:19:40+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.658Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 1003,
-      "t_response_utc": "2026-12-29T00:19:41.499Z",
-      "bytes": 191,
-      "body_sha256_16": "36923148d7db39d2",
+      "latency_ms": 125,
+      "t_response_utc": "2026-12-29T00:34:17.783Z",
+      "bytes": 188,
+      "body_sha256_16": "92a801b3ef90cf88",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:40 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27547,17 +26468,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:41.499Z",
-      "t_request_paris": "2026-12-29T01:19:41+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.783Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 728,
-      "t_response_utc": "2026-12-29T00:19:42.227Z",
-      "bytes": 4266,
-      "body_sha256_16": "8c887f150fa732f6",
+      "latency_ms": 123,
+      "t_response_utc": "2026-12-29T00:34:17.906Z",
+      "bytes": 4258,
+      "body_sha256_16": "b640221969bcaab0",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:41 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27566,34 +26487,35 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:42.227Z",
-      "t_request_paris": "2026-12-29T01:19:42+01:00",
+      "t_request_utc": "2026-12-29T00:34:17.906Z",
+      "t_request_paris": "2026-12-29T01:34:17+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 1127,
-      "t_response_utc": "2026-12-29T00:19:43.354Z",
+      "latency_ms": 138,
+      "t_response_utc": "2026-12-29T00:34:18.044Z",
       "bytes": 13704,
-      "body_sha256_16": "ced5e4e9a9841a37",
+      "body_sha256_16": "a60bad2406580b66",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:42 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:17 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
       "source": "kucoin",
       "endpoint": "/api/v1/timestamp",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:43.354Z",
-      "t_request_paris": "2026-12-29T01:19:43+01:00",
+      "t_request_utc": "2026-12-29T00:34:18.044Z",
+      "t_request_paris": "2026-12-29T01:34:18+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 1010,
-      "t_response_utc": "2026-12-29T00:19:44.364Z",
+      "latency_ms": 125,
+      "t_response_utc": "2026-12-29T00:34:18.169Z",
       "bytes": 38,
-      "body_sha256_16": "2212c5a0fa442afe",
+      "body_sha256_16": "08e8e1989613cce2",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:43 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:18 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27602,17 +26524,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:47.364Z",
-      "t_request_paris": "2026-12-29T01:19:47+01:00",
+      "t_request_utc": "2026-12-29T00:34:21.169Z",
+      "t_request_paris": "2026-12-29T01:34:21+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 761,
-      "t_response_utc": "2026-12-29T00:19:48.125Z",
-      "bytes": 191,
-      "body_sha256_16": "0b78f9deea657ef0",
+      "latency_ms": 122,
+      "t_response_utc": "2026-12-29T00:34:21.291Z",
+      "bytes": 190,
+      "body_sha256_16": "176ebe1cf0b3224c",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:47 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:21 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27621,17 +26543,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:48.125Z",
-      "t_request_paris": "2026-12-29T01:19:48+01:00",
+      "t_request_utc": "2026-12-29T00:34:21.291Z",
+      "t_request_paris": "2026-12-29T01:34:21+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 732,
-      "t_response_utc": "2026-12-29T00:19:48.857Z",
-      "bytes": 4266,
-      "body_sha256_16": "b8909e9056facf04",
+      "latency_ms": 123,
+      "t_response_utc": "2026-12-29T00:34:21.414Z",
+      "bytes": 4262,
+      "body_sha256_16": "d41e09db642fb2bc",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:48 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:21 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27640,34 +26562,35 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:48.857Z",
-      "t_request_paris": "2026-12-29T01:19:48+01:00",
+      "t_request_utc": "2026-12-29T00:34:21.414Z",
+      "t_request_paris": "2026-12-29T01:34:21+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 745,
-      "t_response_utc": "2026-12-29T00:19:49.602Z",
+      "latency_ms": 135,
+      "t_response_utc": "2026-12-29T00:34:21.549Z",
       "bytes": 13704,
-      "body_sha256_16": "ced5e4e9a9841a37",
+      "body_sha256_16": "a60bad2406580b66",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:49 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:21 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
       "source": "kucoin",
       "endpoint": "/api/v1/timestamp",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:49.603Z",
-      "t_request_paris": "2026-12-29T01:19:49+01:00",
+      "t_request_utc": "2026-12-29T00:34:21.549Z",
+      "t_request_paris": "2026-12-29T01:34:21+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 717,
-      "t_response_utc": "2026-12-29T00:19:50.320Z",
+      "latency_ms": 120,
+      "t_response_utc": "2026-12-29T00:34:21.669Z",
       "bytes": 38,
-      "body_sha256_16": "87129756f289061d",
+      "body_sha256_16": "a7d8807905278879",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:49 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:21 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27676,17 +26599,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:53.321Z",
-      "t_request_paris": "2026-12-29T01:19:53+01:00",
+      "t_request_utc": "2026-12-29T00:34:24.669Z",
+      "t_request_paris": "2026-12-29T01:34:24+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 731,
-      "t_response_utc": "2026-12-29T00:19:54.052Z",
-      "bytes": 191,
-      "body_sha256_16": "0b78f9deea657ef0",
+      "latency_ms": 126,
+      "t_response_utc": "2026-12-29T00:34:24.795Z",
+      "bytes": 189,
+      "body_sha256_16": "15fb1c5ebb25834f",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:53 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:24 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27695,17 +26618,17 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:54.053Z",
-      "t_request_paris": "2026-12-29T01:19:54+01:00",
+      "t_request_utc": "2026-12-29T00:34:24.795Z",
+      "t_request_paris": "2026-12-29T01:34:24+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 767,
-      "t_response_utc": "2026-12-29T00:19:54.820Z",
-      "bytes": 4266,
-      "body_sha256_16": "4a0d4002c1ae19f6",
+      "latency_ms": 121,
+      "t_response_utc": "2026-12-29T00:34:24.916Z",
+      "bytes": 4260,
+      "body_sha256_16": "e7d0399373e1431b",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:54 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:24 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27714,34 +26637,35 @@
       "params": {
         "symbol": "TEL-USDT"
       },
-      "t_request_utc": "2026-12-29T00:19:54.820Z",
-      "t_request_paris": "2026-12-29T01:19:54+01:00",
+      "t_request_utc": "2026-12-29T00:34:24.916Z",
+      "t_request_paris": "2026-12-29T01:34:24+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 772,
-      "t_response_utc": "2026-12-29T00:19:55.592Z",
+      "latency_ms": 142,
+      "t_response_utc": "2026-12-29T00:34:25.058Z",
       "bytes": 13704,
-      "body_sha256_16": "ced5e4e9a9841a37",
+      "body_sha256_16": "a60bad2406580b66",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:55 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
       "source": "kucoin",
       "endpoint": "/api/v1/timestamp",
       "params": {},
-      "t_request_utc": "2026-12-29T00:19:55.592Z",
-      "t_request_paris": "2026-12-29T01:19:55+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.059Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 747,
-      "t_response_utc": "2026-12-29T00:19:56.339Z",
+      "latency_ms": 124,
+      "t_response_utc": "2026-12-29T00:34:25.183Z",
       "bytes": 38,
-      "body_sha256_16": "2ee45fd1a35c2cf3",
+      "body_sha256_16": "56b4f9ec79aee002",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:55 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27750,20 +26674,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "15min",
-        "startAt": 1798053596,
-        "endAt": 1798503596
+        "startAt": 1798054465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:19:56.340Z",
-      "t_request_paris": "2026-12-29T01:19:56+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.183Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 897,
-      "t_response_utc": "2026-12-29T00:19:57.237Z",
-      "bytes": 38900,
-      "body_sha256_16": "b87d0dab790a17ba",
+      "latency_ms": 131,
+      "t_response_utc": "2026-12-29T00:34:25.314Z",
+      "bytes": 38818,
+      "body_sha256_16": "6e28a0a09c113668",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:56 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27772,20 +26697,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "1hour",
-        "startAt": 1796703596,
-        "endAt": 1798503596
+        "startAt": 1796704465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:19:57.240Z",
-      "t_request_paris": "2026-12-29T01:19:57+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.317Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 896,
-      "t_response_utc": "2026-12-29T00:19:58.136Z",
+      "latency_ms": 128,
+      "t_response_utc": "2026-12-29T00:34:25.445Z",
       "bytes": 40862,
-      "body_sha256_16": "9c8650d406c33a58",
+      "body_sha256_16": "549a61f188d98bdf",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:57 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27794,20 +26720,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "4hour",
-        "startAt": 1791303596,
-        "endAt": 1798503596
+        "startAt": 1791304465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:19:58.139Z",
-      "t_request_paris": "2026-12-29T01:19:58+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.447Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 720,
-      "t_response_utc": "2026-12-29T00:19:58.859Z",
+      "latency_ms": 133,
+      "t_response_utc": "2026-12-29T00:34:25.580Z",
       "bytes": 41851,
-      "body_sha256_16": "0a2640dfc6e2a236",
+      "body_sha256_16": "ace4f4c95c48cd42",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:58 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27816,20 +26743,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "1day",
-        "startAt": 1755303596,
-        "endAt": 1798503596
+        "startAt": 1755304465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:19:58.862Z",
-      "t_request_paris": "2026-12-29T01:19:58+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.582Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 919,
-      "t_response_utc": "2026-12-29T00:19:59.781Z",
+      "latency_ms": 136,
+      "t_response_utc": "2026-12-29T00:34:25.718Z",
       "bytes": 42624,
-      "body_sha256_16": "253f9e424b555a7e",
+      "body_sha256_16": "69d1ef627287b3f7",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:19:59 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27838,20 +26766,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "1week",
-        "startAt": 1496103596,
-        "endAt": 1798503596
+        "startAt": 1496104465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:19:59.784Z",
-      "t_request_paris": "2026-12-29T01:19:59+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.720Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 839,
-      "t_response_utc": "2026-12-29T00:20:00.623Z",
-      "bytes": 41327,
-      "body_sha256_16": "4a642592810079b5",
+      "latency_ms": 138,
+      "t_response_utc": "2026-12-29T00:34:25.858Z",
+      "bytes": 41326,
+      "body_sha256_16": "7ed8526e75fbc8d8",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:20:00 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     },
     {
@@ -27860,20 +26789,21 @@
       "params": {
         "symbol": "TEL-USDT",
         "type": "1month",
-        "startAt": 459303596,
-        "endAt": 1798503596
+        "startAt": 459304465,
+        "endAt": 1798504465
       },
-      "t_request_utc": "2026-12-29T00:20:00.626Z",
-      "t_request_paris": "2026-12-29T01:20:00+01:00",
+      "t_request_utc": "2026-12-29T00:34:25.859Z",
+      "t_request_paris": "2026-12-29T01:34:25+01:00",
       "http_status": 200,
       "error": null,
-      "latency_ms": 1107,
-      "t_response_utc": "2026-12-29T00:20:01.733Z",
-      "bytes": 9535,
-      "body_sha256_16": "3940dae890acb707",
+      "latency_ms": 121,
+      "t_response_utc": "2026-12-29T00:34:25.980Z",
+      "bytes": 9536,
+      "body_sha256_16": "189c144097a27698",
       "cache_headers": {
-        "Date": "Tue, 29 Dec 2026 00:20:00 GMT",
-        "Cache-Control": "max-age=0"
+        "Date": "Tue, 29 Dec 2026 00:34:25 GMT",
+        "Cache-Control": "public,max-age=0",
+        "X-Cache": "Miss from cloudfront"
       }
     }
   ],
@@ -27884,5 +26814,5 @@
     "Les scénarios de coût aller-retour sont statiques, hors frais non vérifiés, et ne sont pas des ordres.",
     "Un succès de collecte n'est pas un signal d'achat."
   ],
-  "snapshot_id": "a9211f084f3362f32cc98995236ca52c0cd92189834a4ea0e191e6c4bf9c595f"
+  "snapshot_id": "5096cbed76a864bbd803b011031ae5d553916aa28976a6cae82e4d32f4bf5101"
 }
