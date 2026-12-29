@@ -1,30 +1,10 @@
 {
   "counters": {
     "alerts": 85,
-    "evaluations": 3899,
-    "resolutions": 50
+    "evaluations": 3900,
+    "resolutions": 51
   },
   "history": [
-    {
-      "action": "RESOLUTION",
-      "alert": null,
-      "at": "2026-11-14T06:19:34.343424+00:00",
-      "resolved": {
-        "age_bars": 0,
-        "anchor": 0.001409,
-        "confidence": 25,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-        "first_seen": "2026-11-14T06:05:57.597845+00:00",
-        "last_seen": "2026-11-14T06:05:57.597845+00:00",
-        "reason": "Setup de retournement haussier a l'extreme, 1 famille(s) independante(s), non confirme",
-        "seen_count": 1,
-        "setup_id": "2bd0ab9408309c79",
-        "signal_status": "ALERTE_PRÉCOCE",
-        "symbol": "TELUSDT"
-      }
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1054,23 +1034,29 @@
         "signal_status": "ALERTE_PRÉCOCE",
         "symbol": "TELUSDT"
       }
+    },
+    {
+      "action": "RESOLUTION",
+      "alert": null,
+      "at": "2026-12-29T16:52:45.889223+00:00",
+      "resolved": {
+        "age_bars": 15,
+        "anchor": 0.001227,
+        "confidence": 30,
+        "direction": "HAUSSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-29T12:51:28.340641+00:00",
+        "last_seen": "2026-12-29T16:38:32.138717+00:00",
+        "reason": "Ancre structurelle du setup rompue (0.001227, tolerance 0.000005)",
+        "seen_count": 17,
+        "setup_id": "2a2073f46881797d",
+        "signal_status": "INVALIDATION",
+        "symbol": "TELUSDT"
+      }
     }
   ],
-  "open_alert": {
-    "age_bars": 15,
-    "anchor": 0.001227,
-    "confidence": 30,
-    "direction": "HAUSSIER",
-    "exploitable": false,
-    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-29T12:51:28.340641+00:00",
-    "last_seen": "2026-12-29T16:38:32.138717+00:00",
-    "reason": "Ancre structurelle du setup rompue (0.001227, tolerance 0.000005)",
-    "seen_count": 17,
-    "setup_id": "2a2073f46881797d",
-    "signal_status": "INVALIDATION",
-    "symbol": "TELUSDT"
-  },
+  "open_alert": null,
   "schema_version": 1,
-  "updated_at": "2026-12-29T16:38:32.138717+00:00"
+  "updated_at": "2026-12-29T16:52:45.889223+00:00"
 }
