@@ -2,8 +2,8 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-29T23:00:45.111193+00:00",
-  "source_generated_at": "2026-12-29T23:00:44.958000+00:00",
+  "generated_at": "2026-12-29T23:14:39.920421+00:00",
+  "source_generated_at": "2026-12-29T23:14:39.799000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
@@ -22,7 +22,7 @@
       "matching_fields": [],
       "note": "Aucune identité complète suspecte détectée sur les champs comparables."
     },
-    "divergence_bps": 29.142381348878004
+    "divergence_bps": 45.871559633028184
   },
   "timeframes": {
     "15m": {
@@ -31,7 +31,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T23:00:00+00:00",
-      "candle_age_seconds": 45,
+      "candle_age_seconds": 880,
       "close": 0.001204,
       "ema20": 0.0012039738615084311,
       "ema50": 0.0012156000803070339,
@@ -67,7 +67,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T23:00:00+00:00",
-      "candle_age_seconds": 45,
+      "candle_age_seconds": 880,
       "close": 0.001204,
       "ema20": 0.0012207533250763877,
       "ema50": 0.0012337247119381916,
@@ -105,7 +105,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T20:00:00+00:00",
-      "candle_age_seconds": 10845,
+      "candle_age_seconds": 11680,
       "close": 0.001199,
       "ema20": 0.0012510557633356172,
       "ema50": 0.0013182775093952893,
@@ -139,7 +139,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-29T00:00:00+00:00",
-      "candle_age_seconds": 82845,
+      "candle_age_seconds": 83680,
       "close": 0.001208,
       "ema20": 0.001437222212327774,
       "ema50": 0.0015506207415033448,
@@ -173,7 +173,7 @@
       "candle_status": "OK",
       "candle_count": 110,
       "last_closed_at": "2026-12-28T00:00:00+00:00",
-      "candle_age_seconds": 169245,
+      "candle_age_seconds": 170080,
       "close": 0.001254,
       "ema20": 0.0016895839931727627,
       "ema50": 0.0023219198263296666,
@@ -207,7 +207,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 2502045,
+      "candle_age_seconds": 2502880,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -335,13 +335,13 @@
       "direction": "INDETERMINE",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 0.8445043737575776,
-        "measured_ex_fees_pct": 0.8445043737575776,
+        "round_trip_pct": 1.0455826564077029,
+        "measured_ex_fees_pct": 1.0455826564077029,
         "spread_pct": 0.24906600249065708,
-        "slippage_pct": 0.595748154852108,
+        "slippage_pct": 0.7968264375022331,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
-        "method": "order_book",
+        "method": "liquidity_cost",
         "is_lower_bound": true,
         "depth_complete": true,
         "depth_failure": null
@@ -357,7 +357,7 @@
       "economic_validity": "INDETERMINE",
       "reason": "aucune direction de signal : le coût est mesuré, l'objectif n'est pas directionnel",
       "provenance": [
-        "coût: order_book (scénario 300 USDT)",
+        "coût: liquidity_cost (scénario 300 USDT)",
         "profondeur: carnet public observé",
         "frais: NOT_VERIFIED (exclus ; coût réel >= coût publié)",
         "objectif: objectives.short_term"
@@ -371,6 +371,6 @@
       ]
     }
   },
-  "collection_id": "2ad964c7-fa54-4a7f-a4ec-7940a8d8882a",
-  "snapshot_id": "3f06ddb5f9c853331f4878f918b3255750bd1931691d655d55f242324e748d5e"
+  "collection_id": "286d0fb1-dc25-41a1-ab72-ebb692a0431d",
+  "snapshot_id": "12be6ea52ec299fce84034a927ec376cfaf65e6943eddc58767dbd676874fc4c"
 }
