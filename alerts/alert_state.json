@@ -1,27 +1,10 @@
 {
   "counters": {
     "alerts": 83,
-    "evaluations": 3866,
-    "resolutions": 49
+    "evaluations": 3867,
+    "resolutions": 50
   },
   "history": [
-    {
-      "action": "NOUVELLE_ALERTE",
-      "alert": {
-        "age_bars": 0,
-        "anchor": 0.001397,
-        "confidence": 15,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-        "reason": "Setup de retournement haussier a l'extreme, 1 famille(s) independante(s), non confirme",
-        "setup_id": "b616ac627f7020f3",
-        "signal_status": "ALERTE_PRÉCOCE",
-        "symbol": "TELUSDT"
-      },
-      "at": "2026-11-12T00:30:47.380641+00:00",
-      "resolved": null
-    },
     {
       "action": "RESOLUTION",
       "alert": null,
@@ -1040,23 +1023,29 @@
       },
       "at": "2026-12-29T05:03:10.225811+00:00",
       "resolved": null
+    },
+    {
+      "action": "RESOLUTION",
+      "alert": null,
+      "at": "2026-12-29T09:03:46.615774+00:00",
+      "resolved": {
+        "age_bars": 15,
+        "anchor": 0.001256,
+        "confidence": 50,
+        "direction": "BAISSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-29T05:03:10.225811+00:00",
+        "last_seen": "2026-12-29T08:49:11.558541+00:00",
+        "reason": "Ancre structurelle du setup rompue (0.001256, tolerance 0.000004)",
+        "seen_count": 17,
+        "setup_id": "72f4151113c7b16f",
+        "signal_status": "INVALIDATION",
+        "symbol": "TELUSDT"
+      }
     }
   ],
-  "open_alert": {
-    "age_bars": 15,
-    "anchor": 0.001256,
-    "confidence": 50,
-    "direction": "BAISSIER",
-    "exploitable": false,
-    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-29T05:03:10.225811+00:00",
-    "last_seen": "2026-12-29T08:49:11.558541+00:00",
-    "reason": "Ancre structurelle du setup rompue (0.001256, tolerance 0.000004)",
-    "seen_count": 17,
-    "setup_id": "72f4151113c7b16f",
-    "signal_status": "INVALIDATION",
-    "symbol": "TELUSDT"
-  },
+  "open_alert": null,
   "schema_version": 1,
-  "updated_at": "2026-12-29T08:49:11.558541+00:00"
+  "updated_at": "2026-12-29T09:03:46.615774+00:00"
 }
