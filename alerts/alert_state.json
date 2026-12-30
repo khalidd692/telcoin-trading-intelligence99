@@ -1,27 +1,10 @@
 {
   "counters": {
     "alerts": 87,
-    "evaluations": 3969,
-    "resolutions": 51
+    "evaluations": 3970,
+    "resolutions": 52
   },
   "history": [
-    {
-      "action": "NOUVELLE_ALERTE",
-      "alert": {
-        "age_bars": 12,
-        "anchor": 0.001409,
-        "confidence": 50,
-        "direction": "HAUSSIER",
-        "exploitable": false,
-        "exploitable_reason": "Retournement confirme mais regime en tendance (variation 1j 30 j hors zone neutre) : contre-tendance non exploitable",
-        "reason": "Setup haussier confirme par intermediate_timeframe_turn, momentum_sustained",
-        "setup_id": "2bd0ab9408309c79",
-        "signal_status": "CONFIRMATION",
-        "symbol": "TELUSDT"
-      },
-      "at": "2026-11-14T09:03:17.880578+00:00",
-      "resolved": null
-    },
     {
       "action": "NOUVELLE_ALERTE",
       "alert": {
@@ -1065,23 +1048,29 @@
         "signal_status": "ALERTE_PRÉCOCE",
         "symbol": "TELUSDT"
       }
+    },
+    {
+      "action": "RESOLUTION",
+      "alert": null,
+      "at": "2026-12-30T09:23:47.312080+00:00",
+      "resolved": {
+        "age_bars": 15,
+        "anchor": 0.001221,
+        "confidence": 35,
+        "direction": "BAISSIER",
+        "exploitable": false,
+        "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+        "first_seen": "2026-12-30T05:23:23.581379+00:00",
+        "last_seen": "2026-12-30T09:09:49.277805+00:00",
+        "reason": "Ancre structurelle du setup rompue (0.001221, tolerance 0.000001)",
+        "seen_count": 17,
+        "setup_id": "aab4bec6d1b3f97a",
+        "signal_status": "INVALIDATION",
+        "symbol": "TELUSDT"
+      }
     }
   ],
-  "open_alert": {
-    "age_bars": 15,
-    "anchor": 0.001221,
-    "confidence": 35,
-    "direction": "BAISSIER",
-    "exploitable": false,
-    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
-    "first_seen": "2026-12-30T05:23:23.581379+00:00",
-    "last_seen": "2026-12-30T09:09:49.277805+00:00",
-    "reason": "Ancre structurelle du setup rompue (0.001221, tolerance 0.000001)",
-    "seen_count": 17,
-    "setup_id": "aab4bec6d1b3f97a",
-    "signal_status": "INVALIDATION",
-    "symbol": "TELUSDT"
-  },
+  "open_alert": null,
   "schema_version": 1,
-  "updated_at": "2026-12-30T09:09:49.277805+00:00"
+  "updated_at": "2026-12-30T09:23:47.312080+00:00"
 }
