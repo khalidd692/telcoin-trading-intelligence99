@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798634617,
-  "observations": 1884,
-  "valid_observations": 1742,
-  "latest_decision": "ALERTE PR\u00c9COCE",
+  "generated_at": 1798635473,
+  "observations": 1885,
+  "valid_observations": 1743,
+  "latest_decision": "ATTENDRE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1589,
-              "mean_pct": -0.03058
+              "count": 1590,
+              "mean_pct": -0.03057
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1582,
-              "mean_pct": -0.06093
+              "count": 1583,
+              "mean_pct": -0.06047
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1458,
-              "mean_pct": -0.85879
+              "count": 1459,
+              "mean_pct": -0.85903
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 729,
-              "mean_pct": -7.94973
+              "count": 730,
+              "mean_pct": -7.95568
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798625284,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "\u2212 reclaim"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1798626156,
       "previous_decision": "ATTENDRE",
@@ -311,6 +301,19 @@
           "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
         ]
       }
+    },
+    {
+      "observed_at": 1798635473,
+      "previous_decision": "ALERTE PR\u00c9COCE",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ convergence",
+        "+ reclaim",
+        "\u2212 support",
+        "\u2212 volume"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
