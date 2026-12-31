@@ -1,18 +1,32 @@
 {
-  "action": "REPETITION",
-  "reason": "Le meme setup d'alerte est toujours ouvert : aucune nouvelle alerte.",
+  "action": "NOUVELLE_ALERTE",
+  "reason": "Un nouveau setup d'alerte remplace le setup ouvert.",
   "alert": {
-    "setup_id": "930493d2c14bd0e1",
+    "setup_id": "d214806a8147f75d",
     "symbol": "TELUSDT",
-    "direction": "BAISSIER",
-    "anchor": 0.00125,
-    "age_bars": 10,
-    "signal_status": "CONFIRMATION",
-    "reason": "Setup baissier confirme par intermediate_timeframe_turn, momentum_sustained",
-    "confidence": 50,
+    "direction": "HAUSSIER",
+    "anchor": 0.001219,
+    "age_bars": 0,
+    "signal_status": "ALERTE_PRÉCOCE",
+    "reason": "Setup de retournement haussier a l'extreme, 2 famille(s) independante(s), non confirme",
+    "confidence": 40,
     "exploitable": false,
-    "exploitable_reason": "Retournement confirme mais regime en tendance (variation 1j 30 j hors zone neutre) : contre-tendance non exploitable"
+    "exploitable_reason": "Aucun signal de retournement confirme a ce stade"
   },
-  "resolved": null,
-  "at": "2026-12-31T08:59:52.431316+00:00"
+  "resolved": {
+    "age_bars": 10,
+    "anchor": 0.00125,
+    "confidence": 50,
+    "direction": "BAISSIER",
+    "exploitable": false,
+    "exploitable_reason": "Retournement confirme mais regime en tendance (variation 1j 30 j hors zone neutre) : contre-tendance non exploitable",
+    "first_seen": "2026-12-31T06:23:55.371182+00:00",
+    "last_seen": "2026-12-31T08:59:52.431316+00:00",
+    "reason": "Setup baissier confirme par intermediate_timeframe_turn, momentum_sustained",
+    "seen_count": 12,
+    "setup_id": "930493d2c14bd0e1",
+    "signal_status": "CONFIRMATION",
+    "symbol": "TELUSDT"
+  },
+  "at": "2026-12-31T09:13:46.901607+00:00"
 }
