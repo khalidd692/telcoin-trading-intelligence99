@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-31T20:30:12.316676+00:00",
+  "generated_at": "2026-12-31T20:44:14.123025+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
   "status": "SURVEILLER",
@@ -8,14 +8,14 @@
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001148,
-      "bid": 0.001147,
+      "last": 0.001149,
+      "bid": 0.001146,
       "ask": 0.001151,
-      "spread_pct": 0.34812880765882337,
-      "quote_volume_24h": 75685.594318,
-      "change_pct_24h": -0.0336,
+      "spread_pct": 0.4353504571179622,
+      "quote_volume_24h": 75656.351598,
+      "change_pct_24h": -0.0254,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-31T20:30:13.010753+00:00"
+      "observed_at": "2026-12-31T20:44:14.615392+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -27,7 +27,7 @@
       "last": 0.00115,
       "bid": 0.001143,
       "ask": 0.00115,
-      "observed_at": "2026-12-31T20:30:13.455567+00:00"
+      "observed_at": "2026-12-31T20:44:15.351110+00:00"
     }
   },
   "checks": [
@@ -38,20 +38,20 @@
     {
       "name": "MEXC spread",
       "status": "PASS",
-      "value_pct": 0.3481,
+      "value_pct": 0.4354,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
       "status": "PASS",
-      "divergence_pct": 0.1741,
+      "divergence_pct": 0.087,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-31T20:30:00+00:00",
-    "candle_age_seconds": 13,
+    "candle_age_seconds": 854,
     "close": 0.001148,
     "ema12": 0.0011594744910254449,
     "ema26": 0.001170962324632014,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "07cae349-2153-4a97-9074-4db29ab47481",
+  "collection_id": "e07f0c8a-d8c5-4174-879f-6a6a68b4e620",
   "cross_exchange": {
-    "last_price_divergence_pct": 0.1741,
-    "mid_price_divergence_pct": 0.2178,
+    "last_price_divergence_pct": 0.087,
+    "mid_price_divergence_pct": 0.1743,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
