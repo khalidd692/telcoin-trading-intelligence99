@@ -1,9 +1,9 @@
 {
-  "generated_at": 1798743073,
-  "observations": 2010,
-  "valid_observations": 1862,
-  "latest_decision": "DONN\u00c9ES INSUFFISANTES",
-  "latest_valid": "false",
+  "generated_at": 1798743214,
+  "observations": 2011,
+  "valid_observations": 1863,
+  "latest_decision": "ATTENDRE",
+  "latest_valid": "true",
   "horizons": {
     "1h": {
       "count": 20,
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1709,
-              "mean_pct": -0.04438
+              "count": 1710,
+              "mean_pct": -0.04555
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1702,
-              "mean_pct": -0.08988
+              "count": 1703,
+              "mean_pct": -0.09198
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1578,
-              "mean_pct": -0.8543
+              "count": 1579,
+              "mean_pct": -0.85624
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 849,
-              "mean_pct": -8.77975
+              "count": 850,
+              "mean_pct": -8.7874
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798728865,
-      "previous_decision": "ATTENDRE",
-      "decision": "ATTENDRE",
-      "data_valid": true,
-      "changed_factors": [
-        "+ rsi"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1798729680,
       "previous_decision": "ATTENDRE",
@@ -279,6 +269,16 @@
         "\u2212 volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1798743214,
+      "previous_decision": "DONN\u00c9ES INSUFFISANTES",
+      "decision": "ATTENDRE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ rsi"
+      ],
+      "event": null
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -308,11 +308,11 @@
         "median_late_minutes": 190.71666666666667
       },
       "5": {
-        "episodes": 36,
+        "episodes": 37,
         "detected": 1,
-        "missed": 9,
+        "missed": 10,
         "unknown": 26,
-        "detection_fraction_known": 0.1,
+        "detection_fraction_known": 0.09090909090909091,
         "late_alerts": 11,
         "median_lead_minutes": 26.916666666666668,
         "median_late_minutes": 541.5666666666667
