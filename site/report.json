@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-31T00:15:45.495675+00:00",
+  "generated_at": "2026-12-31T00:29:50.958893+00:00",
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ALERTS",
-  "status": "SURVEILLER",
+  "status": "ATTENDRE",
   "collection_status": "VALID",
   "sources": {
     "mexc_ticker": {
       "status": "OK",
-      "last": 0.001196,
-      "bid": 0.001196,
-      "ask": 0.0012,
-      "spread_pct": 0.33388981636059106,
-      "quote_volume_24h": 71304.317227,
-      "change_pct_24h": -0.0074,
+      "last": 0.001207,
+      "bid": 0.001203,
+      "ask": 0.001211,
+      "spread_pct": 0.6628003314001638,
+      "quote_volume_24h": 71627.93367,
+      "change_pct_24h": 0.0024,
       "source": "MEXC public ticker",
-      "observed_at": "2026-12-31T00:15:45.957316+00:00"
+      "observed_at": "2026-12-31T00:29:51.437819+00:00"
     },
     "mexc_candles": {
       "status": "OK",
@@ -24,10 +24,10 @@
     },
     "kucoin_level1": {
       "status": "OK",
-      "last": 0.00119,
-      "bid": 0.00119,
-      "ask": 0.001198,
-      "observed_at": "2026-12-31T00:15:46.330177+00:00"
+      "last": 0.0012,
+      "bid": 0.001197,
+      "ask": 0.0012,
+      "observed_at": "2026-12-31T00:29:52.161907+00:00"
     }
   },
   "checks": [
@@ -37,21 +37,21 @@
     },
     {
       "name": "MEXC spread",
-      "status": "PASS",
-      "value_pct": 0.3339,
+      "status": "FAIL",
+      "value_pct": 0.6628,
       "limit_pct": 0.5
     },
     {
       "name": "Cross-exchange price consistency",
       "status": "PASS",
-      "divergence_pct": 0.5029,
+      "divergence_pct": 0.5816,
       "limit_pct": 1.0
     }
   ],
   "indicators": {
     "timeframe": "15m",
     "last_closed_candle_at": "2026-12-31T00:15:00+00:00",
-    "candle_age_seconds": 46,
+    "candle_age_seconds": 891,
     "close": 0.001194,
     "ema12": 0.0011912558376050287,
     "ema26": 0.0011924133616915231,
@@ -257,10 +257,10 @@
     ]
   },
   "disclaimer": "No orders are placed. Monitoring is not a proven trading edge or financial advice.",
-  "collection_id": "001436b3-6bce-4e60-95e4-a39bb3badfb2",
+  "collection_id": "c2ca39a0-ca49-480a-b1e7-ea8728bc2720",
   "cross_exchange": {
-    "last_price_divergence_pct": 0.5029,
-    "mid_price_divergence_pct": 0.3344,
+    "last_price_divergence_pct": 0.5816,
+    "mid_price_divergence_pct": 0.7067,
     "check_basis": "last_price",
     "limit_pct": 1.0,
     "definitions": {
@@ -268,5 +268,5 @@
       "mid_price_divergence_pct": "écart absolu entre les milieux (bid+ask)/2 MEXC et KuCoin, en pourcentage"
     }
   },
-  "interpretation": "Feeds passed basic quality checks. SURVEILLER is not an entry instruction."
+  "interpretation": "At least one quality/confirmation check failed. Fail-closed: ATTENDRE."
 }
