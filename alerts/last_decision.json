@@ -1,18 +1,32 @@
 {
-  "action": "REPETITION",
-  "reason": "Le meme setup d'alerte est toujours ouvert : aucune nouvelle alerte.",
+  "action": "NOUVELLE_ALERTE",
+  "reason": "Un nouveau setup d'alerte remplace le setup ouvert.",
   "alert": {
-    "setup_id": "1a9f2f08f891e3fa",
+    "setup_id": "930493d2c14bd0e1",
     "symbol": "TELUSDT",
     "direction": "BAISSIER",
-    "anchor": 0.001244,
-    "age_bars": 1,
+    "anchor": 0.00125,
+    "age_bars": 0,
     "signal_status": "ALERTE_PRÉCOCE",
-    "reason": "Setup de retournement baissier a l'extreme, 2 famille(s) independante(s), non confirme",
-    "confidence": 50,
+    "reason": "Setup de retournement baissier a l'extreme, 1 famille(s) independante(s), non confirme",
+    "confidence": 35,
     "exploitable": false,
     "exploitable_reason": "Aucun signal de retournement confirme a ce stade"
   },
-  "resolved": null,
-  "at": "2026-12-31T06:09:40.985041+00:00"
+  "resolved": {
+    "age_bars": 1,
+    "anchor": 0.001244,
+    "confidence": 50,
+    "direction": "BAISSIER",
+    "exploitable": false,
+    "exploitable_reason": "Aucun signal de retournement confirme a ce stade",
+    "first_seen": "2026-12-31T05:55:36.488571+00:00",
+    "last_seen": "2026-12-31T06:09:40.985041+00:00",
+    "reason": "Setup de retournement baissier a l'extreme, 2 famille(s) independante(s), non confirme",
+    "seen_count": 2,
+    "setup_id": "1a9f2f08f891e3fa",
+    "signal_status": "ALERTE_PRÉCOCE",
+    "symbol": "TELUSDT"
+  },
+  "at": "2026-12-31T06:23:55.371182+00:00"
 }
