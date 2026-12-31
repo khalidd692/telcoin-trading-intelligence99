@@ -2,14 +2,14 @@
   "schema_version": 1,
   "symbol": "TELUSDT",
   "mode": "READ_ONLY_ANALYSIS",
-  "generated_at": "2026-12-31T16:30:59.216212+00:00",
-  "source_generated_at": "2026-12-31T16:30:59.051000+00:00",
+  "generated_at": "2026-12-31T16:45:10.980738+00:00",
+  "source_generated_at": "2026-12-31T16:45:10.799000+00:00",
   "snapshot_age_seconds": 0,
   "status": "SURVEILLER",
   "collection_status": "VALID",
   "reason": null,
   "cross_check": {
-    "independent_confirmation": "NON ÉTABLIE",
+    "independent_confirmation": "OUI",
     "venue_data_diagnostic": {
       "status": "NON_SIGNALÉ",
       "left_symbol": "MEXC:TELUSDT",
@@ -22,7 +22,7 @@
       "matching_fields": [],
       "note": "Aucune identité complète suspecte détectée sur les champs comparables."
     },
-    "divergence_bps": -50.869012293344035
+    "divergence_bps": -68.87645286267738
   },
   "timeframes": {
     "15m": {
@@ -31,7 +31,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-31T16:30:00+00:00",
-      "candle_age_seconds": 59,
+      "candle_age_seconds": 911,
       "close": 0.001174,
       "ema20": 0.001199144313249767,
       "ema50": 0.0012074429095752356,
@@ -67,7 +67,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-31T16:00:00+00:00",
-      "candle_age_seconds": 1859,
+      "candle_age_seconds": 2711,
       "close": 0.001192,
       "ema20": 0.0012103545317346791,
       "ema50": 0.0012155037711199439,
@@ -101,7 +101,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-31T16:00:00+00:00",
-      "candle_age_seconds": 1859,
+      "candle_age_seconds": 2711,
       "close": 0.001192,
       "ema20": 0.0012240140005400513,
       "ema50": 0.001280091956937023,
@@ -137,7 +137,7 @@
       "candle_status": "OK",
       "candle_count": 300,
       "last_closed_at": "2026-12-31T00:00:00+00:00",
-      "candle_age_seconds": 59459,
+      "candle_age_seconds": 60311,
       "close": 0.001193,
       "ema20": 0.0013937805411572044,
       "ema50": 0.00152349839151104,
@@ -173,7 +173,7 @@
       "candle_status": "OK",
       "candle_count": 110,
       "last_closed_at": "2026-12-28T00:00:00+00:00",
-      "candle_age_seconds": 318659,
+      "candle_age_seconds": 319511,
       "close": 0.001254,
       "ema20": 0.0016895839931727627,
       "ema50": 0.0023219198263296666,
@@ -207,7 +207,7 @@
       "candle_status": "OK",
       "candle_count": 25,
       "last_closed_at": "2026-12-01T00:00:00+00:00",
-      "candle_age_seconds": 2651459,
+      "candle_age_seconds": 2652311,
       "close": 0.002277,
       "ema20": 0.003364135513139856,
       "ema50": null,
@@ -331,13 +331,13 @@
       "direction": "INDETERMINE",
       "notional_usdt": 300.0,
       "cost": {
-        "round_trip_pct": 0.9360525071972841,
-        "measured_ex_fees_pct": 0.9360525071972841,
-        "spread_pct": 0.42607584149978805,
-        "slippage_pct": 0.510882439170072,
+        "round_trip_pct": 1.1547849842275657,
+        "measured_ex_fees_pct": 1.1547849842275657,
+        "spread_pct": 0.6068487212830569,
+        "slippage_pct": 0.5497720196640341,
         "fees_pct": null,
         "fees_status": "NOT_VERIFIED",
-        "method": "order_book",
+        "method": "liquidity_cost",
         "is_lower_bound": true,
         "depth_complete": true,
         "depth_failure": null
@@ -353,7 +353,7 @@
       "economic_validity": "INDETERMINE",
       "reason": "aucune direction de signal : le coût est mesuré, l'objectif n'est pas directionnel",
       "provenance": [
-        "coût: order_book (scénario 300 USDT)",
+        "coût: liquidity_cost (scénario 300 USDT)",
         "profondeur: carnet public observé",
         "frais: NOT_VERIFIED (exclus ; coût réel >= coût publié)",
         "objectif: objectives.short_term"
@@ -367,6 +367,6 @@
       ]
     }
   },
-  "collection_id": "b8d1733b-8b04-4c81-850b-ae0d14e13eee",
-  "snapshot_id": "48f3456c95f26cd500ac6230d1fb30f9da92109d2bf152b23f24bbb45cb4bf7a"
+  "collection_id": "2b2e267c-3ef2-41c9-9878-2431bb74974d",
+  "snapshot_id": "308fb182c47e2073a508c3ad0a490f73ffb029868536ae4ad88a0db3a00c5cc2"
 }
