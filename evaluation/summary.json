@@ -1,8 +1,8 @@
 {
-  "generated_at": 1798786361,
-  "observations": 2062,
-  "valid_observations": 1911,
-  "latest_decision": "ATTENDRE",
+  "generated_at": 1798787220,
+  "observations": 2063,
+  "valid_observations": 1912,
+  "latest_decision": "ALERTE PR\u00c9COCE",
   "latest_valid": "true",
   "horizons": {
     "1h": {
@@ -38,8 +38,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1758,
-              "mean_pct": -0.05297
+              "count": 1759,
+              "mean_pct": -0.05274
             }
           }
         }
@@ -69,8 +69,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1751,
-              "mean_pct": -0.12797
+              "count": 1752,
+              "mean_pct": -0.12884
             }
           }
         }
@@ -109,8 +109,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 1627,
-              "mean_pct": -0.99251
+              "count": 1628,
+              "mean_pct": -0.99714
             }
           }
         }
@@ -149,8 +149,8 @@
         "observation_time_v3": {
           "by_rsi_method": {
             "wilder_rma_14_sma_seed": {
-              "count": 896,
-              "mean_pct": -9.16443
+              "count": 897,
+              "mean_pct": -9.17311
             }
           }
         }
@@ -159,16 +159,6 @@
   },
   "disclaimer": "Observational price changes only; NOT simulated trades, executed orders, strategy validation, or profitability.",
   "recent_decisions": [
-    {
-      "observed_at": 1798767720,
-      "previous_decision": "INVALIDATION",
-      "decision": "INVALIDATION",
-      "data_valid": true,
-      "changed_factors": [
-        "+ zone"
-      ],
-      "event": null
-    },
     {
       "observed_at": 1798768616,
       "previous_decision": "INVALIDATION",
@@ -306,6 +296,49 @@
         "\u2212 volume"
       ],
       "event": null
+    },
+    {
+      "observed_at": 1798787220,
+      "previous_decision": "ATTENDRE",
+      "decision": "ALERTE PR\u00c9COCE",
+      "data_valid": true,
+      "changed_factors": [
+        "+ support",
+        "+ volume",
+        "+ zone"
+      ],
+      "event": {
+        "schema_version": 1,
+        "id": "KRAKEN:TELUSD:EARLY_ALERT:1798786800",
+        "market": "KRAKEN:TELUSD",
+        "type": "EARLY_ALERT",
+        "decision": "ALERTE PR\u00c9COCE",
+        "confirmed": false,
+        "risk_checked_buy": false,
+        "rule_version": "tel99-radar-v1",
+        "source": "Kraken public REST / OHLC",
+        "price": 0.001127,
+        "price_at": 1798786800,
+        "candle_closed_at": 1798786800,
+        "snapshot_at": 1798787145.874423,
+        "data_valid": true,
+        "watch": {
+          "level": 0.001135,
+          "unit": "15m"
+        },
+        "invalidation": {
+          "level": 0.001114,
+          "unit": "15m"
+        },
+        "factors": [
+          "support",
+          "volume",
+          "zone"
+        ],
+        "blockers": [
+          "Confirmation : v\u00e9rification manuelle n\u00e9cessaire (cotation, frais personnels, spread et profondeur du carnet)."
+        ]
+      }
     }
   ],
   "outcome_method": "closed_candle_time_v2 for legacy; observation_time_v3 for new observations; original records preserved",
@@ -358,7 +391,7 @@
     "false_positives": {
       "count": 110,
       "evaluable": 150,
-      "pending": 3,
+      "pending": 4,
       "unknown": 0,
       "definition": "Alerte pr\u00e9coce sans cl\u00f4ture +5% en 24 h; variation de prix, pas r\u00e9sultat de trade."
     }
